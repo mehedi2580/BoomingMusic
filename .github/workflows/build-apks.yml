@@ -73,15 +73,4 @@ jobs:
           archive: false
           if-no-files-found: error
 
-      - name: Publish APKs as separate release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="apk-${GITHUB_SHA::7}"
-          notes="Stable (release) and debug APKs built from ${GITHUB_SHA} on master. If release signing secrets are not configured, the stable release APK is signed with the debug key as a fallback."
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/BoomingMusic-stable-release.apk dist/BoomingMusic-debug.apk --clobber
-          else
-            gh release create "$tag" dist/BoomingMusic-stable-release.apk dist/BoomingMusic-debug.apk --target "$GITHUB_SHA" --title "BoomingMusic APKs ${GITHUB_SHA::7}" --notes "$notes"
-          fi
-          echo "Release: $(gh release view "$tag" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+    
