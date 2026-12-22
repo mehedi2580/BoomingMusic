@@ -26,7 +26,7 @@ jobs:
       - name: Read version
         id: version
         run: |
-          VERSION=$(grep -m1 'versionMajor =' app/build.gradle.kts | grep -o '[0-9]*').$(grep -m1 'versionMinor =' app/build.gradle.kts | grep -o '[0-9]*').$(grep -m1 'versionPat
+          VERSION=$(grep -m1 'versionMajor =' app/build.gradle.kts | grep -o '[0-9]\+').$(grep -m1 'versionMinor =' app/build.gradle.kts | grep -o '[0-9]\+').$(grep -m1 'versionPat
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building BoomingMusic $VERSION"
 
@@ -81,7 +81,7 @@ jobs:
           - All progress bar styles share the same track thickness for a consistent look.
           - The Flat style keeps its thumb visible so the current position is always easy to see.
 
-          This fork release is based on upstream Booming Music v1.4.3.
+          - Added fork maintainer credit with avatar in the About screen.          This fork release is based on upstream Booming Music v1.4.3.
 
           ## Installation Notes
 
