@@ -7,6 +7,9 @@
 A fork of [BoomingMusic](https://github.com/mardous/BoomingMusic), made better
 than the original with extra options and refinements.
 
+- Progress bar style option: Default, Flat, or Squiggly
+- Stable and debug APK builds on every push
+
 ## Download
 
 APKs are built on every push: [Actions](https://github.com/mehedi2580/BoomingMusic/actions)
