@@ -53,7 +53,7 @@ jobs:
       # Without it, each flavour produces arm64-v8a, armeabi-v7a, x86,
       # x86_64 and universal APKs, matching the upstream release assets.
       - name: Build GitHub and F-Droid release APKs (split by ABI)
-        run: ./gradlew assembleGithubRelease assembleFdroidRelease --stacktrace
+        run: chmod +x gradlew && ./gradlew assembleGithubRelease assembleFdroidRelease --stacktrace
 
       - name: Collect APKs
         run: |
