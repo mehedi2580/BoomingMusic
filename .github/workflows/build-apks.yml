@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build-apks:
-    name: Build stable and debug APKs
+    name: Build split release APKs and publish release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,6 +23,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building BoomingMusic $VERSION"
+
       - name: Configure signing (debug fallback if secrets are missing)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -36,41 +43,60 @@ jobs:
             echo "KEY_ALIAS=$KEY_ALIAS_SECRET" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$KEY_PASSWORD_SECRET" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$STORE_PASSWORD_SECRET" >> "$GITHUB_ENV"
-            echo "Release signing secrets found; using release keystore."
+            echo "Using release signing key from repository secrets."
           else
-            echo "Signing secrets missing; release APK will use debug signing fallback."
+            echo "Signing secrets are not configured; release APKs will use the debug signing key."
           fi
 
-      - name: Build stable release and debug APKs
-        env:
-          RELEASE_TYPE: CI
-        run: chmod +x gradlew && ./gradlew assembleGithubRelease assembleGithubDebug --stacktrace
+      # Do not set RELEASE_TYPE=CI here: app/build.gradle.kts disables ABI
+      # splits for CI builds, which would produce universal APKs only.
+      # Without it, each flavour produces arm64-v8a, armeabi-v7a, x86,
+      # x86_64 and universal APKs, matching the upstream release assets.
+      - name: Build GitHub and F-Droid release APKs (split by ABI)
+        run: ./gradlew assembleGithubRelease assembleFdroidRelease --stacktrace
 
-      - name: Collect APKs as separate files
+      - name: Collect APKs
         run: |
           mkdir -p dist
-          release_apk=$(find app/build/outputs/apk/github/release -name '*.apk' | head -n 1)
-          debug_apk=$(find app/build/outputs/apk/github/debug -name '*.apk' | head -n 1)
-          test -n "$release_apk"
-          test -n "$debug_apk"
-          cp "$release_apk" dist/BoomingMusic-stable-release.apk
-          cp "$debug_apk" dist/BoomingMusic-debug.apk
+          find app/build/outputs/apk/github/release app/build/outputs/apk/fdroid/release -name 'BoomingMusic-*.apk' -exec cp {} dist/ \;
           ls -lh dist
+          COUNT=$(ls dist/*.apk | wc -l)
+          echo "Collected $COUNT APKs"
+          test "$COUNT" -eq 10
 
-      - name: Upload stable release APK
-        uses: actions/upload-artifact@v7
+      - name: Upload APKs artifact
+        uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-stable-release.apk
-          path: dist/BoomingMusic-stable-release.apk
-          archive: false
+          name: BoomingMusic-${{ steps.version.outputs.version }}-apks
+          path: dist/*.apk
           if-no-files-found: error
 
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v7
-        with:
-          name: BoomingMusic-debug.apk
-          path: dist/BoomingMusic-debug.apk
-          archive: false
-          if-no-files-found: error
+      - name: Write release notes
+        run: |
+          cat > release-notes.md <<'EOF'
+          ## What's New
 
-    
+          ### Now Playing
+          - Added progress bar styles for the Now Playing screen. Choose between **Default**, **Flat** and **Squiggly** in **Settings → Now Playing**.
+          - All progress bar styles share the same track thickness for a consistent look.
+          - The Flat style keeps its thumb visible so the current position is always easy to see.
+
+          This fork release is based on upstream Booming Music v1.4.3.
+
+          ## Installation Notes
+
+          - Download the file that matches your device architecture (**arm64-v8a** for most modern phones), or the **universal** build if you are not sure.
+          - **GitHub** and **F-Droid** builds may be signed with different keys. If you switch between them, you may need to uninstall the app first before installing the other build.
+          EOF
+          cat release-notes.md
+
+      - name: Publish GitHub release with split APK assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }} (Progress bar styles)
+          body_path: release-notes.md
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: dist/*.apk
