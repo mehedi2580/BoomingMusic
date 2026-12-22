@@ -7,23 +7,27 @@
 A fork of [BoomingMusic](https://github.com/mardous/BoomingMusic), made better
 than the original with extra options and refinements.
 
+[![Latest Release](https://img.shields.io/github/v/release/mehedi2580/BoomingMusic?style=for-the-badge&label=Release&logo=github)](https://github.com/mehedi2580/BoomingMusic/releases/latest)
+[![License: GPL v3](https://img.shields.io/github/license/mehedi2580/BoomingMusic?style=for-the-badge&color=orange&label=License&logo=gnu)](LICENSE.txt)
+
+</div>
+
 ## What's in this fork
 
 - **Progress bar style** — choose Default, Flat, or Squiggly in
   Settings → Now Playing. All three are the same thickness as the original.
-- **APK builds** — stable and debug APKs are built automatically on every push.
+- **Fork credit** — maintainer shown in the app's About screen.
 
 More improvements will be added over time.
 
 ## Download
 
-[Actions](https://github.com/mehedi2580/BoomingMusic/actions)
-→ latest successful **Build APKs** run → stable and debug APKs, as two
-separate downloads.
+Latest stable release: **[v1.4.4](https://github.com/mehedi2580/BoomingMusic/releases/latest)**
+— APKs for arm64-v8a, armeabi-v7a, universal, x86 and x86_64, as separate
+downloads. Most phones need **arm64-v8a**.
 
-The stable APK has the same app ID as the official app but a different
-signature, so uninstall the official app before installing it. The debug APK
-installs alongside it.
+The fork APK has the same app ID as the official app but a different
+signature, so uninstall the official app before installing it.
 
 For the official release, use upstream:
 [Play Store](https://play.google.com/store/apps/details?id=com.mardous.booming) ·
@@ -33,13 +37,13 @@ For the official release, use upstream:
 ## Build locally
 
 ```bash
-./gradlew assembleGithubRelease assembleGithubDebug
+./gradlew assembleGithubRelease assembleFdroidRelease
 ```
 
 ## Credits
 
 Original app by [mardous](https://github.com/mardous) and contributors.
-Fork by [mehedi2580](https://github.com/mehedi2580).
+Fork by [Mehedi Hasan](https://github.com/mehedi2580).
 
 ## License
 
