@@ -26,7 +26,7 @@ jobs:
       - name: Read version
         id: version
         run: |
-          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          VERSION=$(grep -m1 'versionMajor =' app/build.gradle.kts | grep -o '[0-9]*').$(grep -m1 'versionMinor =' app/build.gradle.kts | grep -o '[0-9]*').$(grep -m1 'versionPat
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building BoomingMusic $VERSION"
 
