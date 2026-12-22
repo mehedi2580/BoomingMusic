@@ -7,13 +7,34 @@
 A fork of [BoomingMusic](https://github.com/mardous/BoomingMusic), made better
 than the original with extra options and refinements.
 
-- Progress bar style option: Default, Flat, or Squiggly
-- Stable and debug APK builds on every push
+## What's in this fork
+
+- **Progress bar style** — choose Default, Flat, or Squiggly in
+  Settings → Now Playing. All three are the same thickness as the original.
+- **APK builds** — stable and debug APKs are built automatically on every push.
+
+More improvements will be added over time.
 
 ## Download
 
-APKs are built on every push: [Actions](https://github.com/mehedi2580/BoomingMusic/actions)
-→ latest successful run → stable and debug APKs.
+[Actions](https://github.com/mehedi2580/BoomingMusic/actions)
+→ latest successful **Build APKs** run → stable and debug APKs, as two
+separate downloads.
+
+The stable APK has the same app ID as the official app but a different
+signature, so uninstall the official app before installing it. The debug APK
+installs alongside it.
+
+For the official release, use upstream:
+[Play Store](https://play.google.com/store/apps/details?id=com.mardous.booming) ·
+[F-Droid](https://f-droid.org/packages/com.mardous.booming/) ·
+[GitHub Releases](https://github.com/mardous/BoomingMusic/releases)
+
+## Build locally
+
+```bash
+./gradlew assembleGithubRelease assembleGithubDebug
+```
 
 ## Credits
 
