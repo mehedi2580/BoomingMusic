@@ -44,7 +44,7 @@ jobs:
       - name: Build stable release and debug APKs
         env:
           RELEASE_TYPE: CI
-        run: ./gradlew assembleGithubRelease assembleGithubDebug --stacktrace
+        run: chmod +x gradlew && ./gradlew assembleGithubRelease assembleGithubDebug --stacktrace
 
       - name: Collect APKs as separate files
         run: |
