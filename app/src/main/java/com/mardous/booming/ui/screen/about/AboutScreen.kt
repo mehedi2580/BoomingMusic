@@ -348,7 +348,7 @@ private fun AuthorSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AboutContributorImage(
-                    username = "mardous",
+                    model = "file:///android_asset/images/mardous.png",
                     modifier = Modifier.size(88.dp)
                 )
 
@@ -471,13 +471,15 @@ private fun AboutItemIconSurface(
 
 @Composable
 private fun AboutContributorImage(
-    username: String,
+    model: String,
     modifier: Modifier = Modifier
 ) {
     AsyncImage(
-        model = "file:///android_asset/images/${username}.png".toUri(),
+        model = model.toUri(),
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        placeholder = painterResource(R.drawable.ic_github_circle_24dp),
+        error = painterResource(R.drawable.ic_github_circle_24dp),
         modifier = modifier.clip(CircleShape)
     )
 }
@@ -517,8 +519,16 @@ private enum class Contributor(
     @StringRes val title: Int,
     @StringRes val description: Int,
     val avatar: String,
-    val githubUser: String
+    val githubUser: String,
+    val avatarUrl: String? = null
 ) {
+    Mehedi(
+        R.string.contributor_mehedi,
+        R.string.contributor_mehedi_description,
+        "mehedi2580",
+        "mehedi2580",
+        avatarUrl = "https://github.com/mehedi2580.png"
+    ),
     Dawid(R.string.contributor_dawid, R.string.contributor_dawid_description, "dawid", "hackzy01"),
     Lenard(R.string.contributor_lenard, R.string.contributor_lenard_description, "lenard", "lenardflx"),
     TTop(R.string.contributor_ttop, R.string.contributor_ttop_description, "ttop", "TheTerminatorOfProgramming"),
@@ -545,7 +555,8 @@ private fun getAboutSections(
             AboutItemData(
                 icon = {
                     AboutContributorImage(
-                        username = contributor.avatar,
+                        model = contributor.avatarUrl
+                            ?: "file:///android_asset/images/${contributor.avatar}.png",
                         modifier = Modifier.size(48.dp)
                     )
                 },

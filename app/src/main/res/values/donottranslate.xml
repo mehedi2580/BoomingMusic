@@ -18,6 +18,7 @@
 	<string name="wikipedia" translatable="false">Wikipedia</string>
 	<string name="youtube" translatable="false">YouTube</string>
 
+    <string name="contributor_mehedi" translatable="false">Mehedi Hasan</string>
     <string name="contributor_dawid" translatable="false">Dawid</string>
     <string name="contributor_ray" translatable="false">Ray Cadle</string>
     <string name="contributor_ttop" translatable="false">TTOP</string>
