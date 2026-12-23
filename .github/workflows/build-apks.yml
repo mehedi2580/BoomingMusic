@@ -56,25 +56,55 @@ jobs:
 
       # Do not set RELEASE_TYPE=CI here: app/build.gradle.kts disables ABI
       # splits for CI builds, which would produce universal APKs only.
-      # Without it, each flavour produces arm64-v8a, armeabi-v7a, x86,
+      # Without it, the github flavour produces arm64-v8a, armeabi-v7a, x86,
       # x86_64 and universal APKs, matching the upstream release assets.
-      - name: Build GitHub and F-Droid release APKs (split by ABI)
-        run: chmod +x gradlew && ./gradlew assembleGithubRelease assembleFdroidRelease --stacktrace
+      - name: Build GitHub release APKs (split by ABI)
+        run: chmod +x gradlew && ./gradlew assembleGithubRelease --stacktrace
 
       - name: Collect APKs
         run: |
           mkdir -p dist
-          find app/build/outputs/apk/github/release app/build/outputs/apk/fdroid/release -name 'BoomingMusic-*.apk' -exec cp {} dist/ \;
+          find app/build/outputs/apk/github/release -name 'BoomingMusic-*.apk' -exec cp {} dist/ \;
           ls -lh dist
           COUNT=$(ls dist/*.apk | wc -l)
           echo "Collected $COUNT APKs"
-          test "$COUNT" -eq 10
+          test "$COUNT" -eq 5
 
-      - name: Upload APKs artifact
+      # Upload each APK as its own artifact so that no single artifact
+      # bundles all of the APKs together.
+      - name: Upload arm64-v8a APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-${{ steps.version.outputs.version }}-apks
-          path: dist/*.apk
+          name: BoomingMusic-${{ steps.version.outputs.version }}-github-arm64-v8a
+          path: dist/BoomingMusic-${{ steps.version.outputs.version }}-github-arm64-v8a.apk
+          if-no-files-found: error
+
+      - name: Upload armeabi-v7a APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: BoomingMusic-${{ steps.version.outputs.version }}-github-armeabi-v7a
+          path: dist/BoomingMusic-${{ steps.version.outputs.version }}-github-armeabi-v7a.apk
+          if-no-files-found: error
+
+      - name: Upload x86 APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: BoomingMusic-${{ steps.version.outputs.version }}-github-x86
+          path: dist/BoomingMusic-${{ steps.version.outputs.version }}-github-x86.apk
+          if-no-files-found: error
+
+      - name: Upload x86_64 APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: BoomingMusic-${{ steps.version.outputs.version }}-github-x86_64
+          path: dist/BoomingMusic-${{ steps.version.outputs.version }}-github-x86_64.apk
+          if-no-files-found: error
+
+      - name: Upload universal APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: BoomingMusic-${{ steps.version.outputs.version }}-github-universal
+          path: dist/BoomingMusic-${{ steps.version.outputs.version }}-github-universal.apk
           if-no-files-found: error
 
       - name: Write release notes
@@ -92,7 +122,6 @@ jobs:
           ## Installation Notes
 
           - Download the file that matches your device architecture (**arm64-v8a** for most modern phones), or the **universal** build if you are not sure.
-          - **GitHub** and **F-Droid** builds may be signed with different keys. If you switch between them, you may need to uninstall the app first before installing the other build.
           EOF
           cat release-notes.md
 
