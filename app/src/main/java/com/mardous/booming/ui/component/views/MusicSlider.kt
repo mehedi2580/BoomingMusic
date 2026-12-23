@@ -312,10 +312,10 @@ class MusicSlider @JvmOverloads constructor(
      * which the Slider's own track cannot reproduce at this thickness:
      *
      * - The active segment is anchored to the start edge and grows from it.
-     *   Its corner radius is capped at half its width, so at small progress
-     *   it is a pill growing out of the edge, never the detached
-     *   half-circle the Slider drew (its thumb travel is inset by half the
-     *   track height, so its active segment started one cap short).
+     *   It is at least one track-height wide, so at low progress it is a
+     *   round circle head (never a thin vertical pill or the detached
+     *   half-circle the Slider drew, whose thumb travel is inset by half
+     *   the track height), and it grows into a bar from there.
      * - The gap between the segments is centred on the progress point and
      *   tapers to 0 over the first/last three track-heights of travel, so
      *   the bar starts flush and merges into the end instead of stopping
@@ -372,8 +372,14 @@ class MusicSlider @JvmOverloads constructor(
         val distanceToEnd = minOf(progressX - left, right - progressX)
         val gap = flatFullGapSize *
             (distanceToEnd / taperDistance).coerceIn(0f, 1f)
-        val activeEnd = (progressX - gap / 2f).coerceAtLeast(left)
-        val inactiveStart = progressX + gap / 2f
+        // Minimum active width is one track height, so at low progress
+        // the head is a round circle (width == height) anchored to the
+        // start edge, growing into a bar as progress increases, instead
+        // of a thin/long pill. The inactive segment starts after that
+        // circle plus the gap, so the two never overlap at the start.
+        val activeEnd = maxOf(progressX - gap / 2f, left + trackHeight)
+            .coerceAtMost(right)
+        val inactiveStart = maxOf(progressX + gap / 2f, activeEnd + gap)
 
         // Inactive segment, fading out over the last track-height so no
         // dark cap remains beside/behind the active segment at the end.
@@ -398,8 +404,9 @@ class MusicSlider @JvmOverloads constructor(
         bottom: Float,
         trackHeight: Float
     ) {
-        // Cap the radius at half the segment width: a short segment is a
-        // pill, not a half-circle with a clipped flat side.
+        // Cap the radius at half the segment width: a segment exactly
+        // one track-height wide is a circle, wider ones are pills with
+        // fully rounded ends, never a half-circle with a clipped side.
         val radius = minOf(trackHeight / 2f, (end - start) / 2f)
         flatRect.set(start, top, end, bottom)
         canvas.drawRoundRect(flatRect, radius, radius, flatPaint)
