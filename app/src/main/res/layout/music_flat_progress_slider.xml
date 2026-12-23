@@ -7,7 +7,7 @@
      track itself (drawFlatTrack) so the active bar's round head grows
      gradually from the left edge and merges over the end dot, which is
      drawn under the active bar, like the progress indicator.
-     thumbTrackGapSize is half the middle gap.
+     thumbTrackGapSize is half the middle gap (5dp, so 10dp total).
      Player layouts may override
      thumb/track height via MusicSlider attrs, same as the default style. -->
 <com.google.android.material.slider.Slider
@@ -18,6 +18,6 @@
     app:haloRadius="0dp"
     app:labelBehavior="gone"
     app:thumbTint="@android:color/transparent"
-    app:thumbTrackGapSize="8dp"
+    app:thumbTrackGapSize="5dp"
     app:thumbWidth="4dp"
     app:trackStopIndicatorSize="8dp" />
