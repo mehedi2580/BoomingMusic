@@ -48,13 +48,14 @@ class MusicSlider @JvmOverloads constructor(
     private var flatFullGapSize = 0
 
     // Active colour for the Flat style. The internal Slider's own track
-    // tints are kept transparent (its end dot is redrawn on top by
-    // drawFlatTrack), so the colour cannot be read back from it.
+    // tints are kept transparent (its end dot is redrawn under the
+    // active segment by drawFlatTrack), so the colour cannot be read
+    // back from it.
     private var flatColor: Int = Color.TRANSPARENT
 
     // End dot colour, captured from the Slider's inactive tick tint
-    // before it is made transparent; drawFlatTrack redraws the dot on
-    // top of the active segment so it never gets covered/hidden.
+    // before it is made transparent; drawFlatTrack redraws the dot
+    // under the active segment so the bar merges over it at the end.
     private var flatDotColor: Int = Color.TRANSPARENT
 
     private val flatPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -298,8 +299,8 @@ class MusicSlider @JvmOverloads constructor(
 
     /**
      * Keep the internal Slider invisible in Flat style: the track and its
-     * end dot are drawn by [drawFlatTrack], the dot on top of the active
-     * segment so it stays visible when the bar merges into it.
+     * end dot are drawn by [drawFlatTrack], the dot under the active
+     * segment so the bar merges over it at the end.
      */
     private fun applyFlatTransparency() {
         val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
@@ -307,8 +308,9 @@ class MusicSlider @JvmOverloads constructor(
             it.thumbTintList = transparent
             it.trackActiveTintList = transparent
             it.trackInactiveTintList = transparent
-            // The end dot is redrawn on top by drawFlatTrack; hide the
-            // Slider's own so there is never a double/ghost dot.
+            // The end dot is redrawn under the active segment by
+            // drawFlatTrack; hide the Slider's own so there is never a
+            // double/ghost dot.
             it.tickActiveTintList = transparent
             it.tickInactiveTintList = transparent
         }
@@ -325,21 +327,24 @@ class MusicSlider @JvmOverloads constructor(
      * Draw the Flat track exactly like a Material 3 LinearProgressIndicator,
      * which the Slider's own track cannot reproduce at this thickness:
      *
-     * - The active segment is anchored to the start edge and grows from it.
-     *   It is at least one track-height wide, so at low progress it is a
-     *   round circle head (never a thin vertical pill or the detached
-     *   half-circle the Slider drew, whose thumb travel is inset by half
-     *   the track height), and it grows into a bar from there.
+     * - The active segment is anchored to the start edge and grows from
+     *   it: nothing at 0%, then a round head whose diameter grows with
+     *   progress until it reaches the full track height (never a thin
+     *   vertical pill, a full circle already sitting there at 0%, or the
+     *   detached half-circle the Slider drew, whose thumb travel is
+     *   inset by half the track height), and only then elongates into
+     *   a bar.
      * - The gap between the segments is centred on the progress point and
      *   tapers to 0 over the first/last three track-heights of travel, so
      *   the bar starts flush and merges into the end instead of stopping
      *   one gap short of the dot.
      * - At 100% the active segment spans the full track width and merges
-     *   into the end dot, with no inactive cap left peeking out; the
+     *   over the end dot, with no inactive cap left peeking out; the
      *   inactive segment also fades out over the last track-height so
      *   its cap cannot show beside the active cap. The end dot is drawn
-     *   last, on top of the active segment, so it stays visible instead
-     *   of being covered/hidden as the bar reaches it.
+     *   before (under) the active segment, so it goes under the line
+     *   and merges into it as the bar reaches the end, instead of
+     *   staying visible on top of the finished bar.
      *
      * Bounds come from the Slider's own track geometry
      * (trackSidePadding/trackWidth/trackCornerSize), so the Flat track
@@ -395,13 +400,13 @@ class MusicSlider @JvmOverloads constructor(
         val distanceToEnd = minOf(progressX - left, right - progressX)
         val gap = flatFullGapSize *
             (distanceToEnd / taperDistance).coerceIn(0f, 1f)
-        // Minimum active width is one track height, so at low progress
-        // the head is a round circle (width == height) anchored to the
-        // start edge, growing into a bar as progress increases, instead
-        // of a thin/long pill. The inactive segment starts after that
-        // circle plus the gap, so the two never overlap at the start.
-        val activeEnd = maxOf(progressX - gap / 2f, left + trackHeight)
-            .coerceAtMost(right)
+        // No minimum active width: at 0% there is no head at all, and
+        // the round head (drawn below) grows gradually as progress
+        // moves forward, instead of a full circle already sitting at
+        // the start. The inactive segment starts after the head plus
+        // the gap, so the two never overlap and the gap opens up
+        // gradually behind the growing head.
+        val activeEnd = (progressX - gap / 2f).coerceIn(left, right)
         val inactiveStart = maxOf(progressX + gap / 2f, activeEnd + gap)
 
         // Inactive segment, fading out over the last track-height so no
@@ -411,15 +416,11 @@ class MusicSlider @JvmOverloads constructor(
             flatPaint.color = flatColor.withAlpha(0.1f * fade)
             drawFlatSegment(canvas, inactiveStart, right, top, bottom, trackHeight)
         }
-        // Active segment, anchored to the start edge.
-        if (activeEnd > left) {
-            flatPaint.color = flatColor
-            drawFlatSegment(canvas, left, activeEnd, top, bottom, trackHeight)
-        }
-        // End dot, drawn last on top of both segments (centre one corner
-        // size in from the end edge, exactly where the Slider drew it),
-        // so it stays visible as the active bar merges into it instead
-        // of being covered/hidden at the end.
+        // End dot, drawn after the inactive segment but before (under)
+        // the active segment (centre one corner size in from the end
+        // edge, exactly where the Slider drew it), so it is visible on
+        // the inactive track, then goes under the line and merges into
+        // it as the active bar reaches the end.
         if (dotRadius > 0f) {
             flatPaint.color = if (flatDotColor != Color.TRANSPARENT) {
                 flatDotColor
@@ -433,6 +434,25 @@ class MusicSlider @JvmOverloads constructor(
                 flatPaint
             )
         }
+        // Active segment, anchored to the start edge. While it is
+        // narrower than the track height it is a round head whose
+        // diameter equals its width, growing gradually from nothing at
+        // 0% to a full circle; from there it elongates into a bar.
+        // Drawn last, so at the end it covers/merges over the dot.
+        if (activeEnd > left) {
+            flatPaint.color = flatColor
+            val activeWidth = activeEnd - left
+            if (activeWidth < trackHeight) {
+                canvas.drawCircle(
+                    left + activeWidth / 2f,
+                    (top + bottom) / 2f,
+                    activeWidth / 2f,
+                    flatPaint
+                )
+            } else {
+                drawFlatSegment(canvas, left, activeEnd, top, bottom, trackHeight)
+            }
+        }
     }
 
     private fun drawFlatSegment(
@@ -443,9 +463,10 @@ class MusicSlider @JvmOverloads constructor(
         bottom: Float,
         trackHeight: Float
     ) {
-        // Cap the radius at half the segment width: a segment exactly
-        // one track-height wide is a circle, wider ones are pills with
-        // fully rounded ends, never a half-circle with a clipped side.
+        // Cap the radius at half the segment width: wider segments are
+        // pills with fully rounded ends, never a half-circle with a
+        // clipped side. (Narrower than the track height is drawn as a
+        // growing round head by the caller, not here.)
         val radius = minOf(trackHeight / 2f, (end - start) / 2f)
         flatRect.set(start, top, end, bottom)
         canvas.drawRoundRect(flatRect, radius, radius, flatPaint)
