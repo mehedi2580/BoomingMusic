@@ -229,6 +229,18 @@ class MusicSlider @JvmOverloads constructor(
             ProgressBarStyle.Default -> R.layout.music_progress_slider
         }
         internalView = LayoutInflater.from(context).inflate(layoutRes, this, false)
+        // No touch dot while sliding, in any style: the Slider draws a
+        // halo/ripple circle around the thumb on touch (haloRadius 0dp in
+        // the layout alone still showed it, as the circle comes from the
+        // Slider's ripple background), and the squiggly SeekBar's style
+        // background ripples the same way. Remove the background and make
+        // the halo transparent with zero radius so nothing is drawn.
+        slider?.let {
+            it.haloRadius = 0
+            it.haloTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            it.background = null
+        }
+        seekBar?.background = null
         if (style != ProgressBarStyle.Squiggly) {
             // Default and flat both take the player layout's thumb/track sizes
             // so flat is as thick as default; flat keeps its gap + end dot.
