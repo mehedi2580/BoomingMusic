@@ -48,9 +48,14 @@ class MusicSlider @JvmOverloads constructor(
     private var flatFullGapSize = 0
 
     // Active colour for the Flat style. The internal Slider's own track
-    // tints are kept transparent (only its end dot is drawn by the
-    // Slider), so the colour cannot be read back from it.
+    // tints are kept transparent (its end dot is redrawn on top by
+    // drawFlatTrack), so the colour cannot be read back from it.
     private var flatColor: Int = Color.TRANSPARENT
+
+    // End dot colour, captured from the Slider's inactive tick tint
+    // before it is made transparent; drawFlatTrack redraws the dot on
+    // top of the active segment so it never gets covered/hidden.
+    private var flatDotColor: Int = Color.TRANSPARENT
 
     private val flatPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val flatRect = RectF()
@@ -244,6 +249,10 @@ class MusicSlider @JvmOverloads constructor(
                         flatColor = it.trackActiveTintList?.defaultColor
                             ?: Color.TRANSPARENT
                     }
+                    if (flatDotColor == Color.TRANSPARENT) {
+                        flatDotColor = it.tickInactiveTintList?.defaultColor
+                            ?: Color.TRANSPARENT
+                    }
                     applyFlatTransparency()
                 }
             }
@@ -288,8 +297,9 @@ class MusicSlider @JvmOverloads constructor(
     }
 
     /**
-     * Keep the internal Slider invisible in Flat style except for its end
-     * stop-indicator dot: the track itself is drawn by [drawFlatTrack].
+     * Keep the internal Slider invisible in Flat style: the track and its
+     * end dot are drawn by [drawFlatTrack], the dot on top of the active
+     * segment so it stays visible when the bar merges into it.
      */
     private fun applyFlatTransparency() {
         val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
@@ -297,6 +307,10 @@ class MusicSlider @JvmOverloads constructor(
             it.thumbTintList = transparent
             it.trackActiveTintList = transparent
             it.trackInactiveTintList = transparent
+            // The end dot is redrawn on top by drawFlatTrack; hide the
+            // Slider's own so there is never a double/ghost dot.
+            it.tickActiveTintList = transparent
+            it.tickInactiveTintList = transparent
         }
     }
 
@@ -320,10 +334,12 @@ class MusicSlider @JvmOverloads constructor(
      *   tapers to 0 over the first/last three track-heights of travel, so
      *   the bar starts flush and merges into the end instead of stopping
      *   one gap short of the dot.
-     * - At 100% the active segment spans the full track width, covering
-     *   the end dot (drawn by the Slider underneath) with no inactive cap
-     *   left peeking out; the inactive segment also fades out over the
-     *   last track-height so its cap cannot show beside the active cap.
+     * - At 100% the active segment spans the full track width and merges
+     *   into the end dot, with no inactive cap left peeking out; the
+     *   inactive segment also fades out over the last track-height so
+     *   its cap cannot show beside the active cap. The end dot is drawn
+     *   last, on top of the active segment, so it stays visible instead
+     *   of being covered/hidden as the bar reaches it.
      *
      * Bounds come from the Slider's own track geometry
      * (trackSidePadding/trackWidth/trackCornerSize), so the Flat track
@@ -344,17 +360,22 @@ class MusicSlider @JvmOverloads constructor(
         val centerY = slider.top + slider.height / 2f
         val top = centerY - trackHeight / 2f
         val bottom = centerY + trackHeight / 2f
+        val dotRadius = slider.trackStopIndicatorSize / 2f
 
         if (layoutDirection == LAYOUT_DIRECTION_RTL) {
             // Mirror the whole track so the active segment anchors to the
             // right (start) edge instead of the left.
             canvas.save()
             canvas.scale(-1f, 1f, (left + right) / 2f, 0f)
-            drawFlatTrackLtr(canvas, fraction, left, right, top, bottom, trackHeight)
+            drawFlatTrackLtr(
+                canvas, fraction, left, right, top, bottom, trackHeight, corner, dotRadius
+            )
             canvas.restore()
             return
         }
-        drawFlatTrackLtr(canvas, fraction, left, right, top, bottom, trackHeight)
+        drawFlatTrackLtr(
+            canvas, fraction, left, right, top, bottom, trackHeight, corner, dotRadius
+        )
     }
 
     private fun drawFlatTrackLtr(
@@ -364,7 +385,9 @@ class MusicSlider @JvmOverloads constructor(
         right: Float,
         top: Float,
         bottom: Float,
-        trackHeight: Float
+        trackHeight: Float,
+        corner: Float,
+        dotRadius: Float
     ) {
         val width = right - left
         val progressX = left + fraction * width
@@ -388,11 +411,27 @@ class MusicSlider @JvmOverloads constructor(
             flatPaint.color = flatColor.withAlpha(0.1f * fade)
             drawFlatSegment(canvas, inactiveStart, right, top, bottom, trackHeight)
         }
-        // Active segment, anchored to the start edge. Drawn last so it
-        // covers the Slider's end dot as it merges into the end.
+        // Active segment, anchored to the start edge.
         if (activeEnd > left) {
             flatPaint.color = flatColor
             drawFlatSegment(canvas, left, activeEnd, top, bottom, trackHeight)
+        }
+        // End dot, drawn last on top of both segments (centre one corner
+        // size in from the end edge, exactly where the Slider drew it),
+        // so it stays visible as the active bar merges into it instead
+        // of being covered/hidden at the end.
+        if (dotRadius > 0f) {
+            flatPaint.color = if (flatDotColor != Color.TRANSPARENT) {
+                flatDotColor
+            } else {
+                flatColor
+            }
+            canvas.drawCircle(
+                right - corner,
+                (top + bottom) / 2f,
+                dotRadius,
+                flatPaint
+            )
         }
     }
 
