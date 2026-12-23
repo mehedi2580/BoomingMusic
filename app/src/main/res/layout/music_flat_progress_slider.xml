@@ -3,9 +3,11 @@
      rounded track at exactly the default bar thickness (no hardcoded height), a clear
      empty gap in the middle (thumb is invisible, like the progress indicator
      which has no thumb), fully rounded track ends facing the gap, and a dot
-     at the end. thumbTrackGapSize is the full middle gap; MusicSlider tapers
-     it to 0 at both ends so the bar starts at the left edge and reaches the
-     end dot, like the progress indicator. Player layouts may override
+     at the end. The Slider only handles touch and draws the end dot;
+     MusicSlider draws the track itself (drawFlatTrack) so the active bar
+     grows from the left edge and covers the dot at the end, like the
+     progress indicator. thumbTrackGapSize is half the middle gap.
+     Player layouts may override
      thumb/track height via MusicSlider attrs, same as the default style. -->
 <com.google.android.material.slider.Slider
     xmlns:android="http://schemas.android.com/apk/res/android"
