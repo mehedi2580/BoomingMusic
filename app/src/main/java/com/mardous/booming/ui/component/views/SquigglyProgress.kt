@@ -28,8 +28,10 @@ import com.mardous.booming.extensions.resources.withAlpha
 
 private const val TWO_PI = (Math.PI * 2f).toFloat()
 
+// Inactive-track opacity, matching the Flat/Default styles (10%)
+// so switching styles does not change the track darkness.
 @VisibleForTesting
-internal const val DISABLED_ALPHA = 77
+internal const val DISABLED_ALPHA = 26
 
 // Opacity multiplier for the whole drawable in the disabled state
 // (Material disabled-state opacity), on top of the inactive track's
@@ -48,7 +50,11 @@ class SquigglyProgress : Drawable() {
     private val path = Path()
     private var heightFraction = 1f
     private var heightAnimator: ValueAnimator? = null
-    private var phaseOffset = 0f
+
+    // Wave phase, readable/writable so MusicSlider can hand it to the
+    // next drawable instead of the wave jumping to phase 0 on style
+    // switch / panel reopen.
+    var phaseOffset = 0f
     private var lastFrameTime = -1L
 
     // Colour inputs kept separately so alpha/tint/state changes can
@@ -62,30 +68,36 @@ class SquigglyProgress : Drawable() {
     /* distance over which amplitude drops to zero, measured in wavelengths */
     private val transitionPeriods = 1.5f
 
-    /* wave endpoint as percentage of bar when play position is zero */
-    private val minWaveEndpoint = 0f
-
-    /* wave endpoint as percentage of bar when play position matches wave endpoint */
-    private val matchedWaveEndpoint = 0f
-
-    // Horizontal length of the sine wave
+    // Horizontal length of the sine wave. Guarded positive: a zero
+    // or negative wavelength would make the draw loop below never
+    // advance (hang/ANR).
     var waveLength = 55f
+        set(value) {
+            field = value.coerceAtLeast(1f)
+        }
 
     // Height of each peak of the sine wave
     var lineAmplitude = 6f
+        set(value) {
+            field = value.coerceAtLeast(0f)
+        }
 
     // Line speed in px per second
     var phaseSpeed = 16f
+        set(value) {
+            field = value.coerceAtLeast(0f)
+        }
 
     // Progress stroke width, both for wave and solid line
     var strokeWidth = 8f
         set(value) {
-            if (field == value) {
+            val coerced = value.coerceAtLeast(0f)
+            if (field == coerced) {
                 return
             }
-            field = value
-            wavePaint.strokeWidth = value
-            linePaint.strokeWidth = value
+            field = coerced
+            wavePaint.strokeWidth = coerced
+            linePaint.strokeWidth = coerced
         }
 
     // Enables a transition region where the amplitude
@@ -131,10 +143,8 @@ class SquigglyProgress : Drawable() {
                     if (animate) {
                         startDelay = 60
                         duration = 800
-//                        interpolator = Interpolators.EMPHASIZED_DECELERATE
                     } else {
                         duration = 550
-//                        interpolator = Interpolators.STANDARD_DECELERATE
                     }
                     addUpdateListener {
                         heightFraction = it.animatedValue as Float
@@ -204,22 +214,36 @@ class SquigglyProgress : Drawable() {
             lastFrameTime = now
         }
 
-        val progress = level / 10_000f
-        var totalWidth = bounds.width().toFloat()
-
-        if (transitionEnabled) {
-            totalWidth -= transitionPeriods * waveLength
+        val progress = (level / 10_000f).coerceIn(0f, 1f)
+        val boundsWidth = bounds.width().toFloat()
+        if (boundsWidth <= 0f || bounds.height() <= 0) {
+            return
         }
-        val totalProgressPx = bounds.width().toFloat() * progress
-        val waveProgressPx =
-            totalWidth *
-                    (if (!transitionEnabled || progress > matchedWaveEndpoint) progress
-                    else
-                        lerp(
-                            minWaveEndpoint,
-                            matchedWaveEndpoint,
-                            lerpInv(0f, matchedWaveEndpoint, progress)
-                        ))
+        // The transition region must fit inside the bar; on a very
+        // narrow bar (split-screen) it is capped to the width so the
+        // wave endpoint never leaves the bounds.
+        val transitionLength = minOf(transitionPeriods * waveLength, boundsWidth)
+        var totalWidth = boundsWidth
+        if (transitionEnabled) {
+            totalWidth -= transitionLength
+        }
+        totalWidth = totalWidth.coerceAtLeast(0f)
+        val totalProgressPx = boundsWidth * progress
+        val waveProgressPx = totalWidth * progress
+
+        if (heightFraction <= 0f || lineAmplitude <= 0f) {
+            // Paused/flat: two straight segments, no path building.
+            canvas.save()
+            canvas.translate(bounds.left.toFloat(), bounds.centerY().toFloat())
+            if (totalProgressPx > 0f) {
+                canvas.drawLine(0f, 0f, totalProgressPx, 0f, wavePaint)
+            }
+            if (totalProgressPx < boundsWidth) {
+                canvas.drawLine(totalProgressPx, 0f, boundsWidth, 0f, linePaint)
+            }
+            canvas.restore()
+            return
+        }
 
         // Build Wiggly Path
         val waveStart = -phaseOffset - waveLength / 2f
@@ -228,7 +252,7 @@ class SquigglyProgress : Drawable() {
         // helper function, computes amplitude for wave segment
         val computeAmplitude: (Float, Float) -> Float = { x, sign ->
             if (transitionEnabled) {
-                val length = transitionPeriods * waveLength
+                val length = transitionLength
                 val coeff =
                     lerpInvSat(waveProgressPx + length / 2f, waveProgressPx - length / 2f, x)
                 sign * heightFraction * lineAmplitude * coeff
@@ -313,10 +337,9 @@ class SquigglyProgress : Drawable() {
     }
 
     override fun setTintList(tint: ColorStateList?) {
-        if (tint == null) {
-            return
-        }
-        tintColor = tint.defaultColor
+        // A null tint list clears the tint back to the default
+        // instead of leaving the previous colour in place.
+        tintColor = tint?.defaultColor ?: Color.BLACK
         updateColors()
     }
 
@@ -350,17 +373,7 @@ class SquigglyProgress : Drawable() {
         return if (amount < low) low else if (amount > high) high else amount
     }
 
-    private fun lerp(start: Float, stop: Float, amount: Float): Float {
-        return start + (stop - start) * amount
-    }
-
-    /**
-     * Returns the interpolation scalar (s) that satisfies the equation: `value = `[ ][.lerp]`(a, b, s)`
-     *
-     *
-     * If `a == b`, then this function will return 0.
-     */
-    fun lerpInv(a: Float, b: Float, value: Float): Float {
+    private fun lerpInv(a: Float, b: Float, value: Float): Float {
         return if (a != b) (value - a) / (b - a) else 0.0f
     }
 

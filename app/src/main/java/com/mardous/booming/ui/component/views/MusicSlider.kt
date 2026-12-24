@@ -2,19 +2,26 @@ package com.mardous.booming.ui.component.views
 
 import android.content.Context
 import android.content.res.ColorStateList
-import android.content.res.TypedArray
+import android.database.ContentObserver
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Parcelable
 import android.provider.Settings
 import android.util.AttributeSet
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.SeekBar
+import kotlin.math.roundToLong
 import androidx.core.content.withStyledAttributes
 import com.google.android.material.slider.Slider
 import com.mardous.booming.R
@@ -71,14 +78,50 @@ class MusicSlider @JvmOverloads constructor(
     // internal SeekBar being dropped on detach / style switch.
     private var squigglyAnimate: Boolean = false
 
-    // Last known state while detached, so re-attaching restores the position
-    // instead of resetting to 0 even if no new progress update arrives.
-    private var detachedState: ProgressViewState? = null
+    // Authoritative range/progress/colour, kept on the wrapper instead
+    // of being read back from whichever internal view happens to be
+    // inflated. The internal Slider works in Float units (and is
+    // scaled down for very long media, see internalRange), the
+    // SeekBar in Int units, and Flat's tints are transparent, so
+    // reading state back from them lost or distorted values on
+    // detach, style switch and for zero/negative durations.
+    // hasExplicitColor distinguishes "no colour set yet, use the
+    // theme colour" from a deliberately transparent colour.
+    private var rangeMin: Int = 0
+    private var rangeMax: Int = 0
+    private var progressValue: Int = 0
+    private var colorValue: Int = Color.TRANSPARENT
+    private var hasExplicitColor: Boolean = false
+
+    // Wave phase of the outgoing SquigglyProgress, handed to the next
+    // one so the wave does not jump back to phase 0 on style switch /
+    // panel reopen.
+    private var squigglyPhase: Float = 0f
+
+    // Drag bookkeeping: position/range when the drag started, and
+    // whether the gesture was cancelled or the range changed under it
+    // (song auto-advanced mid-drag). A cancelled/invalidated drag
+    // must not commit a seek.
+    private var dragStartValue: Int = 0
+    private var dragStartRangeMax: Int = 0
+    private var dragCancelled: Boolean = false
 
     // Label for the internal view, kept here so it survives the internal
     // view being swapped/dropped. Not set on this wrapper itself, which
     // would make the wrapper a second, duplicate accessibility node.
     private var sliderLabel: CharSequence? = null
+    private var hasExplicitLabel: Boolean = false
+
+    // Watches the system animator duration scale while attached so
+    // toggling "remove animations" mid-session starts/stops the wave
+    // immediately instead of at the next play/pause.
+    private val reduceMotionObserver = object : ContentObserver(
+        Handler(Looper.getMainLooper())
+    ) {
+        override fun onChange(selfChange: Boolean) {
+            applySquigglyAnimate()
+        }
+    }
 
 
     var isTrackingTouch: Boolean = false
@@ -91,17 +134,14 @@ class MusicSlider @JvmOverloads constructor(
 
     var currentColor: Int
         set(value) {
+            colorValue = value
+            hasExplicitColor = true
             if (style == ProgressBarStyle.Flat) {
-                // Keep flatColor current even while detached, otherwise
-                // the getter below would hand back the pre-detach colour
-                // while a colour animation is still running.
                 flatColor = value
             }
             if (internalView == null) {
-                // Colour animation may keep running while detached; remember
-                // the latest colour so it is restored on re-attach.
-                detachedState = (detachedState ?: ProgressViewState.from(this))
-                    .apply { currentColor = value }
+                // Colour animation may keep running while detached; the
+                // wrapper state above is restored on re-attach.
                 return
             }
             if (style == ProgressBarStyle.Flat) {
@@ -114,16 +154,12 @@ class MusicSlider @JvmOverloads constructor(
                 slider?.applyColor(value)
             }
         }
-        get() = when {
-            // While detached the remembered state is the newest colour;
-            // the (removed) internal view's tints would be stale.
-            internalView == null -> detachedState?.currentColor
-                ?: if (style == ProgressBarStyle.Flat) flatColor else Color.TRANSPARENT
-            // Flat's colour lives in flatColor (the Slider tints are
-            // transparent); return it as-is, including a deliberately
-            // transparent colour, instead of falling through to them.
-            style == ProgressBarStyle.Flat -> flatColor
-            else -> seekBar?.progressTintList?.defaultColor
+        get() = if (hasExplicitColor) {
+            colorValue
+        } else if (style == ProgressBarStyle.Flat) {
+            flatColor
+        } else {
+            seekBar?.progressTintList?.defaultColor
                 ?: slider?.trackActiveTintList?.defaultColor
                 ?: Color.TRANSPARENT
         }
@@ -132,86 +168,245 @@ class MusicSlider @JvmOverloads constructor(
         get() = squigglyAnimate
         set(value) {
             squigglyAnimate = value
-            (seekBar?.progressDrawable as? SquigglyProgress)?.animate =
-                value && !isReduceMotionEnabled()
+            applySquigglyAnimate()
         }
+
+    private fun applySquigglyAnimate() {
+        (seekBar?.progressDrawable as? SquigglyProgress)?.animate =
+            squigglyAnimate && !isReduceMotionEnabled()
+    }
 
     // Respect the system "remove animations" setting: no wavy motion
     // (and no grow/flatten transition, since the drawable then never
     // leaves the flat state) when the animator duration scale is 0.
     private fun isReduceMotionEnabled(): Boolean =
-        Settings.Global.getFloat(
+        !isInEditMode && Settings.Global.getFloat(
             context.contentResolver,
             Settings.Global.ANIMATOR_DURATION_SCALE,
             1f
         ) == 0f
 
+    // Range length in wrapper units; 0 for a zero/negative duration.
+    private val rangeLength: Long
+        get() = (rangeMax.toLong() - rangeMin.toLong()).coerceAtLeast(0L)
+
+    // Units the internal Material Slider works in. Its value is a
+    // Float, which cannot represent every millisecond beyond ~4.66
+    // hours (2^24 ms), so very long media is scaled down to a capped
+    // unit count and mapped back on read; normal songs keep exact
+    // millisecond units. Always at least 1 so the Slider's
+    // valueFrom < valueTo requirement holds even for a zero duration.
+    private val internalRange: Float
+        get() = rangeLength.coerceIn(1L, MAX_INTERNAL_UNITS).toFloat()
+
+    private fun toInternalValue(progress: Int): Float {
+        val length = rangeLength
+        if (length == 0L) return 0f
+        val fraction = (progress.toLong() - rangeMin.toLong()).toDouble() / length
+        return (fraction.coerceIn(0.0, 1.0) * internalRange).toFloat()
+    }
+
+    private fun fromInternalValue(internal: Float): Int {
+        val length = rangeLength
+        if (length == 0L) return rangeMin
+        val fraction = (internal / internalRange).coerceIn(0f, 1f).toDouble()
+        return (rangeMin.toLong() + (fraction * length).roundToLong())
+            .coerceIn(rangeMin.toLong(), rangeMax.toLong()).toInt()
+    }
+
     var valueFrom: Int
         set(valueFrom) {
-            if (internalView == null) {
-                detachedState = (detachedState ?: ProgressViewState.from(this))
-                    .apply { min = valueFrom }
-                return
-            }
-            seekBar?.min = valueFrom
-            slider?.valueFrom = valueFrom.toFloat()
-            updateSeekBarKeyIncrement()
-            if (style == ProgressBarStyle.Flat) invalidate()
+            if (isTrackingTouch && valueFrom == rangeMin) return
+            rangeMin = valueFrom
+            progressValue = progressValue.coerceIn(
+                minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax)
+            )
+            applyRangeToInternal()
         }
-        get() = seekBar?.min ?: slider?.valueFrom?.toInt() ?: detachedState?.min ?: 0
+        get() = rangeMin
 
     var valueTo: Int
         set(valueTo) {
-            if (internalView == null) {
-                detachedState = (detachedState ?: ProgressViewState.from(this))
-                    .apply { max = valueTo }
+            if (isTrackingTouch && valueTo == rangeMax) {
+                // Same range re-written during the drag (the controls
+                // echo progress+duration on every drag update); do
+                // not touch the internal view under the thumb.
                 return
             }
-            seekBar?.max = valueTo
-            slider?.valueTo = valueTo.toFloat().coerceAtLeast(1f)
-            updateSeekBarKeyIncrement()
-            if (style == ProgressBarStyle.Flat) invalidate()
+            if (isTrackingTouch && valueTo != dragStartRangeMax) {
+                // The song changed under the drag (auto-advance); the
+                // dragged position belongs to the old song.
+                dragCancelled = true
+            }
+            rangeMax = valueTo
+            progressValue = progressValue.coerceIn(
+                minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax)
+            )
+            applyRangeToInternal()
         }
-        get() = seekBar?.max ?: slider?.valueTo?.toInt() ?: detachedState?.max ?: 0
+        get() = rangeMax
 
     var value: Int
         set(value) {
-            if (internalView == null) {
-                detachedState = (detachedState ?: ProgressViewState.from(this))
-                    .apply { progress = value }
+            val clamped = value.coerceIn(
+                minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax)
+            )
+            if (isTrackingTouch) {
+                // Playback updates must not fight the user's drag
+                // (even a same-value write can jitter the thumb
+                // through Float rounding on long media); the dragged
+                // position wins and commits on release.
                 return
             }
-            seekBar?.progress = value
-            slider?.let { slider ->
-                slider.value = value.toFloat().coerceIn(slider.valueFrom, slider.valueTo)
-            }
-            if (style == ProgressBarStyle.Flat) invalidate()
+            progressValue = clamped
+            applyValueToInternal()
+            updateStateDescription()
         }
-        get() = seekBar?.progress ?: slider?.value?.toInt() ?: detachedState?.progress ?: 0
+        get() = progressValue
 
-    init {
-        context.withStyledAttributes(attrs, R.styleable.MusicSlider) {
-            thumbHeight = getDimensionPixelSize(R.styleable.MusicSlider_musicSliderThumbHeight, -1)
-            trackHeight = getDimensionPixelSize(R.styleable.MusicSlider_musicSliderTrackHeight, -1)
-            style = if (getBoolean(R.styleable.MusicSlider_squigglyStyle, false)) {
-                ProgressBarStyle.Squiggly
+    // Push rangeMin/rangeMax/progressValue into the internal view in
+    // an order that never violates its constraints (SeekBar min <=
+    // max, Slider valueFrom < valueTo, value inside the range).
+    private fun applyRangeToInternal() {
+        seekBar?.let {
+            // SeekBar requires min <= max; a degenerate wrapper range
+            // collapses to a single point instead of throwing.
+            val seekMin = minOf(rangeMin, rangeMax)
+            val seekMax = maxOf(rangeMin, rangeMax)
+            if (seekMax < it.min) it.min = seekMax
+            if (seekMin > it.max) it.max = seekMin
+            it.min = seekMin
+            it.max = seekMax
+            it.progress = progressValue.coerceIn(seekMin, seekMax)
+        }
+        slider?.let {
+            // Set valueTo first when growing, valueFrom first when
+            // shrinking, so valueFrom < valueTo always holds; the
+            // internal range is always 0..internalRange.
+            if (internalRange > it.valueTo) {
+                it.valueTo = internalRange
+                it.valueFrom = 0f
             } else {
-                Preferences.progressBarStyle
+                it.valueFrom = 0f
+                it.valueTo = internalRange
             }
-            inflateSliderView(
-                style = style,
-                previousState = ProgressViewState.from(this)
-            )
+            it.value = toInternalValue(progressValue)
+                .coerceIn(it.valueFrom, it.valueTo)
+            // No stepSize: it would quantise dragging to 1% steps.
+            // Keyboard stepping is normalised in the key listener.
+        }
+        updateSeekBarKeyIncrement()
+        updateStateDescription()
+        if (style == ProgressBarStyle.Flat) invalidate()
+    }
+
+    private fun applyValueToInternal() {
+        seekBar?.progress = progressValue.coerceIn(
+            minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax)
+        )
+        slider?.let {
+            it.value = toInternalValue(progressValue)
+                .coerceIn(it.valueFrom, it.valueTo)
+        }
+        if (style == ProgressBarStyle.Flat) invalidate()
+    }
+
+    // TalkBack state description with real times ("1:23 of 4:56")
+    // instead of only a percentage. Updated only when the text
+    // actually changes, so per-frame progress does not spam it.
+    private var lastStateDescription: String? = null
+
+    private fun updateStateDescription() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val view = internalView ?: return
+        val text = if (rangeLength == 0L) {
+            null
+        } else {
+            "${formatTime(progressValue.toLong() - rangeMin)} of " +
+                formatTime(rangeLength)
+        }
+        if (text != lastStateDescription) {
+            lastStateDescription = text
+            view.stateDescription = text
         }
     }
 
-    // The SeekBar's default key increment is 1 unit, i.e. 1ms of song,
-    // while the Material Slider steps by 1% of its range. Match the
-    // Slider so keyboard/accessibility stepping moves the same amount
-    // in Squiggly as in Default/Flat.
+    private fun formatTime(millis: Long): String {
+        val totalSeconds = (millis.coerceAtLeast(0L) / 1000L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            "%d:%02d:%02d".format(hours, minutes, seconds)
+        } else {
+            "%d:%02d".format(minutes, seconds)
+        }
+    }
+
+    init {
+        // The seek bar is always LTR (the player controls root forces
+        // LTR too); forcing it here keeps the drawn Flat track, the
+        // thumb travel and the touch mapping in agreement even if a
+        // future layout drops the root override.
+        layoutDirection = LAYOUT_DIRECTION_LTR
+        if (isInEditMode) {
+            // Layout preview: Preferences/Koin are unavailable, so
+            // render the default style with the XML range/progress.
+            context.withStyledAttributes(attrs, R.styleable.MusicSlider) {
+                readSizeAttrs(this)
+                rangeMin = getInt(R.styleable.MusicSlider_android_min, 0)
+                rangeMax = getInt(R.styleable.MusicSlider_android_max, 100)
+                progressValue = getInt(R.styleable.MusicSlider_android_progress, 0)
+                    .coerceIn(minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax))
+            }
+            inflateSliderView(ProgressBarStyle.Default)
+        } else {
+            context.withStyledAttributes(attrs, R.styleable.MusicSlider) {
+                readSizeAttrs(this)
+                // An explicitly present squigglyStyle decides (true =
+                // Squiggly, false = Default); only when the attribute
+                // is absent does the user's preference apply.
+                style = if (hasValue(R.styleable.MusicSlider_squigglyStyle)) {
+                    if (getBoolean(R.styleable.MusicSlider_squigglyStyle, false)) {
+                        ProgressBarStyle.Squiggly
+                    } else {
+                        ProgressBarStyle.Default
+                    }
+                } else {
+                    Preferences.progressBarStyle
+                }
+                rangeMin = getInt(R.styleable.MusicSlider_android_min, 0)
+                rangeMax = getInt(R.styleable.MusicSlider_android_max, 0)
+                progressValue = getInt(R.styleable.MusicSlider_android_progress, rangeMin)
+                    .coerceIn(minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax))
+                getText(R.styleable.MusicSlider_android_contentDescription)?.let {
+                    sliderLabel = it
+                    hasExplicitLabel = true
+                }
+            }
+            inflateSliderView(style)
+        }
+    }
+
+    private fun readSizeAttrs(a: android.content.res.TypedArray) {
+        // Non-positive sizes mean "use the theme default"; a zero or
+        // negative track height would make the squiggly wave hang or
+        // vanish.
+        thumbHeight = a.getDimensionPixelSize(
+            R.styleable.MusicSlider_musicSliderThumbHeight, -1
+        ).takeIf { it > 0 } ?: -1
+        trackHeight = a.getDimensionPixelSize(
+            R.styleable.MusicSlider_musicSliderTrackHeight, -1
+        ).takeIf { it > 0 } ?: -1
+    }
+
+    // The SeekBar's default key increment is 1 unit, i.e. 1ms of song.
+    // Step by 1% of the range, matching the Material Slider keyboard
+    // handling normalised in setupInternalListener.
     private fun updateSeekBarKeyIncrement() {
         seekBar?.let {
-            it.keyProgressIncrement = ((it.max - it.min) / 100).coerceAtLeast(1)
+            it.keyProgressIncrement =
+                (rangeLength / 100L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
         }
     }
 
@@ -228,67 +423,134 @@ class MusicSlider @JvmOverloads constructor(
         // and Squiggly dims via its drawable state + thumb alpha.
         internalView?.isEnabled = enabled
         seekBar?.thumb?.alpha = if (enabled) 255 else DISABLED_ALPHA_INT
-        if (style == ProgressBarStyle.Flat) invalidate()
+        invalidate()
     }
 
     override fun setContentDescription(contentDescription: CharSequence?) {
         sliderLabel = contentDescription
+        hasExplicitLabel = true
         // The internal Slider/SeekBar is the accessibility node TalkBack
         // lands on, so the label has to live there, not on this wrapper.
-        internalView?.contentDescription = sliderLabel ?: contentDescription
-            ?: context.getString(R.string.playback_progress)
-        updateSeekBarKeyIncrement()
+        // An explicit null clears the label instead of falling back to
+        // the default text.
+        internalView?.contentDescription = contentDescription
     }
 
     override fun getContentDescription(): CharSequence? =
-        sliderLabel ?: super.getContentDescription()
+        if (hasExplicitLabel) sliderLabel else super.getContentDescription()
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (!isInEditMode) {
+            context.contentResolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                false,
+                reduceMotionObserver
+            )
+        }
         if (internalView == null) {
-            val state = detachedState
-            detachedState = null
-            inflateSliderView(style, state)
+            inflateSliderView(style)
         }
         if (style == ProgressBarStyle.Flat) {
             applyFlatTransparency()
-            invalidate()
         }
+        applySquigglyAnimate()
+        invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (style == ProgressBarStyle.Flat) invalidate()
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
+        if (!isInEditMode) {
+            context.contentResolver.unregisterContentObserver(reduceMotionObserver)
+        }
         super.onDetachedFromWindow()
         if (isTrackingTouch) {
             // Detaching mid-drag (panel collapse, fragment removal)
             // cancels the touch without onStopTrackingTouch, so commit
-            // the dragged position now, while the internal view and its
-            // value are still readable, instead of losing the seek.
-            // Any pending style is applied as the re-attach style below
-            // rather than by swapping views while detached.
+            // the dragged position now instead of losing the seek
+            // (unless the gesture was already cancelled/invalidated).
             isTrackingTouch = false
-            lastCommittedValue = value
-            listener?.onStopTrackingTouch(this)
+            if (dragCancelled) {
+                progressValue = dragStartValue
+            } else {
+                lastCommittedValue = progressValue
+                listener?.onStopTrackingTouch(this)
+            }
+            dragCancelled = false
         }
         // A style change requested mid-drag will never get its
         // onStopTrackingTouch now; remember it as the style to
         // inflate on re-attach instead of leaving it pending to
         // fire unexpectedly after some later drag.
-        val styleOnReattach = pendingStyle
-        // Capture the state before swapping the style: currentColor is
-        // read according to the current style, so swapping first would
-        // read the pending style's colour source from the still-inflated
-        // old view (e.g. Flat's transparent Slider tints when leaving
-        // Flat, or a stale flatColor when entering it) and lose the
-        // actual colour.
-        detachedState = detachInternalView()
-        if (styleOnReattach != null) {
-            style = styleOnReattach
+        pendingStyle?.let {
+            style = it
+            pendingStyle = null
         }
+        detachInternalView()
+    }
+
+    override fun onSaveInstanceState(): Parcelable {
+        return Bundle().apply {
+            putParcelable(KEY_SUPER_STATE, super.onSaveInstanceState())
+            putString(KEY_STYLE, style.name)
+            putString(KEY_PENDING_STYLE, pendingStyle?.name)
+            putInt(KEY_MIN, rangeMin)
+            putInt(KEY_MAX, rangeMax)
+            putInt(KEY_PROGRESS, progressValue)
+            putInt(KEY_COLOR, colorValue)
+            putBoolean(KEY_HAS_COLOR, hasExplicitColor)
+            putBoolean(KEY_ANIMATE, squigglyAnimate)
+            putFloat(KEY_PHASE, squigglyPhase)
+            putBoolean(KEY_HAS_LABEL, hasExplicitLabel)
+            putCharSequence(KEY_LABEL, sliderLabel)
+        }
+    }
+
+    override fun onRestoreInstanceState(state: Parcelable?) {
+        val bundle = state as? Bundle
+        if (bundle == null) {
+            super.onRestoreInstanceState(state)
+            return
+        }
+        super.onRestoreInstanceState(
+            bundle.getParcelable<Parcelable>(KEY_SUPER_STATE)
+        )
+        rangeMin = bundle.getInt(KEY_MIN, rangeMin)
+        rangeMax = bundle.getInt(KEY_MAX, rangeMax)
+        progressValue = bundle.getInt(KEY_PROGRESS, progressValue)
+            .coerceIn(minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax))
+        colorValue = bundle.getInt(KEY_COLOR, colorValue)
+        hasExplicitColor = bundle.getBoolean(KEY_HAS_COLOR, hasExplicitColor)
+        squigglyAnimate = bundle.getBoolean(KEY_ANIMATE, squigglyAnimate)
+        squigglyPhase = bundle.getFloat(KEY_PHASE, squigglyPhase)
+        hasExplicitLabel = bundle.getBoolean(KEY_HAS_LABEL, hasExplicitLabel)
+        sliderLabel = bundle.getCharSequence(KEY_LABEL)
+        pendingStyle = bundle.getString(KEY_PENDING_STYLE)
+            ?.let { name -> ProgressBarStyle.entries.firstOrNull { it.name == name } }
+        val restoredStyle = bundle.getString(KEY_STYLE)
+            ?.let { name -> ProgressBarStyle.entries.firstOrNull { it.name == name } }
+        if (restoredStyle != null && restoredStyle != style) {
+            detachInternalView()
+            inflateSliderView(restoredStyle)
+        } else {
+            applyRangeToInternal()
+            if (hasExplicitColor) {
+                // Re-apply through the setter so Flat/tints refresh.
+                currentColor = colorValue
+            }
+            internalView?.contentDescription = effectiveLabel()
+            applySquigglyAnimate()
+        }
+    }
+
+    private fun effectiveLabel(): CharSequence? = if (hasExplicitLabel) {
+        sliderLabel
+    } else {
+        context.getString(R.string.playback_progress)
     }
 
     fun setListener(listener: Listener?) {
@@ -307,27 +569,42 @@ class MusicSlider @JvmOverloads constructor(
             return
         }
         pendingStyle = null
-        val previousState = detachInternalView()
-        detachedState = null
-        inflateSliderView(style, previousState)
+        detachInternalView()
+        inflateSliderView(style)
     }
 
-    private fun detachInternalView(): ProgressViewState {
-        if (internalView == null) {
-            return detachedState ?: ProgressViewState.from(this)
+    // Drop the internal view, remembering focus/accessibility focus
+    // and the wave phase for the replacement. Range/progress/colour
+    // live on the wrapper, so nothing else needs capturing.
+    private var restoreFocus: Boolean = false
+    private var restoreAccessibilityFocus: Boolean = false
+
+    private fun detachInternalView() {
+        val view = internalView ?: return
+        restoreFocus = view.hasFocus()
+        restoreAccessibilityFocus = view.isAccessibilityFocused
+        (seekBar?.progressDrawable as? SquigglyProgress)?.let {
+            squigglyPhase = it.phaseOffset
         }
-        val state = ProgressViewState.from(this)
+        if (!hasExplicitColor) {
+            // Carry the current theme colour across the swap so the
+            // new style does not flash its own theme colour first.
+            colorValue = currentColor
+            hasExplicitColor = colorValue != Color.TRANSPARENT
+        }
         isTrackingTouch = false
-        pendingStyle = null
         removeAllViews()
         slider?.clearOnChangeListeners()
         slider?.clearOnSliderTouchListeners()
         seekBar?.setOnSeekBarChangeListener(null)
+        view.setOnTouchListener(null)
+        view.setOnKeyListener(null)
+        view.onFocusChangeListener = null
         internalView = null
-        return state
+        lastStateDescription = null
     }
 
-    private fun inflateSliderView(style: ProgressBarStyle, previousState: ProgressViewState?) {
+    private fun inflateSliderView(style: ProgressBarStyle) {
         this.style = style
         val layoutRes = when (style) {
             ProgressBarStyle.Squiggly -> R.layout.music_squiggly_slider
@@ -335,6 +612,7 @@ class MusicSlider @JvmOverloads constructor(
             ProgressBarStyle.Default -> R.layout.music_progress_slider
         }
         internalView = LayoutInflater.from(context).inflate(layoutRes, this, false)
+        internalView?.layoutDirection = LAYOUT_DIRECTION_LTR
         // No touch dot while sliding, in any style: the Slider draws a
         // halo/ripple circle around the thumb on touch (haloRadius 0dp in
         // the layout alone still showed it, as the circle comes from the
@@ -364,12 +642,15 @@ class MusicSlider @JvmOverloads constructor(
                     it.trackCornerSize = it.trackHeight / 2
                     it.trackInsideCornerSize = it.trackHeight / 2
                     flatFullGapSize = it.thumbTrackGapSize * 2
-                    // Always recapture from the freshly inflated Slider
-                    // (current theme) instead of keeping the first-ever
-                    // colours; a restored previous colour below still
-                    // overwrites flatColor when there is one.
-                    flatColor = it.trackActiveTintList?.defaultColor
-                        ?: Color.TRANSPARENT
+                    // Recapture the theme colour from the freshly
+                    // inflated Slider unless an explicit colour (even
+                    // a transparent one) is already set.
+                    flatColor = if (hasExplicitColor) {
+                        colorValue
+                    } else {
+                        it.trackActiveTintList?.defaultColor
+                            ?: Color.TRANSPARENT
+                    }
                     applyFlatTransparency()
                 }
             }
@@ -390,6 +671,11 @@ class MusicSlider @JvmOverloads constructor(
                 squiggly.strokeWidth = trackPx * 0.40f
                 squiggly.lineAmplitude = trackPx * 0.25f
                 squiggly.waveLength = trackPx * 1.4f
+                // Phase speed proportional to the wavelength, so the
+                // wave travels at the same relative speed on every
+                // density/track size instead of a fixed px/s.
+                squiggly.phaseSpeed = squiggly.waveLength * 0.29f
+                squiggly.phaseOffset = squigglyPhase
             }
             // Thumb at exactly Default's thumb size (width from theme,
             // height from layout override or theme).
@@ -400,14 +686,11 @@ class MusicSlider @JvmOverloads constructor(
                 setSize(reference.thumbWidth, thumbHeightPx)
             }
         }
-        if (previousState != null) {
-            this.valueFrom = previousState.min
-            this.valueTo = previousState.max
-            this.value = previousState.progress
-            if (previousState.currentColor != Color.TRANSPARENT) {
-                this.currentColor = previousState.currentColor
-            }
-            squigglyAnimate = previousState.squigglyAnimate
+        // Restore the wrapper state into the fresh internal view,
+        // including a deliberately transparent colour.
+        applyRangeToInternal()
+        if (hasExplicitColor) {
+            currentColor = colorValue
         }
         // Snap, don't transition: a freshly inflated SquigglyProgress
         // defaults to a full-height wave, so restoring a paused state
@@ -417,21 +700,22 @@ class MusicSlider @JvmOverloads constructor(
         (seekBar?.progressDrawable as? SquigglyProgress)
             ?.setAnimateImmediately(squigglyAnimate && !isReduceMotionEnabled())
         // The internal view is the focusable/accessibility node: give it
-        // this wrapper's enabled state and label (a layout-provided
-        // contentDescription wins over the default), so TalkBack
-        // announces what the slider is, not just a percentage.
+        // this wrapper's enabled state and label (an explicit label,
+        // including an explicit null, wins over the default), so
+        // TalkBack announces what the slider is, not just a percentage.
         internalView?.isEnabled = isEnabled
-        internalView?.contentDescription = contentDescription
-            ?: context.getString(R.string.playback_progress)
+        internalView?.contentDescription = effectiveLabel()
         seekBar?.thumb?.alpha = if (isEnabled) 255 else DISABLED_ALPHA_INT
         addView(internalView)
         setupInternalListener()
-        if (previousState?.hadFocus == true && isEnabled) {
+        updateStateDescription()
+        if (restoreFocus && isEnabled) {
             // Removing the old internal view dropped input focus (style
             // switch, detach/re-attach); hand it to the replacement.
             internalView?.requestFocus()
         }
-        if (previousState?.hadAccessibilityFocus == true) {
+        restoreFocus = false
+        if (restoreAccessibilityFocus) {
             internalView?.post {
                 internalView?.performAccessibilityAction(
                     AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
@@ -439,7 +723,8 @@ class MusicSlider @JvmOverloads constructor(
                 )
             }
         }
-        if (style == ProgressBarStyle.Flat) invalidate()
+        restoreAccessibilityFocus = false
+        invalidate()
     }
 
     /**
@@ -470,6 +755,56 @@ class MusicSlider @JvmOverloads constructor(
         super.dispatchDraw(canvas)
         if (style == ProgressBarStyle.Flat) {
             drawFlatTrack(canvas)
+        }
+        drawFocusIndicator(canvas)
+    }
+
+    // The touch halo is disabled in every style, which also removed
+    // the only keyboard-focus indication (Flat has no visible thumb
+    // at all). Draw an outline around the bar while the internal
+    // view has input focus, and a ring at the progress point while
+    // Flat is pressed, so D-pad/keyboard users can see where they are.
+    private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+
+    private fun drawFocusIndicator(canvas: Canvas) {
+        val view = internalView ?: return
+        val focused = view.hasFocus()
+        val pressedFlat = style == ProgressBarStyle.Flat && view.isPressed
+        if (!focused && !pressedFlat) return
+        val density = resources.displayMetrics.density
+        val baseColor = currentColor
+        focusPaint.color = if (Color.alpha(baseColor) == 0) {
+            Color.GRAY
+        } else {
+            baseColor.withAlpha(0.7f * Color.alpha(baseColor) / 255f)
+        }
+        focusPaint.strokeWidth = 2f * density
+        if (focused) {
+            val inset = focusPaint.strokeWidth
+            val rect = RectF(
+                view.left + inset,
+                view.top + inset,
+                view.right - inset,
+                view.bottom - inset
+            )
+            val radius = (view.height / 2f).coerceAtLeast(0f)
+            canvas.drawRoundRect(rect, radius, radius, focusPaint)
+        }
+        if (pressedFlat) {
+            val slider = slider ?: return
+            if (slider.trackWidth <= 0) return
+            val fraction = if (rangeLength == 0L) {
+                0f
+            } else {
+                ((progressValue.toLong() - rangeMin) / rangeLength.toFloat())
+                    .coerceIn(0f, 1f)
+            }
+            val x = slider.left + slider.trackSidePadding +
+                fraction * slider.trackWidth
+            val y = slider.top + slider.height / 2f
+            canvas.drawCircle(x, y, 10f * density, focusPaint)
         }
     }
 
@@ -515,7 +850,7 @@ class MusicSlider @JvmOverloads constructor(
         val centerY = slider.top + slider.height / 2f
         val top = centerY - trackHeight / 2f
         val bottom = centerY + trackHeight / 2f
-        val dotRadius = slider.trackStopIndicatorSize / 2f
+        val dotRadius = minOf(slider.trackStopIndicatorSize / 2f, width / 2f)
 
         if (layoutDirection == LAYOUT_DIRECTION_RTL) {
             // Mirror the whole track so the active segment anchors to the
@@ -548,8 +883,11 @@ class MusicSlider @JvmOverloads constructor(
         val progressX = left + fraction * width
         val taperDistance = trackHeight * 3f
         val distanceToEnd = minOf(progressX - left, right - progressX)
-        val gap = flatFullGapSize *
-            (distanceToEnd / taperDistance).coerceIn(0f, 1f)
+        val gap = minOf(
+            flatFullGapSize *
+                (distanceToEnd / taperDistance).coerceIn(0f, 1f),
+            width
+        )
         // No minimum active width: at 0% there is no head at all, and
         // the round head (drawn below) grows gradually as progress
         // moves forward, instead of a full circle already sitting at
@@ -622,29 +960,102 @@ class MusicSlider @JvmOverloads constructor(
         canvas.drawRoundRect(flatRect, radius, radius, flatPaint)
     }
 
+    private fun onTrackingStarted() {
+        isTrackingTouch = true
+        dragStartValue = progressValue
+        dragStartRangeMax = rangeMax
+        dragCancelled = false
+        listener?.onStartTrackingTouch(this)
+        invalidate()
+    }
+
     private fun setupInternalListener() {
+        val view = internalView ?: return
+        // Observe (never consume) touch cancellation: a panel gesture
+        // intercepting the drag fires onStopTrackingTouch just like a
+        // release, but must not commit the seek.
+        view.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                dragCancelled = true
+            }
+            false
+        }
+        view.onFocusChangeListener = OnFocusChangeListener { _, _ -> invalidate() }
+        // Normalise keyboard stepping to 1% of the range in every
+        // style (the Material Slider's own increment differs from
+        // the SeekBar's keyProgressIncrement).
+        view.setOnKeyListener { _, keyCode, event ->
+            if (event.action != android.view.KeyEvent.ACTION_DOWN || !isEnabled) {
+                return@setOnKeyListener false
+            }
+            val direction = when (keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                android.view.KeyEvent.KEYCODE_MINUS -> -1
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                android.view.KeyEvent.KEYCODE_PLUS -> 1
+                else -> return@setOnKeyListener false
+            }
+            val step = (rangeLength / 100L).coerceAtLeast(1L)
+            val target = (progressValue.toLong() + direction * step)
+                .coerceIn(
+                    minOf(rangeMin, rangeMax).toLong(),
+                    maxOf(rangeMin, rangeMax).toLong()
+                ).toInt()
+            if (target != progressValue) {
+                progressValue = target
+                applyValueToInternal()
+                updateStateDescription()
+                listener?.onProgressChanged(this, target, true)
+                lastCommittedValue = target
+                listener?.onStopTrackingTouch(this)
+                invalidate()
+            }
+            true
+        }
         seekBar?.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(
                 seekBar: SeekBar?,
                 progress: Int,
                 fromUser: Boolean
             ) {
-                listener?.onProgressChanged(this@MusicSlider, progress, fromUser)
+                if (fromUser) {
+                    progressValue = progress.coerceIn(
+                        minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax)
+                    )
+                    updateStateDescription()
+                }
+                listener?.onProgressChanged(this@MusicSlider, progressValue, fromUser)
+                if (fromUser && !isTrackingTouch) {
+                    // TalkBack scroll on the SeekBar, like the Slider
+                    // below, fires no onStopTrackingTouch; commit it
+                    // (de-duplicated against touch/keyboard commits).
+                    val changedValue = progressValue
+                    post {
+                        if (!isTrackingTouch && lastCommittedValue != changedValue) {
+                            lastCommittedValue = changedValue
+                            listener?.onStopTrackingTouch(this@MusicSlider)
+                        }
+                    }
+                }
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                isTrackingTouch = true
-                listener?.onStartTrackingTouch(this@MusicSlider)
+                onTrackingStarted()
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 onTrackingStopped()
             }
         })
-        slider?.addOnChangeListener { slider, value, fromUser ->
+        slider?.addOnChangeListener { _, internalValue, fromUser ->
+            val mapped = fromInternalValue(internalValue)
+            if (fromUser) {
+                progressValue = mapped
+                updateStateDescription()
+            }
             if (style == ProgressBarStyle.Flat) invalidate()
-            listener?.onProgressChanged(this, value.toInt(), fromUser)
-            if (!fromUser && value.toInt() != lastCommittedValue) {
+            listener?.onProgressChanged(this, mapped, fromUser)
+            if (!fromUser && mapped != lastCommittedValue) {
                 // Playback moved on from the last committed seek, so a
                 // later keyboard step landing on that same value is a
                 // real seek again, not the duplicate guarded against
@@ -652,14 +1063,15 @@ class MusicSlider @JvmOverloads constructor(
                 lastCommittedValue = null
             }
             if (fromUser && !isTrackingTouch) {
-                // Keyboard and TalkBack scroll changes fire no
-                // onStopTrackingTouch on the Material Slider (unlike
-                // SeekBar), so the seek would never commit. Post the
-                // commit: if this was actually the first change of a
-                // touch, tracking will have started by the time it runs
-                // (or the touch commit will already have covered this
-                // exact value), and it is skipped.
-                val changedValue = value.toInt()
+                // TalkBack scroll changes fire no onStopTrackingTouch
+                // on the Material Slider (unlike SeekBar), so the seek
+                // would never commit. Post the commit: if this was
+                // actually the first change of a touch, tracking will
+                // have started by the time it runs (or the touch
+                // commit will already have covered this exact value),
+                // and it is skipped. Keyboard steps commit directly
+                // in the key listener and land on the same value.
+                val changedValue = mapped
                 post {
                     if (!isTrackingTouch && lastCommittedValue != changedValue) {
                         lastCommittedValue = changedValue
@@ -670,8 +1082,7 @@ class MusicSlider @JvmOverloads constructor(
         }
         slider?.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {
-                isTrackingTouch = true
-                listener?.onStartTrackingTouch(this@MusicSlider)
+                onTrackingStarted()
             }
 
             override fun onStopTrackingTouch(slider: Slider) {
@@ -682,14 +1093,29 @@ class MusicSlider @JvmOverloads constructor(
 
     private fun onTrackingStopped() {
         isTrackingTouch = false
-        lastCommittedValue = value
-        // Seek first, while the dragged view/value are still current,
-        // then apply any style change requested mid-drag.
-        listener?.onStopTrackingTouch(this)
-        if (style == ProgressBarStyle.Flat) invalidate()
-        pendingStyle?.let { style ->
-            pendingStyle = null
-            setProgressBarStyle(style)
+        // Capture the pending style before notifying: if the listener
+        // itself changes the style while handling the seek, that
+        // newer request wins over the one queued mid-drag.
+        val queuedStyle = pendingStyle
+        pendingStyle = null
+        if (dragCancelled) {
+            // Cancelled/invalidated drag: restore the pre-drag
+            // position and commit nothing.
+            dragCancelled = false
+            progressValue = dragStartValue.coerceIn(
+                minOf(rangeMin, rangeMax), maxOf(rangeMin, rangeMax)
+            )
+            applyValueToInternal()
+            updateStateDescription()
+        } else {
+            lastCommittedValue = progressValue
+            // Seek first, while the dragged value is still current,
+            // then apply any style change requested mid-drag.
+            listener?.onStopTrackingTouch(this)
+        }
+        invalidate()
+        if (queuedStyle != null && queuedStyle != style) {
+            setProgressBarStyle(queuedStyle)
         }
     }
 
@@ -697,35 +1123,6 @@ class MusicSlider @JvmOverloads constructor(
         fun onProgressChanged(slider: MusicSlider, progress: Int, fromUser: Boolean)
         fun onStartTrackingTouch(slider: MusicSlider)
         fun onStopTrackingTouch(slider: MusicSlider)
-    }
-
-    private class ProgressViewState(
-        var max: Int,
-        var min: Int,
-        var progress: Int,
-        var currentColor: Int = Color.TRANSPARENT,
-        var squigglyAnimate: Boolean = false,
-        var hadFocus: Boolean = false,
-        var hadAccessibilityFocus: Boolean = false
-    ) {
-        companion object {
-            fun from(slider: MusicSlider) = ProgressViewState(
-                max = slider.valueTo,
-                min = slider.valueFrom,
-                progress = slider.value,
-                currentColor = slider.currentColor,
-                squigglyAnimate = slider.squigglyAnimate,
-                hadFocus = slider.internalView?.hasFocus() == true,
-                hadAccessibilityFocus =
-                    slider.internalView?.isAccessibilityFocused == true
-            )
-
-            fun from(a: TypedArray) = ProgressViewState(
-                max = a.getInt(R.styleable.MusicSlider_android_max, 100),
-                min = a.getInt(R.styleable.MusicSlider_android_min, 0),
-                progress = a.getInt(R.styleable.MusicSlider_android_progress, 0)
-            )
-        }
     }
 
     private companion object {
@@ -737,5 +1134,22 @@ class MusicSlider @JvmOverloads constructor(
         // Squiggly thumb (the Default Slider dims itself).
         const val DISABLED_ALPHA = 0.38f
         const val DISABLED_ALPHA_INT = 97 // 0.38 * 255
+
+        // Cap for the internal Slider units, safely below Float's
+        // exact-integer limit (2^24) so long media stays precise.
+        const val MAX_INTERNAL_UNITS = 10_000_000L
+
+        const val KEY_SUPER_STATE = "musicSlider.superState"
+        const val KEY_STYLE = "musicSlider.style"
+        const val KEY_PENDING_STYLE = "musicSlider.pendingStyle"
+        const val KEY_MIN = "musicSlider.min"
+        const val KEY_MAX = "musicSlider.max"
+        const val KEY_PROGRESS = "musicSlider.progress"
+        const val KEY_COLOR = "musicSlider.color"
+        const val KEY_HAS_COLOR = "musicSlider.hasColor"
+        const val KEY_ANIMATE = "musicSlider.animate"
+        const val KEY_PHASE = "musicSlider.phase"
+        const val KEY_HAS_LABEL = "musicSlider.hasLabel"
+        const val KEY_LABEL = "musicSlider.label"
     }
 }
