@@ -17,6 +17,8 @@
 
 package com.mardous.booming.ui.component.base
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.app.Activity
 import android.content.Intent
@@ -28,6 +30,9 @@ import android.os.Looper
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewAnimationUtils
+import android.view.ViewGroup
+import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.annotation.CallSuper
@@ -126,6 +131,9 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         get() = null
 
     private var colorAnimatorSet: AnimatorSet? = null
+    private var revealAnimator: Animator? = null
+    private var revealView: View? = null
+    private var lastSchemeSongId: Long? = null
 
     @CallSuper
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -348,10 +356,29 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
 
     private fun applyColorScheme(scheme: PlayerColorScheme): AnimatorSet? {
         cancelColorAnimator()
+        val songId = playerViewModel.currentSong.id
+        val isSongChange = lastSchemeSongId != null && songId != -1L &&
+            lastSchemeSongId != songId
+        if (songId != -1L) {
+            lastSchemeSongId = songId
+        }
+        val allTargets = getTintTargets(scheme)
+        // Enhanced modes reveal the new surface color as a circle expanding
+        // from the play button, but only on a song change. The reveal layer
+        // sits behind the player content, above the old surface color.
+        val revealTarget = if (scheme.mode.isEnhanced && isSongChange) {
+            allTargets.firstOrNull {
+                it.isSurface && it.target is ViewGroup && it.target !is LinearLayout
+            }
+        } else {
+            null
+        }
         colorAnimatorSet = AnimatorSet()
             .setDuration(scheme.mode.preferredAnimDuration)
             .apply {
-                val tintTargets = getTintTargets(scheme).mapTo(mutableListOf()) {
+                val tintTargets = allTargets
+                    .filter { it !== revealTarget }
+                    .mapTo(mutableListOf()) {
                     if (it.isSurface) {
                         it.target.animateBackgroundColor(it.newColor)
                     } else {
@@ -377,12 +404,77 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                 }
                 playTogether(tintTargets)
             }
+        if (revealTarget != null) {
+            startCircularReveal(revealTarget.target as ViewGroup, scheme)
+        }
         return colorAnimatorSet
+    }
+
+    private fun startCircularReveal(container: ViewGroup, scheme: PlayerColorScheme) {
+        val root = view ?: return
+        val playButton = root.findViewById<View>(R.id.playPauseButton)
+        if (playButton == null || container.width == 0 || container.height == 0) {
+            container.setBackgroundColor(scheme.surfaceColor)
+            return
+        }
+        val overlay = View(container.context).apply {
+            setBackgroundColor(scheme.surfaceColor)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        container.addView(overlay, 0)
+        revealView = overlay
+
+        val containerLocation = IntArray(2).also { container.getLocationOnScreen(it) }
+        val buttonLocation = IntArray(2).also { playButton.getLocationOnScreen(it) }
+        val centerX = buttonLocation[0] - containerLocation[0] + playButton.width / 2
+        val centerY = buttonLocation[1] - containerLocation[1] + playButton.height / 2
+        val startRadius = maxOf(playButton.width, playButton.height) / 2f
+        val endRadius = maxOf(
+            kotlin.math.hypot(centerX.toDouble(), centerY.toDouble()),
+            kotlin.math.hypot(
+                (container.width - centerX).toDouble(),
+                (container.height - centerY).toDouble()
+            ),
+            kotlin.math.hypot((container.width - centerX).toDouble(), centerY.toDouble()),
+            kotlin.math.hypot(centerX.toDouble(), (container.height - centerY).toDouble())
+        ).toFloat()
+
+        revealAnimator = ViewAnimationUtils
+            .createCircularReveal(overlay, centerX, centerY, startRadius, endRadius)
+            .apply {
+                duration = maxOf(scheme.mode.preferredAnimDuration, 700L)
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        finishCircularReveal(container, scheme)
+                    }
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        finishCircularReveal(container, scheme)
+                    }
+                })
+                start()
+            }
+    }
+
+    private fun finishCircularReveal(container: ViewGroup, scheme: PlayerColorScheme) {
+        container.setBackgroundColor(scheme.surfaceColor)
+        revealView?.let { container.removeView(it) }
+        revealView = null
+        revealAnimator = null
     }
 
     private fun cancelColorAnimator() {
         colorAnimatorSet?.cancel()
         colorAnimatorSet = null
+        // Cancelling finishes the reveal instantly (see its listener), so the
+        // surface is left with the previous scheme's color as the new base.
+        revealAnimator?.cancel()
+        revealAnimator = null
+        revealView = null
     }
 
     private fun applyBlur(song: Song, scheme: PlayerColorScheme) {

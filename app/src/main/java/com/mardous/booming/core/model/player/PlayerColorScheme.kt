@@ -99,15 +99,32 @@ data class PlayerColorScheme(
             R.string.player_color_mode_vibrant_color_title,
             R.string.player_color_mode_vibrant_color_description
         ),
+        VibrantColorEnhanced(
+            R.string.player_color_mode_vibrant_color_enhanced_title,
+            R.string.player_color_mode_vibrant_color_enhanced_description
+        ),
         MaterialYou(
             R.string.player_color_mode_material_you_title,
             R.string.player_color_mode_material_you_description,
             preferredAnimDuration = 1000
         ),
+        MaterialYouEnhanced(
+            R.string.player_color_mode_material_you_enhanced_title,
+            R.string.player_color_mode_material_you_enhanced_description,
+            preferredAnimDuration = 1000
+        ),
         Blur(
             R.string.player_color_mode_blur_title,
             R.string.player_color_mode_blur_description
-        )
+        );
+
+        /** Enhanced modes use the same colors as their base mode, plus a
+         * circular reveal animation when the song changes. */
+        val isEnhanced: Boolean
+            get() = this == VibrantColorEnhanced || this == MaterialYouEnhanced
+
+        val isVibrant: Boolean
+            get() = this == VibrantColor || this == VibrantColorEnhanced
     }
 
     class BlurToken(val isBlur: Boolean, val blurRadius: Float) {
@@ -262,7 +279,11 @@ data class PlayerColorScheme(
                 Mode.AppTheme -> themeColorScheme(context)
                 Mode.SimpleColor -> simpleColorScheme(context, color)
                 Mode.VibrantColor -> vibrantColorScheme(color)
+                Mode.VibrantColorEnhanced -> vibrantColorScheme(color)
+                    .copy(mode = Mode.VibrantColorEnhanced)
                 Mode.MaterialYou -> dynamicColorScheme(context, color.primaryColor)
+                Mode.MaterialYouEnhanced -> dynamicColorScheme(context, color.primaryColor)
+                    .copy(mode = Mode.MaterialYouEnhanced)
                 Mode.Blur -> blurColorScheme(context, color)
             }
             check(mode == colorScheme.mode)

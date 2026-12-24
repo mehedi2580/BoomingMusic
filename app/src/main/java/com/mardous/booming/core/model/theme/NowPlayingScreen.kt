@@ -124,26 +124,33 @@ enum class NowPlayingScreen(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.SimpleColor,
                 PlayerColorSchemeMode.MaterialYou,
+                PlayerColorSchemeMode.MaterialYouEnhanced,
                 PlayerColorSchemeMode.VibrantColor,
+                PlayerColorSchemeMode.VibrantColorEnhanced,
                 PlayerColorSchemeMode.Blur
             )
             FullCover,
             Gradient -> listOf(
-                PlayerColorSchemeMode.VibrantColor
+                PlayerColorSchemeMode.VibrantColor,
+                PlayerColorSchemeMode.VibrantColorEnhanced
             )
             Peek -> listOf(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.MaterialYou,
-                PlayerColorSchemeMode.VibrantColor
+                PlayerColorSchemeMode.MaterialYouEnhanced,
+                PlayerColorSchemeMode.VibrantColor,
+                PlayerColorSchemeMode.VibrantColorEnhanced
             )
             M3 -> listOf(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.MaterialYou,
+                PlayerColorSchemeMode.MaterialYouEnhanced,
                 PlayerColorSchemeMode.Blur
             )
             Expressive -> listOf(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.MaterialYou,
+                PlayerColorSchemeMode.MaterialYouEnhanced,
                 PlayerColorSchemeMode.Blur
             )
         }
