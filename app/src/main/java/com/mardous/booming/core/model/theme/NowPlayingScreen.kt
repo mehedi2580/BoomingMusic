@@ -131,15 +131,12 @@ enum class NowPlayingScreen(
             )
             FullCover,
             Gradient -> listOf(
-                PlayerColorSchemeMode.VibrantColor,
-                PlayerColorSchemeMode.VibrantColorEnhanced
+                PlayerColorSchemeMode.VibrantColor
             )
             Peek -> listOf(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.MaterialYou,
-                PlayerColorSchemeMode.MaterialYouEnhanced,
-                PlayerColorSchemeMode.VibrantColor,
-                PlayerColorSchemeMode.VibrantColorEnhanced
+                PlayerColorSchemeMode.VibrantColor
             )
             M3 -> listOf(
                 PlayerColorSchemeMode.AppTheme,
