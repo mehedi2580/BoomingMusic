@@ -208,8 +208,13 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         binding = SlidingMusicPanelLayoutBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        ViewCompat.setOnApplyWindowInsetsListener(binding.sheetView) { _, insets ->
-            insets.also { windowInsets = it }
+        ViewCompat.setOnApplyWindowInsetsListener(binding.sheetView) { view, insets ->
+            insets.also {
+                windowInsets = it
+                // The status bar height may only become known here;
+                // re-check whether the sheet actually covers it.
+                syncStatusBarWithPanelCoverage(view)
+            }
         }
 
         chooseFragmentForTheme()
@@ -291,13 +296,14 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         // While settling, leave it to the slide/collapse handling so
         // the scrim cannot come back before the icons have flipped.
         when (bottomSheetBehavior.state) {
-            STATE_EXPANDED -> {
-                cancelPendingScrimRestore()
-                setSystemBarContrastEnforced(false)
-            }
+            STATE_EXPANDED -> syncStatusBarWithPanelCoverage()
             STATE_COLLAPSED, STATE_HIDDEN -> {
-                cancelPendingScrimRestore()
-                setSystemBarContrastEnforced(true)
+                // A pending delayed restore means the icons only just
+                // flipped; let it fire instead of forcing the scrim
+                // back on before they have settled.
+                if (pendingScrimRestore == null) {
+                    setSystemBarContrastEnforced(true)
+                }
             }
         }
     }
@@ -327,6 +333,15 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     private fun setupBottomSheet() {
         bottomSheetBehavior = from(binding.sheetView)
         bottomSheetBehavior.addBottomSheetCallback(bottomSheetCallback)
+        // Switching player styles changes the sheet height (Peek is
+        // wrap-content, the others match the parent), which moves its
+        // top edge across the status bar without any slide. Keep the
+        // status icons matched to whichever surface is behind them.
+        binding.sheetView.addOnLayoutChangeListener { view, _, top, _, _, _, oldTop, _, _ ->
+            if (top != oldTop) {
+                syncStatusBarWithPanelCoverage(view)
+            }
+        }
         bottomSheetBehavior.isHideable = Preferences.swipeDownToDismiss
         bottomSheetBehavior.significantVelocityThreshold = 300
         setMiniPlayerAlphaProgress(0F)
@@ -513,10 +528,22 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         navigationBarsShowingLibrary = true
         setLightStatusBar()
         setLightNavigationBar()
+        scheduleScrimRestore()
+    }
+
+    /**
+     * Brings the status contrast scrim back after the bar icons have
+     * settled into their library appearance. Fires outside the player,
+     * and also while the Peek sheet is expanded, since the library is
+     * still behind the status bar there.
+     */
+    private fun scheduleScrimRestore() {
         cancelPendingScrimRestore()
         pendingScrimRestore = Runnable {
             pendingScrimRestore = null
-            if (panelState != STATE_EXPANDED) {
+            if (panelState != STATE_EXPANDED ||
+                isStatusBarUncovered(binding.sheetView)
+            ) {
                 setSystemBarContrastEnforced(true)
             }
         }.also { systemBarHandler.postDelayed(it, SCRIM_RESTORE_DELAY_MS) }
@@ -529,14 +556,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     protected open fun onPanelExpanded() {
         setMiniPlayerAlphaProgress(1f)
-        cancelPendingScrimRestore()
-        setSystemBarContrastEnforced(false)
+        // Expanded does not always mean the player covers the status
+        // bar: the Peek sheet is wrap-content and sits below it, so
+        // its status icons (and scrim) stay in the library appearance
+        // instead of flipping to the player appearance here and back
+        // on the next drag down.
+        syncStatusBarWithPanelCoverage()
         if (pendingStatusBarLight != null || pendingNavigationBarLight != null) {
             // A reveal is still running: keep the bar icons synced to
             // it instead of flipping them the moment the panel opens.
             schedulePendingSystemBarAppearance()
         } else {
-            statusBarsShowingLibrary = false
             navigationBarsShowingLibrary = false
             onPaletteColorChanged()
         }
@@ -656,11 +686,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             val delay = (pendingStatusBarFlipAtMs - now).coerceAtLeast(0L)
             pendingLightStatusBar = Runnable {
                 pendingLightStatusBar = null
-                if (panelState == STATE_EXPANDED) {
+                if (panelState == STATE_EXPANDED &&
+                    !isStatusBarUncovered(binding.sheetView)
+                ) {
                     pendingStatusBarLight = null
                     statusBarsShowingLibrary = false
                     setLightStatusBar(light)
                 }
+                // If the sheet no longer covers the status bar (style
+                // switched to Peek mid-reveal), keep the pending flip:
+                // the library appearance stays, and covering the bar
+                // again reschedules it via the coverage sync.
             }.also { systemBarHandler.postDelayed(it, delay) }
         }
     }
@@ -720,9 +756,18 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             pendingStatusBarFlipAtMs = revealStartedAtMs + systemBarAnimDuration / 2
             schedulePendingSystemBarAppearance()
         } else if (panelState == STATE_EXPANDED) {
-            statusBarsShowingLibrary = false
+            // The Peek sheet does not reach the status bar, so a new
+            // palette must not flip its icons to the player appearance
+            // while the library is still behind them. The navigation
+            // bar is covered by every style, Peek included.
+            if (isStatusBarUncovered(binding.sheetView)) {
+                syncStatusBarWithPanelCoverage()
+            } else {
+                statusBarsShowingLibrary = false
+                setLightStatusBar(lightStatusBar)
+                syncStatusBarWithPanelCoverage()
+            }
             navigationBarsShowingLibrary = false
-            setLightStatusBar(lightStatusBar)
             setLightNavigationBar(lightNavigationBar)
         }
     }
@@ -745,6 +790,88 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     }
 
     /**
+     * Whether the sheet's top edge is below the status bar, leaving
+     * the library behind it. True for the wrap-content Peek sheet
+     * even when expanded; a Peek sheet tall enough to reach the top
+     * (small landscape screens) still counts as covering it.
+     */
+    private fun isStatusBarUncovered(
+        bottomSheet: View,
+        slideOffset: Float? = null
+    ): Boolean {
+        val statusBarHeight =
+            windowInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        return if (statusBarHeight > 0) {
+            bottomSheet.top > statusBarHeight
+        } else if (nowPlayingScreen == NowPlayingScreen.Peek) {
+            true
+        } else if (slideOffset != null) {
+            slideOffset < 0.95f
+        } else {
+            panelState != STATE_EXPANDED
+        }
+    }
+
+    /**
+     * Keeps the status icons (and, once expanded, the contrast scrim)
+     * matched to the surface actually behind the status bar. Only
+     * threshold crossings flip the icons, so the Peek sheet — which
+     * never covers the bar — no longer flip-flops between the library
+     * appearance on drag down and the player appearance on expand.
+     */
+    private fun syncStatusBarWithPanelCoverage(
+        bottomSheet: View = binding.sheetView,
+        slideOffset: Float? = null
+    ) {
+        if (!::bottomSheetBehavior.isInitialized ||
+            !::nowPlayingScreen.isInitialized
+        ) {
+            return
+        }
+        if (isStatusBarUncovered(bottomSheet, slideOffset)) {
+            val justFlipped = !statusBarsShowingLibrary
+            if (justFlipped) {
+                statusBarsShowingLibrary = true
+                setLightStatusBar()
+            }
+            if (panelState == STATE_EXPANDED) {
+                // Settled with the library behind the bar (Peek):
+                // the readability scrim belongs on. If the icons
+                // only just flipped (style switched to Peek while
+                // expanded), delay it until they settle, exactly
+                // like the collapse restore; if they already matched
+                // the library, it can come back immediately — unless
+                // a delayed restore is already pending, which is
+                // left to fire on its own schedule.
+                if (justFlipped) {
+                    scheduleScrimRestore()
+                } else if (pendingScrimRestore == null) {
+                    setSystemBarContrastEnforced(true)
+                }
+            }
+        } else {
+            if (statusBarsShowingLibrary) {
+                statusBarsShowingLibrary = false
+                // The player is covering the bar again: a delayed
+                // scrim restore from a just-finished collapse must
+                // not fire, and if it already did, the scrim comes
+                // back off so it cannot draw a strip over the
+                // player surface.
+                cancelPendingScrimRestore()
+                setSystemBarContrastEnforced(false)
+                if (pendingStatusBarLight != null) {
+                    schedulePendingSystemBarAppearance()
+                } else {
+                    setLightStatusBar(playerBarAppearance().first)
+                }
+            } else if (panelState == STATE_EXPANDED) {
+                cancelPendingScrimRestore()
+                setSystemBarContrastEnforced(false)
+            }
+        }
+    }
+
+    /**
      * Flips each bar's icons as the sliding panel stops covering it,
      * instead of waiting for the collapsed state. Waiting meant the
      * status icons sat in their player appearance over the library
@@ -758,30 +885,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      * icons keep syncing with the circle.
      */
     private fun updateSystemBarsForSlide(bottomSheet: View, slideOffset: Float) {
-        val statusBarHeight =
-            windowInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
-        val statusUncovered = if (statusBarHeight > 0) {
-            bottomSheet.top > statusBarHeight
-        } else {
-            slideOffset < 0.95f
-        }
-        if (statusUncovered && !statusBarsShowingLibrary) {
-            statusBarsShowingLibrary = true
-            setLightStatusBar()
-        } else if (!statusUncovered && statusBarsShowingLibrary) {
-            statusBarsShowingLibrary = false
-            // The player is covering the bars again: a delayed scrim
-            // restore from a just-finished collapse must not fire,
-            // and if it already did, the scrim comes back off so it
-            // cannot draw a strip over the player surface.
-            cancelPendingScrimRestore()
-            setSystemBarContrastEnforced(false)
-            if (pendingStatusBarLight != null) {
-                schedulePendingSystemBarAppearance()
-            } else {
-                setLightStatusBar(playerBarAppearance().first)
-            }
-        }
+        syncStatusBarWithPanelCoverage(bottomSheet, slideOffset)
 
         val navigationUncovered = slideOffset <= NAVIGATION_BAR_SLIDE_THRESHOLD
         if (navigationUncovered && !navigationBarsShowingLibrary) {
@@ -955,7 +1059,9 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         private const val SCRIM_RESTORE_DELAY_MS = 350L
 
         // Slide offset at which the player has faded out over the
-        // navigation bar (alpha is zero at 0.2, fully opaque at 0.4).
-        private const val NAVIGATION_BAR_SLIDE_THRESHOLD = 0.25f
+        // navigation bar: its alpha reaches zero at 0.2 (fully opaque
+        // at 0.4), so the icons flip exactly when the player surface
+        // is gone, not while it is still ~25% opaque over the bar.
+        private const val NAVIGATION_BAR_SLIDE_THRESHOLD = 0.2f
     }
 }
