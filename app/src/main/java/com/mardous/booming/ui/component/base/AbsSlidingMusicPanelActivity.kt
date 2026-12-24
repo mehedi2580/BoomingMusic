@@ -157,6 +157,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     private var pendingNavigationBarLight: Boolean? = null
     private var pendingStatusBarFlipAtMs: Long = 0L
     private var pendingNavigationBarFlipAtMs: Long = 0L
+    // Re-enabling the status bar contrast scrim is delayed until the
+    // bar icons have settled into their library appearance. Turning
+    // it on in the same moment as the icon flip made the system draw
+    // a light scrim strip behind both bars (the icons were still in
+    // their player appearance over the dark library) that then faded
+    // out over ~300ms — the blink seen when swiping the player down.
+    private var pendingScrimRestore: Runnable? = null
+    // Whether the slide-driven library appearance has been applied to
+    // each bar, so onSlide only flips icons on threshold crossings.
+    private var statusBarsShowingLibrary = false
+    private var navigationBarsShowingLibrary = false
 
     var panelState: Int
         get() = bottomSheetBehavior.state
@@ -277,7 +288,18 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         }
         // Keep the status bar scrim matched to the panel state even if
         // the state changed while the activity was in the background.
-        setSystemBarContrastEnforced(bottomSheetBehavior.state != STATE_EXPANDED)
+        // While settling, leave it to the slide/collapse handling so
+        // the scrim cannot come back before the icons have flipped.
+        when (bottomSheetBehavior.state) {
+            STATE_EXPANDED -> {
+                cancelPendingScrimRestore()
+                setSystemBarContrastEnforced(false)
+            }
+            STATE_COLLAPSED, STATE_HIDDEN -> {
+                cancelPendingScrimRestore()
+                setSystemBarContrastEnforced(true)
+            }
+        }
     }
 
     override fun onPause() {
@@ -286,6 +308,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     }
 
     override fun onDestroy() {
+        cancelPendingScrimRestore()
         cancelPendingSystemBarAppearance()
         super.onDestroy()
         clearNavigationViewGestures()
@@ -474,25 +497,47 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     }
 
     private fun restoreSystemBars(cancelPendingFlip: Boolean) {
-        setSystemBarContrastEnforced(true)
         if (cancelPendingFlip) {
             cancelPendingSystemBarAppearance()
         } else {
             cancelPendingSystemBarRunnables()
         }
-        // restore values
+        // Flip the icons to the library appearance first, and only
+        // bring the contrast scrim back once that flip has settled.
+        // Enabling the scrim in the same moment made the system draw
+        // a light strip behind the bars (player-appearance icons over
+        // the library) that faded out — the swipe-down blink. With
+        // the icons already matching the library, the scrim is
+        // invisible when it returns.
+        statusBarsShowingLibrary = true
+        navigationBarsShowingLibrary = true
         setLightStatusBar()
         setLightNavigationBar()
+        cancelPendingScrimRestore()
+        pendingScrimRestore = Runnable {
+            pendingScrimRestore = null
+            if (panelState != STATE_EXPANDED) {
+                setSystemBarContrastEnforced(true)
+            }
+        }.also { systemBarHandler.postDelayed(it, SCRIM_RESTORE_DELAY_MS) }
+    }
+
+    private fun cancelPendingScrimRestore() {
+        pendingScrimRestore?.let { systemBarHandler.removeCallbacks(it) }
+        pendingScrimRestore = null
     }
 
     protected open fun onPanelExpanded() {
         setMiniPlayerAlphaProgress(1f)
+        cancelPendingScrimRestore()
         setSystemBarContrastEnforced(false)
         if (pendingStatusBarLight != null || pendingNavigationBarLight != null) {
             // A reveal is still running: keep the bar icons synced to
             // it instead of flipping them the moment the panel opens.
             schedulePendingSystemBarAppearance()
         } else {
+            statusBarsShowingLibrary = false
+            navigationBarsShowingLibrary = false
             onPaletteColorChanged()
         }
         playerFragment?.onShow()
@@ -602,6 +647,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 pendingLightNavigationBar = null
                 if (panelState == STATE_EXPANDED) {
                     pendingNavigationBarLight = null
+                    navigationBarsShowingLibrary = false
                     setLightNavigationBar(light)
                 }
             }.also { systemBarHandler.postDelayed(it, delay) }
@@ -612,6 +658,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 pendingLightStatusBar = null
                 if (panelState == STATE_EXPANDED) {
                     pendingStatusBarLight = null
+                    statusBarsShowingLibrary = false
                     setLightStatusBar(light)
                 }
             }.also { systemBarHandler.postDelayed(it, delay) }
@@ -650,19 +697,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         // for a previous reveal. Panel collapse/expand does not: the
         // pending flip is kept and rescheduled on expand.
         cancelPendingSystemBarAppearance()
-        val isColorLight = paletteColor.isColorLight
-        val (lightStatusBar, lightNavigationBar) = when (nowPlayingScreen) {
-            NowPlayingScreen.Default,
-            NowPlayingScreen.Plain,
-            NowPlayingScreen.Peek,
-            NowPlayingScreen.M3,
-            NowPlayingScreen.Expressive -> isColorLight to isColorLight
-            NowPlayingScreen.FullCover -> false to isColorLight
-            NowPlayingScreen.Gradient -> {
-                val navigationbarColor = paletteColor.darkenColor
-                isColorLight to navigationbarColor.isColorLight
-            }
-        }
+        val (lightStatusBar, lightNavigationBar) = playerBarAppearance()
         if (systemBarAnimDuration > 0L) {
             // The reveal starts at the play button, close to the
             // navigation bar and far from the status bar, and its
@@ -685,8 +720,80 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             pendingStatusBarFlipAtMs = revealStartedAtMs + systemBarAnimDuration / 2
             schedulePendingSystemBarAppearance()
         } else if (panelState == STATE_EXPANDED) {
+            statusBarsShowingLibrary = false
+            navigationBarsShowingLibrary = false
             setLightStatusBar(lightStatusBar)
             setLightNavigationBar(lightNavigationBar)
+        }
+    }
+
+    /** Light-bar appearance for the player surface, per player style. */
+    private fun playerBarAppearance(): Pair<Boolean, Boolean> {
+        val isColorLight = paletteColor.isColorLight
+        return when (nowPlayingScreen) {
+            NowPlayingScreen.Default,
+            NowPlayingScreen.Plain,
+            NowPlayingScreen.Peek,
+            NowPlayingScreen.M3,
+            NowPlayingScreen.Expressive -> isColorLight to isColorLight
+            NowPlayingScreen.FullCover -> false to isColorLight
+            NowPlayingScreen.Gradient -> {
+                val navigationbarColor = paletteColor.darkenColor
+                isColorLight to navigationbarColor.isColorLight
+            }
+        }
+    }
+
+    /**
+     * Flips each bar's icons as the sliding panel stops covering it,
+     * instead of waiting for the collapsed state. Waiting meant the
+     * status icons sat in their player appearance over the library
+     * for the whole slide, and the scrim restore at collapse then
+     * flashed a light strip behind the bars. The status bar is
+     * uncovered once the sheet's top edge passes below it; the
+     * navigation bar once the player has faded out (its alpha reaches
+     * zero at a slide offset of 0.2, see setMiniPlayerAlphaProgress).
+     * Sliding back up flips the icons back to the player appearance,
+     * unless a reveal flip is pending — that stays in charge so the
+     * icons keep syncing with the circle.
+     */
+    private fun updateSystemBarsForSlide(bottomSheet: View, slideOffset: Float) {
+        val statusBarHeight =
+            windowInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        val statusUncovered = if (statusBarHeight > 0) {
+            bottomSheet.top > statusBarHeight
+        } else {
+            slideOffset < 0.95f
+        }
+        if (statusUncovered && !statusBarsShowingLibrary) {
+            statusBarsShowingLibrary = true
+            setLightStatusBar()
+        } else if (!statusUncovered && statusBarsShowingLibrary) {
+            statusBarsShowingLibrary = false
+            // The player is covering the bars again: a delayed scrim
+            // restore from a just-finished collapse must not fire,
+            // and if it already did, the scrim comes back off so it
+            // cannot draw a strip over the player surface.
+            cancelPendingScrimRestore()
+            setSystemBarContrastEnforced(false)
+            if (pendingStatusBarLight != null) {
+                schedulePendingSystemBarAppearance()
+            } else {
+                setLightStatusBar(playerBarAppearance().first)
+            }
+        }
+
+        val navigationUncovered = slideOffset <= NAVIGATION_BAR_SLIDE_THRESHOLD
+        if (navigationUncovered && !navigationBarsShowingLibrary) {
+            navigationBarsShowingLibrary = true
+            setLightNavigationBar()
+        } else if (!navigationUncovered && navigationBarsShowingLibrary) {
+            navigationBarsShowingLibrary = false
+            if (pendingNavigationBarLight != null) {
+                schedulePendingSystemBarAppearance()
+            } else {
+                setLightNavigationBar(playerBarAppearance().second)
+            }
         }
     }
 
@@ -835,10 +942,20 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
         override fun onSlide(bottomSheet: View, slideOffset: Float) {
             setMiniPlayerAlphaProgress(slideOffset)
+            updateSystemBarsForSlide(bottomSheet, slideOffset)
         }
     }
 
     companion object {
         private const val BOTTOM_SHEET_HIDDEN = "is_bottom_sheet_hidden"
+
+        // Long enough for the bar icon flip to settle (the scrim
+        // flash it prevents faded over ~300ms), short enough that
+        // the readability scrim is back promptly outside the player.
+        private const val SCRIM_RESTORE_DELAY_MS = 350L
+
+        // Slide offset at which the player has faded out over the
+        // navigation bar (alpha is zero at 0.2, fully opaque at 0.4).
+        private const val NAVIGATION_BAR_SLIDE_THRESHOLD = 0.25f
     }
 }
