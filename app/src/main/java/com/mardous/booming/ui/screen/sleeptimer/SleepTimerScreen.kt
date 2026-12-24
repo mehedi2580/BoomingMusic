@@ -169,6 +169,8 @@ fun SleepTimerBottomSheet(
                     track = { sliderState ->
                         SliderDefaults.Track(
                             sliderState = sliderState,
+                            thumbTrackGapSize = SliderTokens.ThumbTrackGapSize,
+                            trackCornerSize = SliderTokens.TrackCornerSize,
                             modifier = Modifier.height(SliderTokens.MediumTrackHeight)
                         )
                     },
@@ -324,6 +326,8 @@ fun SleepTimerBottomSheet(
                                 track = { sliderState ->
                                     SliderDefaults.Track(
                                         sliderState = sliderState,
+                                        thumbTrackGapSize = SliderTokens.ThumbTrackGapSize,
+                                        trackCornerSize = SliderTokens.TrackCornerSize,
                                         modifier = Modifier.height(SliderTokens.MediumTrackHeight)
                                     )
                                 },
