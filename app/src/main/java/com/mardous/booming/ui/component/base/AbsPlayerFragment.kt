@@ -28,6 +28,7 @@ import android.graphics.drawable.AnimatedVectorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -44,6 +45,7 @@ import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.Toolbar
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.os.postDelayed
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
@@ -108,6 +110,9 @@ import kotlinx.coroutines.flow.filter
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 
+/** Settle crossfade for a pending surface color whose tints finished. */
+private const val PENDING_SURFACE_SETTLE_MS = 300L
+
 /**
  * @author Christians M. A. (mardous)
  */
@@ -161,8 +166,30 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // is excluded from the tint animations during a reveal, so without
     // this the reveal would finish by setting its own (older) scheme's
     // color and the newer scheme's surface color would be lost until
-    // another scheme arrives. Applied when the reveal finishes.
+    // another scheme arrives. Crossfaded to when the reveal finishes
+    // naturally (instantly when the reveal is cancelled), over the
+    // tint animation time still remaining at that point.
     private var pendingRevealSurfaceColor: Int? = null
+    private var pendingSurfaceTintEndsAtMs: Long = 0L
+    private var pendingSurfaceAnimatorScale: Float = 1f
+    // Surface crossfade started at reveal finish, and the tint
+    // animator set's effective (animator-scale-adjusted) timing.
+    // Tracked so duplicate scheme emissions can report how much
+    // surface animation is still running and the system-bar flips
+    // stay synced even when no reveal is running.
+    private var surfaceAnimator: Animator? = null
+    private var surfaceAnimEndsAtMs: Long = 0L
+    private var surfaceAnimDurationMs: Long = 0L
+    private var tintEndsAtMs: Long = 0L
+    private var tintDurationMs: Long = 0L
+    // View-recreate catch-up: the first real scheme after recreation
+    // can be a stale replay for the previous song, with the current
+    // song's scheme only generated after. That catch-up scheme must
+    // not reveal. Armed when the first scheme's tags clearly do not
+    // match the current queue entry; cleared by the first scheme
+    // that does match, or by a live transition meanwhile.
+    private var firstSchemeCatchUpPending: Boolean = false
+    private var catchUpTransitionCount: Long = -1L
     // Genuine-transition count (see PlayerViewModel) at the last applied
     // scheme, to tell a playlist edit that shifted the current song's
     // timeline index apart from next/previous between duplicate entries.
@@ -176,6 +203,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     private var backgroundRestartSongId: Long = -1L
     private var backgroundRestartIndex: Int = -1
     private var backgroundRestartNonce: Long = 0L
+    private var backgroundRestartTransitionCount: Long = -1L
     private var backgroundChangedWhileAway: Boolean = false
 
     @CallSuper
@@ -215,37 +243,54 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             // by timeline index, so a shuffle toggle (visual position
             // change only) neither looks like a background change nor
             // disarms the suppression.
+            // Snapshot the restart state in one synchronous pass on
+            // the main thread (queue/position flows are updated by
+            // the service on the main thread, and there is no
+            // suspension between these reads), so the song, index,
+            // nonce and transition count all describe the same
+            // moment instead of straddling an update.
             val appliedSongId = lastSchemeSongId
             val appliedIndex = lastSchemeQueueIndex
             val appliedNonce = lastRevealNonce
             val appliedScheme = lastAppliedScheme
             val restartPosition = playerViewModel.position
-            backgroundRestartIndex =
+            val restartQueue = playerViewModel.queue
+            val restartIndex =
                 restartPosition.getIndexForPosition(restartPosition.current)
-            backgroundRestartSongId =
-                playerViewModel.queue.getOrNull(restartPosition.current)?.id
+            val restartSongId =
+                restartQueue.getOrNull(restartPosition.current)?.id
                     ?: playerViewModel.currentSong.id
             // From the counter, not the scheme: a repeat restart
             // while an enhanced scheme was still generating bumps
             // the counter without publishing, and the catch-up
             // scheme will carry that nonce.
-            backgroundRestartNonce = playerViewModel.revealNonce
+            val restartNonce = playerViewModel.revealNonce
+            val restartTransitionCount = playerViewModel.genuineTransitionCount
+            backgroundRestartIndex = restartIndex
+            backgroundRestartSongId = restartSongId
+            backgroundRestartNonce = restartNonce
+            backgroundRestartTransitionCount = restartTransitionCount
             backgroundChangedWhileAway = hasAppliedRealScheme && (
-                (appliedSongId != null && backgroundRestartSongId != -1L &&
-                    appliedSongId != backgroundRestartSongId) ||
-                    (appliedIndex != -1 && backgroundRestartIndex != -1 &&
-                        appliedIndex != backgroundRestartIndex) ||
-                    appliedNonce != backgroundRestartNonce
+                (appliedSongId != null && restartSongId != -1L &&
+                    appliedSongId != restartSongId) ||
+                    (appliedIndex != -1 && restartIndex != -1 &&
+                        appliedIndex != restartIndex) ||
+                    appliedNonce != restartNonce
                 )
             backgroundSuppressArmed = hasAppliedRealScheme
             playerViewModel.colorSchemeFlow.collect { scheme ->
-                val matchesRestartState = scheme != PlayerColorScheme.Unspecified &&
-                    (scheme.songId == -1L ||
-                        scheme.songId == backgroundRestartSongId) &&
-                    (scheme.queueIndex == -1 ||
-                        scheme.queueIndex == backgroundRestartIndex) &&
-                    (appliedNonce == backgroundRestartNonce ||
-                        scheme.revealNonce == backgroundRestartNonce)
+                // The catch-up scheme is tagged for exactly the
+                // restart entry and carries at most the restart
+                // nonce. An untagged scheme never matches (it could
+                // be stale), and a nonce past the restart one is a
+                // live repeat after reopen, which must reveal even
+                // if the catch-up scheme was late or never came.
+                val matchesRestartState =
+                    scheme != PlayerColorScheme.Unspecified &&
+                        restartSongId != -1L && restartIndex != -1 &&
+                        scheme.songId == restartSongId &&
+                        scheme.queueIndex == restartIndex &&
+                        scheme.revealNonce <= restartNonce
                 // The flow first replays the scheme from before the
                 // background stop. When the song changed while away,
                 // that replay is neither the catch-up scheme nor a
@@ -253,31 +298,38 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                 // suppression, or the real catch-up scheme arriving
                 // after it would reveal on reopen. It is still applied
                 // with suppression so a reveal left running from
-                // before the stop does not resume.
-                // The nonce is not compared: a repeat restart in the
-                // background bumps it on this same scheme before a
-                // later song change, and that bumped replay is still
-                // the old scheme, not a live navigation.
+                // before the stop does not resume. The nonce must
+                // match the applied scheme exactly: a same-song
+                // scheme with the bumped restart nonce is the
+                // repeat-while-away catch-up itself, and treating it
+                // as a replay left suppression armed for a later,
+                // unrelated reveal to be swallowed.
                 val isAppliedReplay = backgroundChangedWhileAway &&
                     appliedScheme != null &&
                     scheme.songId == appliedSongId &&
                     scheme.queueIndex == appliedIndex &&
+                    scheme.revealNonce == appliedNonce &&
                     isSameScheme(scheme, appliedScheme, ignoreTags = true)
-                val suppressReveal = backgroundSuppressArmed &&
-                    (isAppliedReplay || !backgroundChangedWhileAway ||
-                        matchesRestartState)
+                // A genuine transition since the snapshot means the
+                // user (or auto-advance in front of them) moved live:
+                // a scheme that is not the restart catch-up is live
+                // and reveals, and suppression disarms. Without one,
+                // a non-matching scheme can only be stale or still
+                // catching up, so it is suppressed but does not
+                // disarm. A matching scheme is suppressed either way
+                // (a queue-replace sync on reconnect can count as a
+                // transition without the user doing anything).
+                val liveTransitionSinceRestart =
+                    playerViewModel.genuineTransitionCount != restartTransitionCount
+                val isLiveScheme = liveTransitionSinceRestart &&
+                    !matchesRestartState && !isAppliedReplay
+                val suppressReveal = backgroundSuppressArmed && !isLiveScheme &&
+                    (isAppliedReplay || matchesRestartState ||
+                        !backgroundChangedWhileAway || !liveTransitionSinceRestart)
                 applyColorScheme(scheme, suppressReveal)?.start()
-                if (suppressReveal && !isAppliedReplay) {
-                    backgroundSuppressArmed = false
-                } else if (backgroundSuppressArmed && !isAppliedReplay &&
-                    scheme != PlayerColorScheme.Unspecified &&
-                    scheme.songId != -1L &&
-                    scheme.songId != backgroundRestartSongId &&
-                    scheme.queueIndex != backgroundRestartIndex
+                if (backgroundSuppressArmed && !isAppliedReplay &&
+                    (isLiveScheme || (suppressReveal && matchesRestartState))
                 ) {
-                    // A live scheme for a different song arrived first:
-                    // the user has moved on, so the catch-up scheme
-                    // this was armed for is no longer coming.
                     backgroundSuppressArmed = false
                 }
             }
@@ -496,8 +548,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     }
 
     override fun onColorChanged(color: PaletteColor, songId: Long, queueIndex: Int) {
+        // A palette can arrive after this fragment detached; never
+        // requireContext() from a callback.
+        val context = context ?: return
         playerViewModel.generatePlayerScheme(
-            requireContext(), colorSchemeMode, color, songId, queueIndex
+            context, colorSchemeMode, color, songId, queueIndex
         )
     }
 
@@ -507,10 +562,55 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         scheme: PlayerColorScheme,
         suppressReveal: Boolean = false
     ): AnimatorSet? {
-        // The initial Unspecified scheme is not a real scheme: it must not
-        // count as the predecessor that makes the first real scheme look
-        // like a song change.
-        val isRealScheme = scheme != PlayerColorScheme.Unspecified
+        // The initial Unspecified scheme is not a real scheme: it must
+        // not count as the predecessor that makes the first real
+        // scheme look like a song change, must not cancel a running
+        // reveal, and must not tint everything transparent. Ignore
+        // it entirely; the first real scheme paints from the layout
+        // defaults.
+        if (scheme == PlayerColorScheme.Unspecified) return null
+
+        // Where playback actually is, from the service-kept queue /
+        // position state. Used to spot a stale first scheme after
+        // view recreation and to avoid consuming a genuine
+        // transition count for a scheme belonging to an old entry.
+        val currentPosition = playerViewModel.position
+        val currentSongId = playerViewModel.queue
+            .getOrNull(currentPosition.current)?.id ?: -1L
+        val currentIndex =
+            currentPosition.getIndexForPosition(currentPosition.current)
+        val schemeIsTagged = scheme.songId != -1L || scheme.queueIndex != -1
+        val schemeMismatchesCurrentEntry = schemeIsTagged && (
+            (scheme.songId != -1L && currentSongId != -1L &&
+                scheme.songId != currentSongId) ||
+                (scheme.queueIndex != -1 && currentIndex != -1 &&
+                    scheme.queueIndex != currentIndex)
+            )
+        val schemeMatchesCurrentEntry = schemeIsTagged &&
+            !schemeMismatchesCurrentEntry &&
+            (scheme.songId == currentSongId || scheme.queueIndex == currentIndex)
+
+        // View-recreate catch-up (see firstSchemeCatchUpPending): a
+        // stale first scheme arms suppression for the scheme that
+        // catches up to the current entry, unless a live transition
+        // happens meanwhile, in which case that scheme is live.
+        if (!hasAppliedRealScheme && schemeMismatchesCurrentEntry &&
+            currentSongId != -1L
+        ) {
+            firstSchemeCatchUpPending = true
+            catchUpTransitionCount = playerViewModel.genuineTransitionCount
+        }
+        // Stale schemes arriving while catch-up is pending are
+        // suppressed too (instant, no reveal between stale songs);
+        // only the matching scheme clears the pending state.
+        val suppressCatchUp = firstSchemeCatchUpPending &&
+            (schemeMatchesCurrentEntry || schemeMismatchesCurrentEntry) &&
+            playerViewModel.genuineTransitionCount == catchUpTransitionCount
+        if (firstSchemeCatchUpPending && schemeMatchesCurrentEntry) {
+            firstSchemeCatchUpPending = false
+        }
+        val effectiveSuppress = suppressReveal || suppressCatchUp
+
         // The scheme is tagged with the song it was generated for, because
         // it can arrive before or after the current-song state updates.
         // Reveal only on an actual song change: first load, theme/style
@@ -518,20 +618,32 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // Duplicate emission of the scheme already applied (same mode,
         // colors, song, index and nonce): keep the running tint /
         // reveal animations instead of restarting them, and just report
-        // the reveal time still remaining so the bar icons stay synced.
-        if (isRealScheme && hasAppliedRealScheme && isSameScheme(scheme, lastAppliedScheme)) {
-            lastAppliedTransitionCount = playerViewModel.genuineTransitionCount
+        // the surface animation time still remaining so the bar icons
+        // stay synced. The transition count is deliberately not
+        // refreshed here: a duplicate of the old entry's scheme
+        // arriving after a genuine move to a duplicate entry would
+        // otherwise make that move look like a playlist shift and
+        // lose its reveal.
+        if (hasAppliedRealScheme && isSameScheme(scheme, lastAppliedScheme)) {
             if (scheme.mode.isEnhanced) {
-                if (suppressReveal) {
-                    // Replayed after a background stop: a reveal left
-                    // running from before the stop must not resume
-                    // and play out on reopen. Finishing it lands the
-                    // surface on its color instantly.
+                if (effectiveSuppress) {
+                    // Replayed after a background stop: animations
+                    // left running from before the stop must not
+                    // resume and play out on reopen. Finishing them
+                    // lands every color instantly.
                     cancelRevealAnimator()
+                    colorAnimatorSet?.end()
+                    colorAnimatorSet = null
+                    tintEndsAtMs = 0L
+                    tintDurationMs = 0L
+                    surfaceAnimator?.end()
+                    surfaceAnimator = null
+                    surfaceAnimEndsAtMs = 0L
+                    surfaceAnimDurationMs = 0L
                     (activity as? AbsSlidingMusicPanelActivity)
                         ?.onEnhancedSchemeApplied(scheme.surfaceColor, 0L)
                 } else {
-                    reportRunningReveal(scheme)
+                    reportRunningSurfaceAnimation(scheme)
                 }
             }
             return null
@@ -541,12 +653,15 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // on the song): nothing to repaint, but the song tag must
         // still be updated, or a later switch to an enhanced mode for
         // this song would look like a song change and reveal.
-        if (isRealScheme && hasAppliedRealScheme && !scheme.mode.isEnhanced &&
+        if (hasAppliedRealScheme && !scheme.mode.isEnhanced &&
             isSameScheme(scheme, lastAppliedScheme, ignoreTags = true)
         ) {
             lastAppliedScheme = scheme
             lastRevealNonce = scheme.revealNonce
-            lastAppliedTransitionCount = playerViewModel.genuineTransitionCount
+            if (schemeMatchesCurrentEntry || !schemeIsTagged) {
+                lastAppliedTransitionCount =
+                    playerViewModel.genuineTransitionCount
+            }
             if (scheme.songId != -1L) {
                 lastSchemeSongId = scheme.songId
             }
@@ -555,8 +670,13 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             }
             return null
         }
+        // An untagged scheme is never treated as the current song:
+        // it cannot prove a song change (or a restart), so it never
+        // reveals and never overwrites the known entry tags. The
+        // current entry is only adopted as the baseline when no
+        // baseline exists yet, so the next tagged scheme for the
+        // same song does not reveal and a later song still does.
         val schemeSongId = scheme.songId.takeIf { it != -1L }
-            ?: playerViewModel.currentSong.id.takeIf { it != -1L }
         // A song change is a different song, the same song at a different
         // timeline index (duplicate entries), or the same song restarted
         // by repeat-one (reveal nonce bumped). The index is structural,
@@ -580,40 +700,71 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             (schemeSongId != null && lastSchemeSongId != null &&
                 lastSchemeSongId != schemeSongId) ||
             (indexChanged && !isPlaylistIndexShift) ||
-            scheme.revealNonce != lastRevealNonce
+            (schemeIsTagged && scheme.revealNonce != lastRevealNonce)
         )
-        // suppressReveal is set for the scheme replayed when the view
-        // returns from a background stop: the song change happened
-        // while the app was away, so the new colors apply without a
-        // reveal playing out on reopen.
-        val shouldReveal = isRealScheme && scheme.mode.isEnhanced && isSongChange &&
-            !suppressReveal
+        // No reveal while the panel is collapsed/hidden or the view
+        // is not shown: the circle would run invisibly (GPU waste)
+        // and be mid-flight if the panel expands. The surface
+        // crossfades via the tint animations instead, and the song
+        // change is still consumed so expanding does not reveal.
+        val panelState = (activity as? AbsSlidingMusicPanelActivity)?.panelState
+        val revealEligible = view?.isShown == true &&
+            panelState != BottomSheetBehavior.STATE_COLLAPSED &&
+            panelState != BottomSheetBehavior.STATE_HIDDEN
+        // effectiveSuppress is set for the scheme catching up after
+        // a background stop or view recreation: the song change
+        // happened while the player was away, so the new colors
+        // apply instantly without a reveal or tint crossfade
+        // playing out on reopen.
+        val shouldReveal = scheme.mode.isEnhanced && isSongChange &&
+            !effectiveSuppress && revealEligible
+        val animatorScale = animatorDurationScale()
+        val effectiveDurationMs =
+            (scheme.mode.preferredAnimDuration * animatorScale).toLong()
+        // A surface crossfade left over from a finished reveal is
+        // superseded by this scheme.
+        surfaceAnimator?.cancel()
+        surfaceAnimator = null
+        surfaceAnimEndsAtMs = 0L
+        surfaceAnimDurationMs = 0L
         // Cancel the tint animations, but keep a running reveal alive when
-        // this is just a duplicate scheme emission for the same song/color:
-        // cancelling it would finish the circle instantly and look like no
-        // animation at all.
+        // this is just a same-song scheme emission: cancelling it would
+        // finish the circle instantly and look like no animation at all.
         colorAnimatorSet?.cancel()
         colorAnimatorSet = null
-        if (shouldReveal || suppressReveal || !scheme.mode.isEnhanced) {
+        tintEndsAtMs = 0L
+        tintDurationMs = 0L
+        if (shouldReveal || effectiveSuppress || !scheme.mode.isEnhanced ||
+            !revealEligible
+        ) {
             cancelRevealAnimator()
-        } else if (isRealScheme && revealAnimator != null) {
+        } else if (revealAnimator != null) {
             // Same-song scheme arriving mid-reveal (palette regeneration,
             // style switch): the surface is excluded from the tint
             // animations below, so remember its color for the reveal to
-            // land on instead of finishing with the older scheme's color.
+            // crossfade to instead of finishing with the older
+            // scheme's color.
             pendingRevealSurfaceColor = scheme.surfaceColor
+            pendingSurfaceTintEndsAtMs =
+                android.os.SystemClock.elapsedRealtime() + effectiveDurationMs
+            pendingSurfaceAnimatorScale = animatorScale
         }
-        if (isRealScheme) {
-            hasAppliedRealScheme = true
-            lastAppliedScheme = scheme
-            lastRevealNonce = scheme.revealNonce
+        val isFirstRealScheme = !hasAppliedRealScheme
+        hasAppliedRealScheme = true
+        lastAppliedScheme = scheme
+        lastRevealNonce = scheme.revealNonce
+        if (isFirstRealScheme || schemeMatchesCurrentEntry || !schemeIsTagged) {
             lastAppliedTransitionCount = playerViewModel.genuineTransitionCount
-            if (schemeSongId != null) {
-                lastSchemeSongId = schemeSongId
-            }
-            if (scheme.queueIndex != -1) {
-                lastSchemeQueueIndex = scheme.queueIndex
-            }
+        }
+        if (schemeSongId != null) {
+            lastSchemeSongId = schemeSongId
+        } else if (lastSchemeSongId == null && currentSongId != -1L) {
+            lastSchemeSongId = currentSongId
+        }
+        if (scheme.queueIndex != -1) {
+            lastSchemeQueueIndex = scheme.queueIndex
+        } else if (lastSchemeQueueIndex == -1 && currentIndex != -1) {
+            lastSchemeQueueIndex = currentIndex
         }
         val allTargets = getTintTargets(scheme)
         // Enhanced modes reveal the new surface color as a circle expanding
@@ -628,9 +779,21 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         } else {
             null
         }
-        colorAnimatorSet = AnimatorSet()
+        val surfaceCrossfades = revealTarget == null &&
+            (allTargets.any { it.isSurface } ||
+                (scheme.blurToken.isBlur && blurView != null))
+        val tintAnimatorSet = AnimatorSet()
             .setDuration(scheme.mode.preferredAnimDuration)
             .apply {
+                if (shouldReveal || revealAnimator != null) {
+                    // Match the reveal's decelerate curve so the
+                    // text/icon tints progress with the circle
+                    // instead of on their own accelerate-decelerate
+                    // curve. (Per-element arrival timing would need
+                    // each target's distance from the play button;
+                    // the shared curve is the cheap approximation.)
+                    interpolator = DecelerateInterpolator(1.5f)
+                }
                 val tintTargets = allTargets
                     .filter { it !== revealTarget }
                     .mapTo(mutableListOf()) {
@@ -659,57 +822,113 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                 }
                 playTogether(tintTargets)
             }
-        var revealDuration = 0L
-        var revealElapsed = 0L
+        colorAnimatorSet = tintAnimatorSet
+        var reportDuration = 0L
+        var reportElapsed = 0L
         if (shouldReveal && revealTarget != null &&
             startCircularReveal(revealTarget.target as ViewGroup, scheme)
         ) {
-            revealDuration = scheme.mode.preferredAnimDuration
-            revealDurationMs = revealDuration
-            revealEndsAtMs = android.os.SystemClock.elapsedRealtime() + revealDuration
+            // Report the animator-scale-adjusted duration: the
+            // framework stretches the reveal by the system animator
+            // duration scale, and the bar flips must stretch with it.
+            reportDuration = effectiveDurationMs
+            revealDurationMs = effectiveDurationMs
+            revealEndsAtMs =
+                android.os.SystemClock.elapsedRealtime() + effectiveDurationMs
         } else if (revealAnimator != null) {
             // Same-song scheme while a reveal is still running: keep
             // the bar icons synced to that reveal instead of flipping
             // now. Report its full duration plus how much has already
             // elapsed, so the flips stay due at their original
             // moments rather than drifting later on every report.
-            revealDuration = revealDurationMs
-            revealElapsed = runningRevealElapsedMs()
+            reportDuration = revealDurationMs
+            reportElapsed = runningElapsedMs(revealDurationMs, revealEndsAtMs)
+        } else if (scheme.mode.isEnhanced && !effectiveSuppress &&
+            surfaceCrossfades
+        ) {
+            // No reveal, but the surface itself crossfades (first
+            // load, style switch, panel collapsed, no reveal
+            // target): report the crossfade duration so the bar
+            // icons flip in sync with the surface behind them
+            // instead of immediately. A reveal that failed to start
+            // set the surface instantly and correctly reports 0.
+            reportDuration = effectiveDurationMs
         }
-        if (isRealScheme) {
-            lastSurfaceColor = scheme.surfaceColor
-        }
-        if (isRealScheme && scheme.mode.isEnhanced) {
-            // The activity delays the system-bar icon flip only when a
-            // reveal actually started (or is still running); every other
-            // enhanced scheme flips immediately.
+        lastSurfaceColor = scheme.surfaceColor
+        if (scheme.mode.isEnhanced) {
             (activity as? AbsSlidingMusicPanelActivity)
                 ?.onEnhancedSchemeApplied(
-                    scheme.surfaceColor, revealDuration, revealElapsed
+                    scheme.surfaceColor, reportDuration, reportElapsed
                 )
         }
-        return colorAnimatorSet
+        if (effectiveSuppress) {
+            // Catch-up colors land instantly: start and immediately
+            // end the tint set so every target takes its final
+            // color without a crossfade replaying on reopen.
+            tintAnimatorSet.start()
+            tintAnimatorSet.end()
+            if (colorAnimatorSet === tintAnimatorSet) {
+                colorAnimatorSet = null
+            }
+            return null
+        }
+        if (scheme.mode.isEnhanced && effectiveDurationMs > 0L) {
+            tintDurationMs = effectiveDurationMs
+            tintEndsAtMs =
+                android.os.SystemClock.elapsedRealtime() + effectiveDurationMs
+        }
+        return tintAnimatorSet
     }
 
-    /** How much of the running reveal has already elapsed, in ms. */
-    private fun runningRevealElapsedMs(): Long {
-        if (revealAnimator == null || revealDurationMs <= 0L) return 0L
-        val remaining = (revealEndsAtMs - android.os.SystemClock.elapsedRealtime())
+    /**
+     * System animator duration scale (developer options /
+     * accessibility). The framework multiplies every animator
+     * duration by it, so reported durations and end times must too.
+     * 0 means animations finish instantly.
+     */
+    private fun animatorDurationScale(): Float {
+        val context = view?.context ?: activity ?: return 1f
+        return try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ).coerceAtLeast(0f)
+        } catch (e: Exception) {
+            1f
+        }
+    }
+
+    /** How much of an animation ending at [endsAtMs] has elapsed. */
+    private fun runningElapsedMs(durationMs: Long, endsAtMs: Long): Long {
+        if (durationMs <= 0L || endsAtMs <= 0L) return 0L
+        val remaining = (endsAtMs - android.os.SystemClock.elapsedRealtime())
             .coerceAtLeast(0L)
-        return (revealDurationMs - remaining).coerceIn(0L, revealDurationMs)
+        return (durationMs - remaining).coerceIn(0L, durationMs)
     }
 
     /**
      * Reports a duplicate enhanced scheme to the activity with the
-     * running reveal's full duration and elapsed part, so the bar
-     * icon flips stay synced to the original reveal.
+     * running surface animation's full duration and elapsed part
+     * (reveal first, then the post-reveal surface crossfade, then
+     * the tint crossfade), so the bar icon flips stay synced to
+     * the animation actually painting the surface.
      */
-    private fun reportRunningReveal(scheme: PlayerColorScheme) {
-        val duration = if (revealAnimator != null) revealDurationMs else 0L
+    private fun reportRunningSurfaceAnimation(scheme: PlayerColorScheme) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val (duration, elapsed) = when {
+            revealAnimator != null && revealEndsAtMs > now ->
+                revealDurationMs to
+                    runningElapsedMs(revealDurationMs, revealEndsAtMs)
+            surfaceAnimator != null && surfaceAnimEndsAtMs > now ->
+                surfaceAnimDurationMs to
+                    runningElapsedMs(surfaceAnimDurationMs, surfaceAnimEndsAtMs)
+            colorAnimatorSet != null && tintEndsAtMs > now ->
+                tintDurationMs to runningElapsedMs(tintDurationMs, tintEndsAtMs)
+            else -> 0L to 0L
+        }
         (activity as? AbsSlidingMusicPanelActivity)
-            ?.onEnhancedSchemeApplied(
-                scheme.surfaceColor, duration, runningRevealElapsedMs()
-            )
+            ?.onEnhancedSchemeApplied(scheme.surfaceColor, duration, elapsed)
     }
 
     /**
@@ -742,27 +961,46 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     /** Returns true only if the circular reveal actually started. */
     private fun startCircularReveal(container: ViewGroup, scheme: PlayerColorScheme): Boolean {
         val root = view ?: return false
-        val playButton = root.findViewById<View>(R.id.playPauseButton)
-        if (playButton == null || container.width == 0 || container.height == 0) {
+        // createCircularReveal on a detached view throws
+        // IllegalStateException. A detached or unlaid-out container
+        // just takes the new surface color instantly; the caller
+        // reports duration 0 so the bar icons flip with it.
+        if (container.width == 0 || container.height == 0 ||
+            !container.isAttachedToWindow || !root.isAttachedToWindow
+        ) {
             container.setBackgroundColor(scheme.surfaceColor)
             return false
         }
+        val playButton = root.findViewById<View>(R.id.playPauseButton)
         // Material You surface colors are very muted, so a circle in the
         // plain surface color is almost invisible against the previous
         // song's surface. Start the circle in the more tinted surface
         // container color and settle into the exact surface color as it
         // expands, so the reveal is clearly visible but the final theme
         // color is unchanged.
-        // Same when the surface color is unchanged (same song repeated
-        // or duplicated in the queue): a circle in the surface color
-        // would be invisible against itself.
-        val revealStartColor = if (
-            scheme.mode == PlayerColorSchemeMode.MaterialYouEnhanced ||
-            scheme.surfaceColor == lastSurfaceColor
-        ) {
-            scheme.surfaceContainerColor
-        } else {
-            scheme.surfaceColor
+        // Same when the surface color is unchanged or merely similar
+        // (same song repeated/duplicated, or two Vibrant covers with
+        // close background colors): a circle in a near-identical
+        // color would be invisible against the previous surface.
+        // Distinct Vibrant colors keep the verified plain-surface
+        // start. If even the container color is close to the
+        // previous surface, blend toward the on-surface color,
+        // which by construction contrasts with the new surface.
+        val previousSurface = lastSurfaceColor
+        val surfaceTooSimilar = previousSurface != null &&
+            ColorUtils.calculateContrast(scheme.surfaceColor, previousSurface) < 1.25
+        val revealStartColor = when {
+            scheme.mode == PlayerColorSchemeMode.MaterialYouEnhanced ->
+                scheme.surfaceContainerColor
+            !surfaceTooSimilar -> scheme.surfaceColor
+            previousSurface != null &&
+                ColorUtils.calculateContrast(
+                    scheme.surfaceContainerColor, previousSurface
+                ) < 1.2 ->
+                ColorUtils.blendARGB(
+                    scheme.surfaceColor, scheme.onSurfaceColor, 0.4f
+                )
+            else -> scheme.surfaceContainerColor
         }
         // The player root uses the system-bar insets as padding. A normal
         // MATCH_PARENT child only fills the padded content area, so the
@@ -836,14 +1074,35 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // container's origin. Round the half sizes instead of
         // truncating so the circle starts exactly at the play
         // button's center (majh borabor).
+        // A missing, zero-size, hidden or transparent play button
+        // has no meaningful center (its location can be stale), so
+        // fall back to the container center. getLocationOnScreen
+        // already accounts for translation; the half sizes are
+        // scaled by the button's scale so a scaled button's visual
+        // center is used, not its layout center.
         val containerLocation = IntArray(2).also { container.getLocationOnScreen(it) }
-        val buttonLocation = IntArray(2).also { playButton.getLocationOnScreen(it) }
-        val centerX = Math.round(
-            buttonLocation[0] - containerLocation[0] + playButton.width / 2f
-        ) + overshoot
-        val centerY = Math.round(
-            buttonLocation[1] - containerLocation[1] + playButton.height / 2f
-        ) + overshoot
+        val button = playButton?.takeIf {
+            it.width > 0 && it.height > 0 && it.isShown &&
+                it.alpha > 0f && it.isAttachedToWindow
+        }
+        val centerX: Int
+        val centerY: Int
+        if (button != null) {
+            val buttonLocation = IntArray(2).also {
+                button.getLocationOnScreen(it)
+            }
+            centerX = (Math.round(
+                buttonLocation[0] - containerLocation[0] +
+                    button.width * kotlin.math.abs(button.scaleX) / 2f
+            ) + overshoot).coerceIn(0, overlayWidth)
+            centerY = (Math.round(
+                buttonLocation[1] - containerLocation[1] +
+                    button.height * kotlin.math.abs(button.scaleY) / 2f
+            ) + overshoot).coerceIn(0, overlayHeight)
+        } else {
+            centerX = overlayWidth / 2
+            centerY = overlayHeight / 2
+        }
         // Start from the center point itself, underneath the play button,
         // so the circle visibly grows out of the button's middle instead
         // of already starting at the button's edge.
@@ -858,53 +1117,77 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             kotlin.math.hypot(centerX.toDouble(), (overlayHeight - centerY).toDouble())
         ).toFloat()
 
-        val reveal = ViewAnimationUtils
-            .createCircularReveal(overlay, centerX, centerY, startRadius, endRadius)
-        // Frame-driven by the choreographer, so it stays smooth at the
-        // display refresh rate (120 Hz included); the decelerate curve
-        // keeps the expansion from looking mechanical.
-        revealAnimator = AnimatorSet().apply {
-            if (revealStartColor != scheme.surfaceColor) {
-                playTogether(
-                    reveal,
-                    ObjectAnimator.ofArgb(
-                        overlay,
-                        "backgroundColor",
-                        revealStartColor,
-                        scheme.surfaceColor
+        return try {
+            val reveal = ViewAnimationUtils
+                .createCircularReveal(overlay, centerX, centerY, startRadius, endRadius)
+            // Frame-driven by the choreographer, so it stays smooth at the
+            // display refresh rate (120 Hz included); the decelerate curve
+            // keeps the expansion from looking mechanical.
+            revealAnimator = AnimatorSet().apply {
+                if (revealStartColor != scheme.surfaceColor) {
+                    playTogether(
+                        reveal,
+                        ObjectAnimator.ofArgb(
+                            overlay,
+                            "backgroundColor",
+                            revealStartColor,
+                            scheme.surfaceColor
+                        )
                     )
-                )
-            } else {
-                play(reveal)
-            }
-            duration = scheme.mode.preferredAnimDuration
-            interpolator = DecelerateInterpolator(1.5f)
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    finishCircularReveal(container, scheme, overlay)
+                } else {
+                    play(reveal)
                 }
+                duration = scheme.mode.preferredAnimDuration
+                interpolator = DecelerateInterpolator(1.5f)
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        finishCircularReveal(
+                            container, scheme, overlay, animatePending = true
+                        )
+                    }
 
-                override fun onAnimationCancel(animation: Animator) {
-                    finishCircularReveal(container, scheme, overlay)
+                    override fun onAnimationCancel(animation: Animator) {
+                        finishCircularReveal(
+                            container, scheme, overlay, animatePending = false
+                        )
+                    }
+                })
+                start()
+            }
+            true
+        } catch (e: IllegalStateException) {
+            // The view detached between the check above and reveal
+            // creation. Clean up the overlay/clip state and land on
+            // the new surface color instantly instead of crashing.
+            if (revealView === overlay) {
+                container.removeView(overlay)
+                revealClipStates.forEach { (group, clipChildren, clipToPadding) ->
+                    group.clipChildren = clipChildren
+                    group.clipToPadding = clipToPadding
                 }
-            })
-            start()
+                revealClipStates = emptyList()
+                revealView = null
+                revealAnimator = null
+            }
+            container.setBackgroundColor(scheme.surfaceColor)
+            false
         }
-        return true
     }
 
     private fun finishCircularReveal(
         container: ViewGroup,
         scheme: PlayerColorScheme,
-        overlay: View
+        overlay: View,
+        animatePending: Boolean
     ) {
         // Idempotent: cancel also fires end, and a newer reveal may already
         // have replaced this overlay.
         if (revealView !== overlay) return
-        // Land on the newest surface color seen during the reveal, not
-        // necessarily this reveal's own scheme color.
-        container.setBackgroundColor(pendingRevealSurfaceColor ?: scheme.surfaceColor)
+        val pendingColor = pendingRevealSurfaceColor
+        val pendingTintEndsAtMs = pendingSurfaceTintEndsAtMs
+        val pendingScale = pendingSurfaceAnimatorScale
         pendingRevealSurfaceColor = null
+        pendingSurfaceTintEndsAtMs = 0L
         container.removeView(overlay)
         revealClipStates.forEach { (group, clipChildren, clipToPadding) ->
             group.clipChildren = clipChildren
@@ -915,6 +1198,62 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         revealAnimator = null
         revealEndsAtMs = 0L
         revealDurationMs = 0L
+        if (pendingColor == null || pendingColor == scheme.surfaceColor ||
+            !animatePending || pendingScale <= 0f
+        ) {
+            // Land on the newest surface color seen during the
+            // reveal, not necessarily this reveal's own scheme
+            // color. Instant when cancelled: a newer scheme/reveal
+            // is taking over and needs the final color as its base.
+            container.setBackgroundColor(pendingColor ?: scheme.surfaceColor)
+            return
+        }
+        // A newer scheme arrived mid-reveal: its tints have been
+        // crossfading while the surface was held by the reveal, so
+        // snapping the surface to the pending color now would pop.
+        // Crossfade from the reveal's settled color over the tint
+        // time still remaining (at least a short settle if the
+        // tints already finished), un-scaling the duration because
+        // the framework applies the animator scale itself.
+        container.setBackgroundColor(scheme.surfaceColor)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val remainingMs = (pendingTintEndsAtMs - now).coerceAtLeast(0L)
+        val crossfadeMs = if (remainingMs > 0L) {
+            remainingMs
+        } else {
+            PENDING_SURFACE_SETTLE_MS
+        }
+        val animatorDurationMs = if (pendingScale > 0f) {
+            (crossfadeMs / pendingScale).toLong()
+        } else {
+            crossfadeMs
+        }.coerceIn(1L, scheme.mode.preferredAnimDuration)
+        val animator = ObjectAnimator.ofArgb(
+            container, "backgroundColor", scheme.surfaceColor, pendingColor
+        ).apply {
+            duration = animatorDurationMs
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (surfaceAnimator === animation) {
+                        surfaceAnimator = null
+                        surfaceAnimEndsAtMs = 0L
+                        surfaceAnimDurationMs = 0L
+                    }
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    if (surfaceAnimator === animation) {
+                        surfaceAnimator = null
+                        surfaceAnimEndsAtMs = 0L
+                        surfaceAnimDurationMs = 0L
+                    }
+                }
+            })
+        }
+        surfaceAnimator = animator
+        surfaceAnimDurationMs = crossfadeMs
+        surfaceAnimEndsAtMs = now + crossfadeMs
+        animator.start()
     }
 
     private fun cancelRevealAnimator() {
@@ -926,11 +1265,18 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         revealEndsAtMs = 0L
         revealDurationMs = 0L
         pendingRevealSurfaceColor = null
+        pendingSurfaceTintEndsAtMs = 0L
     }
 
     private fun cancelColorAnimator() {
         colorAnimatorSet?.cancel()
         colorAnimatorSet = null
+        tintEndsAtMs = 0L
+        tintDurationMs = 0L
+        surfaceAnimator?.cancel()
+        surfaceAnimator = null
+        surfaceAnimEndsAtMs = 0L
+        surfaceAnimDurationMs = 0L
         cancelRevealAnimator()
     }
 
@@ -992,10 +1338,21 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         backgroundRestartSongId = -1L
         backgroundRestartIndex = -1
         backgroundRestartNonce = 0L
+        backgroundRestartTransitionCount = -1L
         backgroundChangedWhileAway = false
         revealEndsAtMs = 0L
         revealDurationMs = 0L
         pendingRevealSurfaceColor = null
+        pendingSurfaceTintEndsAtMs = 0L
+        surfaceAnimEndsAtMs = 0L
+        surfaceAnimDurationMs = 0L
+        tintEndsAtMs = 0L
+        tintDurationMs = 0L
+        firstSchemeCatchUpPending = false
+        catchUpTransitionCount = -1L
+        // Drop the cover callback so a palette arriving after this
+        // view is gone cannot reach a detached fragment.
+        coverFragment?.setCallbacks(null)
         coverFragment = null
         super.onDestroyView()
     }

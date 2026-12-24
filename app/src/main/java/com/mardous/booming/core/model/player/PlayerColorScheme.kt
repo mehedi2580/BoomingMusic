@@ -142,7 +142,22 @@ data class PlayerColorScheme(
             get() = this == VibrantColor || this == VibrantColorEnhanced
     }
 
+    // Manual equals/hashCode on both tokens: PlayerColorScheme is a
+    // data class held in a StateFlow, and without token equality two
+    // otherwise identical schemes never compare equal, so the flow
+    // re-emits duplicates and every collector re-applies them.
     class BlurToken(val isBlur: Boolean, val blurRadius: Float) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is BlurToken) return false
+            return isBlur == other.isBlur &&
+                blurRadius.toBits() == other.blurRadius.toBits()
+        }
+
+        override fun hashCode(): Int {
+            return 31 * isBlur.hashCode() + blurRadius.toBits()
+        }
+
         companion object {
             val None = BlurToken(isBlur = false, blurRadius = 0f)
         }
@@ -151,6 +166,16 @@ data class PlayerColorScheme(
     class AppThemeToken(private val isDark: Boolean, private val isMaterialYou: Boolean) {
         fun isValid(context: Context): Boolean {
             return context.isNightMode == isDark && Preferences.isMaterialYouTheme == isMaterialYou
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is AppThemeToken) return false
+            return isDark == other.isDark && isMaterialYou == other.isMaterialYou
+        }
+
+        override fun hashCode(): Int {
+            return 31 * isDark.hashCode() + isMaterialYou.hashCode()
         }
 
         companion object {
@@ -249,7 +274,10 @@ data class PlayerColorScheme(
         private suspend fun dynamicColorScheme(
             baseContext: Context,
             seedColor: Int
-        ) = withContext(Dispatchers.IO) {
+        // Hct/SchemeContent generation is CPU work, not IO: keep it on
+        // Default so it neither blocks IO threads nor queues behind
+        // unrelated disk work.
+        ) = withContext(Dispatchers.Default) {
             val sourceHct = Hct.fromInt(seedColor)
             val colorScheme = SchemeContent(
                 sourceHct,

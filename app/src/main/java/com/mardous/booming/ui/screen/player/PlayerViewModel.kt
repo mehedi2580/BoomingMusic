@@ -11,7 +11,6 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
@@ -33,14 +32,18 @@ import com.mardous.booming.data.local.room.PlaylistEntity
 import com.mardous.booming.data.mapper.toSongs
 import com.mardous.booming.data.model.Song
 import com.mardous.booming.data.repository.Repository
+import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.systemContrast
 import com.mardous.booming.playback.Playback
 import com.mardous.booming.playback.ProgressObserver
 import com.mardous.booming.playback.QueueStateHolder
 import com.mardous.booming.playback.shuffle.ShuffleManager
 import com.mardous.booming.util.NOW_PLAYING_EXTRA_INFO
+import com.mardous.booming.util.PLAYER_BLUR_RADIUS
 import com.mardous.booming.util.Preferences
 import com.mardous.booming.util.REMEMBER_SHUFFLE_MODE
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -155,13 +158,47 @@ class PlayerViewModel(
     // scheme that generation publishes.
     private val schemeLock = Any()
     private var revealNonceCounter: Long = 0L
-    // Mode of the latest scheme generation still in flight, if any.
-    // A repeat restart while an enhanced scheme is generating must
-    // not publish its nonce bump on the current non-enhanced scheme:
-    // the player would record the nonce, and the enhanced scheme
-    // publishing right after would no longer look like a restart.
-    // Leaving the bump unpublished lets that scheme carry it instead.
+    // Latest scheme generation still in flight, if any: its mode and
+    // the queue entry it is being generated for. A repeat restart
+    // while a scheme is generating must not publish its nonce bump
+    // on the current scheme when that scheme belongs to a different
+    // entry (the bump would reveal the old song's colors, then the
+    // new song's scheme would reveal again), nor on a non-enhanced
+    // scheme when an enhanced one for the same entry is on its way
+    // (the player would record the nonce and the enhanced scheme
+    // would no longer look like a restart). Leaving the bump
+    // unpublished lets the pending scheme carry it instead, so the
+    // restart still reveals exactly once. Guarded by schemeLock.
     private var pendingSchemeMode: PlayerColorSchemeMode? = null
+    private var pendingSchemeSongId: Long = -1L
+    private var pendingSchemeQueueIndex: Int = -1
+    // Identity of the latest scheme request, for dedupe: every queue
+    // emission re-requests the current song's scheme, and regenerating
+    // (Material You generation especially) for an identical request
+    // is wasted work that also re-emits an equal scheme. The key
+    // covers everything generation reads: mode, entry tags, palette,
+    // night mode, Material You theme, system contrast, blur radius.
+    private var lastSchemeRequestKey: SchemeRequestKey? = null
+    // Whether the latest request actually published its scheme.
+    // Dedupe may only skip/retag when it did: after a failed
+    // generation the published scheme still holds older colors,
+    // and an identical re-request must retry instead of being
+    // deduped away. Guarded by schemeLock.
+    private var lastSchemeRequestPublished: Boolean = false
+
+    private data class SchemeRequestKey(
+        val mode: PlayerColorSchemeMode,
+        val songId: Long,
+        val queueIndex: Int,
+        val backgroundColor: Int,
+        val primaryColor: Int,
+        val primaryTextColor: Int,
+        val secondaryTextColor: Int,
+        val isNightMode: Boolean,
+        val isMaterialYouTheme: Boolean,
+        val systemContrast: Float,
+        val blurRadius: Int
+    )
 
     /** Current reveal nonce, including bumps not yet published on a scheme. */
     val revealNonce: Long
@@ -251,6 +288,26 @@ class PlayerViewModel(
             _progressFlow.value = player.contentPosition
             _durationFlow.value = player.contentDuration
         }
+        if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
+            // Queue edit (reorder/add/remove/replace): the current
+            // song may have shifted to a different timeline index
+            // without changing. Remember where it landed so the
+            // player does not mistake the shifted index for a move
+            // to a duplicate entry. Read the index from the callback
+            // player, not mediaController: the controller reference
+            // can still be the previous (released) instance or null
+            // around a reconnect, while the callback player is the
+            // one that actually changed. onEvents runs after the
+            // specific transition callback for the same change, so a
+            // genuine transition in this batch has already been
+            // counted and playlistChangeTransitionCount records the
+            // count including it; the shift guard also requires an
+            // unchanged reveal nonce, which a genuine playlist
+            // transition bumps, so a replaced queue is never
+            // mistaken for a mere shift.
+            playlistChangeIndex = player.currentMediaItemIndex
+            playlistChangeTransitionCount = genuineTransitionCount
+        }
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -263,41 +320,98 @@ class PlayerViewModel(
 
             Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> {
                 genuineTransitionCount++
-                playlistChangeIndex = -1
+                // A repeat does not move the current song, so a
+                // playlist shift recorded just before it must stay
+                // recognizable: keep playlistChangeIndex and refresh
+                // its transition count to include this repeat.
+                // Clearing it made the shifted-index scheme arriving
+                // after the repeat look like a second song change
+                // and reveal twice.
+                playlistChangeTransitionCount = genuineTransitionCount
                 // Repeat-one restarts the same song at the same queue
-                // index, so no new scheme is generated. Bump the reveal
-                // nonce so the player runs its circular reveal again
-                // for the restarted song. The bump is published on the
-                // current scheme: for a non-enhanced scheme the player
-                // just records the new nonce without revealing, so a
-                // later switch to an enhanced mode does not mistake it
-                // for a song change. The one exception is an enhanced
-                // scheme still generating (see pendingSchemeMode):
-                // there the bump stays unpublished and that scheme
-                // carries it when it publishes (see schemeLock), so
-                // the restart still reveals.
-                synchronized(schemeLock) {
-                    val nonce = ++revealNonceCounter
-                    val scheme = colorScheme
-                    val pendingEnhanced = pendingSchemeMode?.isEnhanced == true
-                    if (scheme != PlayerColorScheme.Unspecified &&
-                        (scheme.mode.isEnhanced || !pendingEnhanced)
-                    ) {
-                        _colorScheme.value = scheme.copy(revealNonce = nonce)
-                    }
-                }
+                // index, so no new scheme is generated. Bump the
+                // reveal nonce so the player runs its circular reveal
+                // again for the restarted song.
+                bumpRevealNonce(publishOnCurrentScheme = true)
+            }
+
+            Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> {
+                // A new queue (or the current item removed/replaced)
+                // is a genuine transition even when the same song
+                // lands at the same index: without counting it, the
+                // shift guard could suppress the reveal and the
+                // background-suppression logic could treat the new
+                // queue's scheme as a catch-up. Bump the nonce but
+                // leave it unpublished: the current scheme still
+                // holds the old queue's colors, and the scheme
+                // generated for the new queue carries the bump, so
+                // it reveals exactly once.
+                genuineTransitionCount++
+                playlistChangeIndex = -1
+                bumpRevealNonce(publishOnCurrentScheme = false)
             }
         }
     }
 
-    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
-            // Queue edit (reorder/add/remove): the current song may have
-            // shifted to a different timeline index without changing.
-            // Remember where it landed so the player does not mistake
-            // the shifted index for a move to a duplicate entry.
-            playlistChangeIndex = mediaController?.currentMediaItemIndex ?: -1
+    override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int
+    ) {
+        // Previous-restart: seekToPrevious past the restart
+        // threshold (and any seek back to the very start from well
+        // into the song) restarts the same entry without a media
+        // item transition, so nothing else would run the reveal.
+        // Treat it like a repeat restart. A seek within the first
+        // seconds, or to a different entry (that arrives as a SEEK
+        // transition), does not count.
+        if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+            oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
+            oldPosition.positionMs > RESTART_SEEK_FROM_MS &&
+            newPosition.positionMs < RESTART_SEEK_TO_MS
+        ) {
+            genuineTransitionCount++
             playlistChangeTransitionCount = genuineTransitionCount
+            bumpRevealNonce(publishOnCurrentScheme = true)
+        }
+    }
+
+    /**
+     * Bumps the reveal nonce for a same-entry restart (repeat,
+     * previous-restart) or a queue replacement.
+     *
+     * With [publishOnCurrentScheme], the bump is published on the
+     * current scheme so the player reveals (enhanced) or just
+     * records the nonce (non-enhanced, so a later switch to an
+     * enhanced mode does not mistake it for a song change) —
+     * unless a scheme generation is still in flight that must
+     * carry the bump instead (see pendingSchemeMode). Without it,
+     * the bump stays unpublished for the next generated scheme.
+     */
+    private fun bumpRevealNonce(publishOnCurrentScheme: Boolean) {
+        synchronized(schemeLock) {
+            val nonce = ++revealNonceCounter
+            if (!publishOnCurrentScheme) return
+            val scheme = colorScheme
+            if (scheme == PlayerColorScheme.Unspecified) return
+            val pendingMode = pendingSchemeMode
+            val pendingTargetsCurrentEntry = pendingMode != null &&
+                pendingSchemeSongId == scheme.songId &&
+                pendingSchemeQueueIndex == scheme.queueIndex
+            val shouldPublish = when {
+                pendingMode == null -> true
+                // Pending scheme is for a different entry: publishing
+                // now would reveal the old entry's colors and the
+                // pending scheme would reveal again.
+                !pendingTargetsCurrentEntry -> false
+                // Same entry: publish unless an enhanced scheme is
+                // on its way over a non-enhanced current one, which
+                // must carry the bump to reveal at all.
+                else -> scheme.mode.isEnhanced || !pendingMode.isEnhanced
+            }
+            if (shouldPublish) {
+                _colorScheme.value = scheme.copy(revealNonce = nonce)
+            }
         }
     }
 
@@ -349,14 +463,21 @@ class PlayerViewModel(
         mediaController?.seekTo(positionMillis)
     }
 
-    fun playSongAt(newPosition: Int) {
-        mediaController?.let { controller ->
-            if (controller.playbackState == Player.STATE_READY) {
-                if (!controller.currentTimeline.isEmpty) {
-                    controller.seekToDefaultPosition(position.getIndexForPosition(newPosition))
-                }
-            }
-        }
+    /**
+     * Seeks to the queue entry at visual [newPosition]. Returns
+     * false when no seek was issued (no controller, not ready —
+     * buffering/idle/ended — or the position maps outside the
+     * timeline), so callers do not apply the target song's colors
+     * for a change that never happens.
+     */
+    fun playSongAt(newPosition: Int): Boolean {
+        val controller = mediaController ?: return false
+        if (controller.playbackState != Player.STATE_READY) return false
+        if (controller.currentTimeline.isEmpty) return false
+        val index = position.getIndexForPosition(newPosition)
+        if (index !in 0 until controller.mediaItemCount) return false
+        controller.seekToDefaultPosition(index)
+        return true
     }
 
     fun playMediaItem(mediaItem: MediaItem, shuffleMode: Boolean = false) {
@@ -656,87 +777,224 @@ class PlayerViewModel(
         songId: Long = -1L,
         queueIndex: Int = -1
     ) {
-        // Increment under the lock so a generation publishing on
+        // An untagged request is for the current entry (style switch
+        // regeneration): resolve its tags now, at request time.
+        // Publishing an untagged scheme would leave the player
+        // guessing whether it belongs to the current song, which
+        // both missed reveals and revealed on style switches.
+        val currentPosition = position
+        val taggedSongId = songId.takeIf { it != -1L }
+            ?: queue.getOrNull(currentPosition.current)?.id
+            ?: currentSong.id
+        val taggedQueueIndex = queueIndex.takeIf { it != -1 }
+            ?: currentPosition.getIndexForPosition(currentPosition.current)
+        val requestKey = SchemeRequestKey(
+            mode = mode,
+            songId = taggedSongId,
+            queueIndex = taggedQueueIndex,
+            // AppTheme colors do not read the palette at all.
+            backgroundColor = if (mode == PlayerColorSchemeMode.AppTheme) 0
+                else color.backgroundColor,
+            primaryColor = if (mode == PlayerColorSchemeMode.AppTheme) 0
+                else color.primaryColor,
+            primaryTextColor = if (mode == PlayerColorSchemeMode.AppTheme) 0
+                else color.primaryTextColor,
+            secondaryTextColor = if (mode == PlayerColorSchemeMode.AppTheme) 0
+                else color.secondaryTextColor,
+            isNightMode = context.isNightMode,
+            isMaterialYouTheme = Preferences.isMaterialYouTheme,
+            systemContrast = context.systemContrast,
+            blurRadius = preferences.getInt(PLAYER_BLUR_RADIUS, -1)
+        )
+        // Generation increment, pending state, dedupe check and the
+        // job cancel/assign all happen under the lock, so concurrent
+        // callers cannot interleave: a generation publishing on
         // Dispatchers.Default either sees this request as newer and
-        // drops its scheme, or has already published before it.
-        val generation = synchronized(schemeLock) {
+        // drops its scheme, or has already published before it, and
+        // schemeJob always points at the latest request's job.
+        synchronized(schemeLock) {
+            // Same generation inputs, only the entry tags changed
+            // (queue reorder shifting the index, duplicate entry,
+            // new queue with an identical palette): the published
+            // scheme's colors are already exactly what generation
+            // would produce, so retag a copy — carrying any
+            // unpublished nonce bump — instead of regenerating.
+            val lastKey = lastSchemeRequestKey
+            val existingScheme = colorScheme
+            if (pendingSchemeMode == null && lastSchemeRequestPublished &&
+                lastKey != null &&
+                requestKey.copy(
+                    songId = lastKey.songId,
+                    queueIndex = lastKey.queueIndex
+                ) == lastKey &&
+                existingScheme != PlayerColorScheme.Unspecified &&
+                existingScheme.mode == lastKey.mode &&
+                existingScheme.songId == lastKey.songId &&
+                existingScheme.queueIndex == lastKey.queueIndex
+            ) {
+                lastSchemeRequestKey = requestKey
+                if (existingScheme.songId != taggedSongId ||
+                    existingScheme.queueIndex != taggedQueueIndex ||
+                    existingScheme.revealNonce != revealNonceCounter
+                ) {
+                    _colorScheme.value = existingScheme.copy(
+                        songId = taggedSongId,
+                        queueIndex = taggedQueueIndex,
+                        revealNonce = revealNonceCounter
+                    )
+                }
+                return
+            }
+            if (requestKey == lastSchemeRequestKey) {
+                val existing = colorScheme
+                when {
+                    // Identical request already generating: it will
+                    // publish for this entry, nothing to redo. This
+                    // is the every-queue-emission re-request path.
+                    pendingSchemeMode != null -> return
+                    // Identical request already published and the
+                    // nonce is in sync: skip regeneration entirely.
+                    lastSchemeRequestPublished &&
+                        existing != PlayerColorScheme.Unspecified &&
+                        existing.mode == mode &&
+                        existing.songId == taggedSongId &&
+                        existing.queueIndex == taggedQueueIndex &&
+                        existing.revealNonce == revealNonceCounter -> return
+                    // Published, but a restart/queue-replace bump is
+                    // still unpublished: carry it on a copy instead
+                    // of regenerating the same colors.
+                    lastSchemeRequestPublished &&
+                        existing != PlayerColorScheme.Unspecified &&
+                        existing.mode == mode &&
+                        existing.songId == taggedSongId &&
+                        existing.queueIndex == taggedQueueIndex -> {
+                        _colorScheme.value =
+                            existing.copy(revealNonce = revealNonceCounter)
+                        return
+                    }
+                    // Otherwise the last identical request failed or
+                    // its scheme was replaced: fall through and retry.
+                }
+            }
+            lastSchemeRequestKey = requestKey
+            lastSchemeRequestPublished = false
             pendingSchemeMode = mode
-            schemeGeneration.incrementAndGet()
+            pendingSchemeSongId = taggedSongId
+            pendingSchemeQueueIndex = taggedQueueIndex
+            val generation = schemeGeneration.incrementAndGet()
+            schemeJob?.cancel()
+            schemeJob = viewModelScope.launch(Dispatchers.Default) {
+                generateScheme(
+                    context, mode, color, taggedSongId, taggedQueueIndex, generation
+                )
+            }
         }
-        schemeJob?.cancel()
-        schemeJob = viewModelScope.launch(Dispatchers.Default) {
-            if (generation != schemeGeneration.get()) return@launch
-            val currentScheme = colorScheme.mode.takeIf { it == PlayerColorSchemeMode.AppTheme }
-            if (currentScheme == mode && colorScheme.appThemeToken.isValid(context)) {
-                // The AppTheme colors do not depend on the song, so no
-                // regeneration is needed — but the song tag must still
-                // follow the song. Otherwise it goes stale, and a
-                // later switch to an enhanced mode for the current
-                // song looks like a song change and reveals even
-                // though the user only changed the style.
-                synchronized(schemeLock) {
-                    // Re-read under the lock: a repeat restart may
-                    // have bumped the nonce (publishing a copy of
-                    // this scheme) since the check above, and that
-                    // bump must not be overwritten here.
-                    val existing = colorScheme
-                    val taggedSongId = songId.takeIf { it != -1L } ?: existing.songId
-                    val taggedIndex = queueIndex.takeIf { it != -1 }
-                        ?: existing.queueIndex
-                    if ((taggedSongId != existing.songId ||
-                            taggedIndex != existing.queueIndex ||
-                            existing.revealNonce != revealNonceCounter) &&
-                        generation == schemeGeneration.get() &&
-                        existing.mode == mode
-                    ) {
-                        _colorScheme.value = existing.copy(
-                            songId = taggedSongId,
-                            queueIndex = taggedIndex,
-                            revealNonce = revealNonceCounter
-                        )
-                    }
-                    if (generation == schemeGeneration.get()) {
-                        pendingSchemeMode = null
-                    }
-                }
-                return@launch
-            }
+    }
 
-            val result = runCatching {
-                PlayerColorScheme.autoColorScheme(context, color, mode)
+    private suspend fun generateScheme(
+        context: Context,
+        mode: PlayerColorScheme.Mode,
+        color: PaletteColor,
+        songId: Long,
+        queueIndex: Int,
+        generation: Long
+    ) {
+        if (generation != schemeGeneration.get()) return
+        // AppTheme fast path, checked and published atomically
+        // under the lock: checking mode/token validity outside
+        // it raced repeat nonce bumps and theme changes, and
+        // could retag a scheme that was no longer current.
+        val handledByFastPath = synchronized(schemeLock) {
+            val existing = colorScheme
+            if (mode != PlayerColorSchemeMode.AppTheme ||
+                existing.mode != PlayerColorSchemeMode.AppTheme ||
+                !existing.appThemeToken.isValid(context) ||
+                generation != schemeGeneration.get()
+            ) {
+                false
+            } else {
+                // The AppTheme colors do not depend on the song,
+                // so no regeneration is needed — but the song
+                // tag must still follow the song. Otherwise it
+                // goes stale, and a later switch to an enhanced
+                // mode for the current song looks like a song
+                // change and reveals even though the user only
+                // changed the style. The nonce comes from the
+                // counter, carrying any restart bump that landed
+                // while this request was in flight.
+                if (songId != existing.songId ||
+                    queueIndex != existing.queueIndex ||
+                    existing.revealNonce != revealNonceCounter
+                ) {
+                    _colorScheme.value = existing.copy(
+                        songId = songId,
+                        queueIndex = queueIndex,
+                        revealNonce = revealNonceCounter
+                    )
+                }
+                pendingSchemeMode = null
+                lastSchemeRequestPublished = true
+                true
             }
-            if (result.isSuccess) {
-                synchronized(schemeLock) {
-                    // A newer request arrived while this scheme was
-                    // generating: drop it instead of overwriting the
-                    // newer song's scheme. The check and the publish
-                    // are atomic with the generation increment and
-                    // with repeat nonce bumps, so neither a newer
-                    // request nor a repeat restart can slip between
-                    // them and be overwritten. The nonce comes from
-                    // the counter, carrying any repeat that landed
-                    // while this scheme was generating.
-                    if (generation == schemeGeneration.get()) {
-                        pendingSchemeMode = null
-                        _colorScheme.value = result.getOrThrow().copy(
-                            songId = songId,
-                            queueIndex = queueIndex,
-                            revealNonce = revealNonceCounter
-                        )
-                    }
+        }
+        if (handledByFastPath) return
+
+        val scheme = try {
+            PlayerColorScheme.autoColorScheme(context, color, mode)
+        } catch (e: CancellationException) {
+            // Superseded by a newer request (or the scope is
+            // clearing): not a generation failure, and the newer
+            // request owns the pending state and the nonce.
+            synchronized(schemeLock) {
+                if (generation == schemeGeneration.get()) {
+                    pendingSchemeMode = null
                 }
-            } else if (result.isFailure) {
-                synchronized(schemeLock) {
-                    if (generation == schemeGeneration.get()) {
-                        pendingSchemeMode = null
-                    }
+            }
+            throw e
+        } catch (e: Exception) {
+            synchronized(schemeLock) {
+                if (generation == schemeGeneration.get()) {
+                    pendingSchemeMode = null
+                    // Roll the nonce counter back to the
+                    // published scheme: a restart bump left
+                    // unpublished for this generation must not
+                    // surface on a later style switch as a
+                    // reveal. The colors never changed, so the
+                    // restart is consumed silently.
+                    revealNonceCounter = colorScheme.revealNonce
                 }
-                Log.e(TAG, "Failed to load color scheme", result.exceptionOrNull())
+            }
+            Log.e(TAG, "Failed to load color scheme", e)
+            return
+        }
+        synchronized(schemeLock) {
+            // A newer request arrived while this scheme was
+            // generating: drop it instead of overwriting the
+            // newer song's scheme. The check and the publish
+            // are atomic with the generation increment and
+            // with repeat nonce bumps, so neither a newer
+            // request nor a repeat restart can slip between
+            // them and be overwritten. The nonce comes from
+            // the counter, carrying any repeat that landed
+            // while this scheme was generating.
+            if (generation == schemeGeneration.get()) {
+                pendingSchemeMode = null
+                lastSchemeRequestPublished = true
+                _colorScheme.value = scheme.copy(
+                    songId = songId,
+                    queueIndex = queueIndex,
+                    revealNonce = revealNonceCounter
+                )
             }
         }
     }
 
     companion object {
         private const val TAG = "PlayerViewModel"
+        // Seek-restart detection: from well into the song (past
+        // ExoPlayer's default 3s seek-to-previous threshold) back
+        // to effectively the start.
+        private const val RESTART_SEEK_FROM_MS = 3000L
+        private const val RESTART_SEEK_TO_MS = 1000L
     }
 }
