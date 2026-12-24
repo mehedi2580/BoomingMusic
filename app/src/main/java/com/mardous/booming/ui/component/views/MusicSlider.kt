@@ -192,11 +192,17 @@ class MusicSlider @JvmOverloads constructor(
         // onStopTrackingTouch now; remember it as the style to
         // inflate on re-attach instead of leaving it pending to
         // fire unexpectedly after some later drag.
-        pendingStyle?.let {
-            style = it
-            pendingStyle = null
-        }
+        val styleOnReattach = pendingStyle
+        // Capture the state before swapping the style: currentColor is
+        // read according to the current style, so swapping first would
+        // read the pending style's colour source from the still-inflated
+        // old view (e.g. Flat's transparent Slider tints when leaving
+        // Flat, or a stale flatColor when entering it) and lose the
+        // actual colour.
         detachedState = detachInternalView()
+        if (styleOnReattach != null) {
+            style = styleOnReattach
+        }
     }
 
     fun setListener(listener: Listener?) {
