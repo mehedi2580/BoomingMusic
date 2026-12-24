@@ -462,19 +462,36 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         container.addView(overlay, 0)
         revealView = overlay
 
+        // Reveal coordinates are in the overlay's own space. The overlay
+        // fills the container's content area, so its origin sits at the
+        // container's padding offset; subtract that (and round the half
+        // sizes instead of truncating) so the circle starts exactly at
+        // the play button's center (majh borabor), not a pixel or a
+        // padding-width off it.
         val containerLocation = IntArray(2).also { container.getLocationOnScreen(it) }
         val buttonLocation = IntArray(2).also { playButton.getLocationOnScreen(it) }
-        val centerX = buttonLocation[0] - containerLocation[0] + playButton.width / 2
-        val centerY = buttonLocation[1] - containerLocation[1] + playButton.height / 2
-        val startRadius = maxOf(playButton.width, playButton.height) / 2f
+        val centerX = Math.round(
+            buttonLocation[0] - containerLocation[0] - container.paddingLeft +
+                playButton.width / 2f
+        )
+        val centerY = Math.round(
+            buttonLocation[1] - containerLocation[1] - container.paddingTop +
+                playButton.height / 2f
+        )
+        // Start from the center point itself, underneath the play button,
+        // so the circle visibly grows out of the button's middle instead
+        // of already starting at the button's edge.
+        val startRadius = 0f
+        val overlayWidth = container.width - container.paddingLeft - container.paddingRight
+        val overlayHeight = container.height - container.paddingTop - container.paddingBottom
         val endRadius = maxOf(
             kotlin.math.hypot(centerX.toDouble(), centerY.toDouble()),
             kotlin.math.hypot(
-                (container.width - centerX).toDouble(),
-                (container.height - centerY).toDouble()
+                (overlayWidth - centerX).toDouble(),
+                (overlayHeight - centerY).toDouble()
             ),
-            kotlin.math.hypot((container.width - centerX).toDouble(), centerY.toDouble()),
-            kotlin.math.hypot(centerX.toDouble(), (container.height - centerY).toDouble())
+            kotlin.math.hypot((overlayWidth - centerX).toDouble(), centerY.toDouble()),
+            kotlin.math.hypot(centerX.toDouble(), (overlayHeight - centerY).toDouble())
         ).toFloat()
 
         val reveal = ViewAnimationUtils
