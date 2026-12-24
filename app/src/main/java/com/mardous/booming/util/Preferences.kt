@@ -185,18 +185,22 @@ object Preferences : KoinComponent {
     val progressBarStyle: ProgressBarStyle
         get() {
             // One-time migration from the old squiggly on/off switch.
-            // Opening Settings first persists the ListPreference default
-            // ("default") before this getter ever runs, so a stored
-            // "default" cannot be told apart from that auto-written value
-            // while the old switch is still on: migrate it too, then remove
-            // the old key so an explicit Default choice afterwards sticks.
+            // Only migrate when no style has been stored yet: any stored
+            // value, including an explicit "default" chosen in Settings,
+            // is the user's choice and must not be overridden by the old
+            // switch. (A stored "default" can also be the ListPreference
+            // default auto-written when Settings is opened before this
+            // getter ever runs; that case is indistinguishable from an
+            // explicit choice, and respecting the stored value is the
+            // safer side. In practice the mini player / MusicSlider read
+            // this on the main screen first, so migration normally runs
+            // before Settings can write anything.) The old key is removed
+            // either way so it can never override a later choice.
             if (squigglySeekBar) {
                 val stored = preferences.nullString(PROGRESS_BAR_STYLE)
                 preferences.edit {
                     remove(SQUIGGLY_SEEK_BAR)
-                    if (stored == null ||
-                        stored.equals(ProgressBarStyle.Default.name, ignoreCase = true)
-                    ) {
+                    if (stored == null) {
                         putString(
                             PROGRESS_BAR_STYLE,
                             ProgressBarStyle.Squiggly.name.lowercase()

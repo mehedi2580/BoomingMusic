@@ -107,6 +107,18 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // The progress style may have changed while this fragment was
+        // paused (e.g. in Settings, where the preference-change listener
+        // in the activity is not guaranteed to reach us); re-read it
+        // instead of showing the stale wavy/flat state until the next
+        // play/pause change.
+        if (_binding != null) {
+            setUpProgressStyle()
+        }
+    }
+
     fun setupImageStyle() {
         val cornerRadius = Preferences.getNowPlayingImageCornerRadius(requireContext())
         binding.image.setCornerRadius((cornerRadius / 2).toFloat())

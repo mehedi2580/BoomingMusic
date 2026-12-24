@@ -16,13 +16,15 @@ than the original with extra options and refinements.
 
 - **Progress bar style** — choose Default, Flat, or Squiggly in
   Settings → Now Playing. All three are the same thickness as the original.
+- **Sleep timer** — sliders restyled to match the volume slider.
 - **Fork credit** — maintainer shown in the app's About screen.
 
 More improvements will be added over time.
 
 ## Download
 
-Latest stable release: **[v1.4.4](https://github.com/mehedi2580/BoomingMusic/releases/latest)**
+Download the latest stable release from
+**[GitHub Releases](https://github.com/mehedi2580/BoomingMusic/releases/latest)**
 — APKs for arm64-v8a, armeabi-v7a, universal, x86 and x86_64, as separate
 downloads. Most phones need **arm64-v8a**.
 
@@ -37,7 +39,7 @@ For the official release, use upstream:
 ## Build locally
 
 ```bash
-./gradlew assembleGithubRelease assembleFdroidRelease
+./gradlew assembleGithubRelease
 ```
 
 ## Credits

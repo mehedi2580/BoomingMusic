@@ -31,6 +31,16 @@ private const val TWO_PI = (Math.PI * 2f).toFloat()
 @VisibleForTesting
 internal const val DISABLED_ALPHA = 77
 
+// Opacity multiplier for the whole drawable in the disabled state
+// (Material disabled-state opacity), on top of the inactive track's
+// own DISABLED_ALPHA.
+private const val DISABLED_STATE_ALPHA = 0.38f
+
+// Longest frame step the wave phase will advance in one draw, so
+// returning from hidden/detached (or a long frame) does not make the
+// wave jump by the whole time away.
+private const val MAX_PHASE_STEP_MS = 250L
+
 class SquigglyProgress : Drawable() {
 
     private val wavePaint = Paint()
@@ -40,6 +50,14 @@ class SquigglyProgress : Drawable() {
     private var heightAnimator: ValueAnimator? = null
     private var phaseOffset = 0f
     private var lastFrameTime = -1L
+
+    // Colour inputs kept separately so alpha/tint/state changes can
+    // recompute the paint colours without losing each other (reading
+    // them back from the paints conflated tint alpha with drawable
+    // alpha and made a transparent tint render opaque).
+    private var tintColor: Int = Color.BLACK
+    private var drawableAlpha: Int = 255
+    private var stateEnabled: Boolean = true
 
     /* distance over which amplitude drops to zero, measured in wavelengths */
     private val transitionPeriods = 1.5f
@@ -85,7 +103,7 @@ class SquigglyProgress : Drawable() {
         linePaint.strokeWidth = strokeWidth
         linePaint.style = Paint.Style.STROKE
         wavePaint.style = Paint.Style.STROKE
-        linePaint.alpha = DISABLED_ALPHA
+        updateColors()
     }
 
     private var animateState: Boolean = true
@@ -101,6 +119,13 @@ class SquigglyProgress : Drawable() {
                 lastFrameTime = SystemClock.uptimeMillis()
             }
             heightAnimator?.cancel()
+            if (!isVisible) {
+                // Nobody can see the transition; snap instead of running
+                // an animator for a hidden drawable.
+                heightAnimator = null
+                heightFraction = if (animateState) 1f else 0f
+                return
+            }
             heightAnimator =
                 ValueAnimator.ofFloat(heightFraction, if (animate) 1f else 0f).apply {
                     if (animate) {
@@ -145,11 +170,36 @@ class SquigglyProgress : Drawable() {
         invalidateSelf()
     }
 
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        val changed = super.setVisible(visible, restart)
+        if (!visible) {
+            // Don't keep the grow/flatten animator running (or leave the
+            // wave stuck mid-height) while hidden/detached; snap to the
+            // target height so it is correct when shown again.
+            heightAnimator?.cancel()
+            heightAnimator = null
+            heightFraction = if (animateState) 1f else 0f
+        } else {
+            // Restart the phase clock so the wave does not jump by the
+            // time spent hidden.
+            lastFrameTime = SystemClock.uptimeMillis()
+        }
+        return changed
+    }
+
     override fun draw(canvas: Canvas) {
+        if (!isVisible) {
+            return
+        }
         if (animate) {
             invalidateSelf()
             val now = SystemClock.uptimeMillis()
-            phaseOffset += (now - lastFrameTime) / 1000f * phaseSpeed
+            val elapsedMs = if (lastFrameTime < 0L) {
+                0L
+            } else {
+                (now - lastFrameTime).coerceIn(0L, MAX_PHASE_STEP_MS)
+            }
+            phaseOffset += elapsedMs / 1000f * phaseSpeed
             phaseOffset %= waveLength
             lastFrameTime = now
         }
@@ -244,31 +294,56 @@ class SquigglyProgress : Drawable() {
     }
 
     override fun setAlpha(alpha: Int) {
-        updateColors(wavePaint.color, alpha)
+        drawableAlpha = alpha.coerceIn(0, 255)
+        updateColors()
     }
 
     override fun getAlpha(): Int {
-        return wavePaint.alpha
+        return drawableAlpha
     }
 
     override fun setTint(tintColor: Int) {
-        updateColors(tintColor, alpha)
+        this.tintColor = tintColor
+        updateColors()
     }
 
     override fun onLevelChange(level: Int): Boolean {
-        return animate
+        // Progress moved; redraw even when the wave is not animating.
+        return true
     }
 
     override fun setTintList(tint: ColorStateList?) {
         if (tint == null) {
             return
         }
-        updateColors(tint.defaultColor, alpha)
+        tintColor = tint.defaultColor
+        updateColors()
     }
 
-    private fun updateColors(tintColor: Int, alpha: Int) {
-        wavePaint.color = tintColor.withAlpha(alpha / 255f)
-        linePaint.color = tintColor.withAlpha((DISABLED_ALPHA * (alpha / 255f)) / 255f)
+    override fun isStateful(): Boolean = true
+
+    override fun onStateChange(state: IntArray): Boolean {
+        // The SeekBar forwards its drawable state here; dim the wave
+        // and inactive track when disabled, like the other styles.
+        val enabled = android.R.attr.state_enabled in state
+        if (enabled == stateEnabled) {
+            return false
+        }
+        stateEnabled = enabled
+        updateColors()
+        return true
+    }
+
+    private fun updateColors() {
+        // Multiply every alpha factor (tint's own alpha, drawable alpha,
+        // disabled state) instead of replacing it, so a translucent or
+        // transparent tint does not come back opaque.
+        val stateAlpha = if (stateEnabled) 1f else DISABLED_STATE_ALPHA
+        val baseAlpha = Color.alpha(tintColor) / 255f *
+            (drawableAlpha / 255f) * stateAlpha
+        wavePaint.color = tintColor.withAlpha(baseAlpha)
+        linePaint.color = tintColor.withAlpha(baseAlpha * DISABLED_ALPHA / 255f)
+        invalidateSelf()
     }
 
     fun constrain(amount: Float, low: Float, high: Float): Float {

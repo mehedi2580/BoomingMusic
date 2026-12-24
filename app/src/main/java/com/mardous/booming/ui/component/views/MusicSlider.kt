@@ -8,9 +8,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
 import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.SeekBar
 import androidx.core.content.withStyledAttributes
@@ -53,11 +55,10 @@ class MusicSlider @JvmOverloads constructor(
     // back from it.
     private var flatColor: Int = Color.TRANSPARENT
 
-    // End dot colour, captured from the Slider's inactive tick tint
-    // before it is made transparent; drawFlatTrack redraws the dot
-    // under the active segment so the bar merges over it at the end.
-    private var flatDotColor: Int = Color.TRANSPARENT
-
+    // The Flat end dot is drawn in flatColor itself (the song colour,
+    // like a Material 3 LinearProgressIndicator's stop indicator), so
+    // it follows colour changes and merges seamlessly under the active
+    // segment at the end instead of keeping the theme tick colour.
     private val flatPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val flatRect = RectF()
 
@@ -74,11 +75,28 @@ class MusicSlider @JvmOverloads constructor(
     // instead of resetting to 0 even if no new progress update arrives.
     private var detachedState: ProgressViewState? = null
 
+    // Label for the internal view, kept here so it survives the internal
+    // view being swapped/dropped. Not set on this wrapper itself, which
+    // would make the wrapper a second, duplicate accessibility node.
+    private var sliderLabel: CharSequence? = null
+
+
     var isTrackingTouch: Boolean = false
         private set
 
+    // Value of the last seek committed through onStopTrackingTouch, used
+    // to de-duplicate the posted keyboard/accessibility commit below
+    // against a touch commit for the same position.
+    private var lastCommittedValue: Int? = null
+
     var currentColor: Int
         set(value) {
+            if (style == ProgressBarStyle.Flat) {
+                // Keep flatColor current even while detached, otherwise
+                // the getter below would hand back the pre-detach colour
+                // while a colour animation is still running.
+                flatColor = value
+            }
             if (internalView == null) {
                 // Colour animation may keep running while detached; remember
                 // the latest colour so it is restored on re-attach.
@@ -87,20 +105,26 @@ class MusicSlider @JvmOverloads constructor(
                 return
             }
             if (style == ProgressBarStyle.Flat) {
-                flatColor = value
-                applyFlatTransparency()
+                // No applyFlatTransparency() here: the internal Slider's
+                // tints were made transparent once at inflate/attach, and
+                // this setter runs per frame during colour animations.
                 invalidate()
             } else {
                 seekBar?.applyColor(value)
                 slider?.applyColor(value)
             }
         }
-        get() = if (style == ProgressBarStyle.Flat && flatColor != Color.TRANSPARENT) {
-            flatColor
-        } else {
-            seekBar?.progressTintList?.defaultColor
+        get() = when {
+            // While detached the remembered state is the newest colour;
+            // the (removed) internal view's tints would be stale.
+            internalView == null -> detachedState?.currentColor
+                ?: if (style == ProgressBarStyle.Flat) flatColor else Color.TRANSPARENT
+            // Flat's colour lives in flatColor (the Slider tints are
+            // transparent); return it as-is, including a deliberately
+            // transparent colour, instead of falling through to them.
+            style == ProgressBarStyle.Flat -> flatColor
+            else -> seekBar?.progressTintList?.defaultColor
                 ?: slider?.trackActiveTintList?.defaultColor
-                ?: detachedState?.currentColor
                 ?: Color.TRANSPARENT
         }
 
@@ -108,8 +132,19 @@ class MusicSlider @JvmOverloads constructor(
         get() = squigglyAnimate
         set(value) {
             squigglyAnimate = value
-            (seekBar?.progressDrawable as? SquigglyProgress)?.animate = value
+            (seekBar?.progressDrawable as? SquigglyProgress)?.animate =
+                value && !isReduceMotionEnabled()
         }
+
+    // Respect the system "remove animations" setting: no wavy motion
+    // (and no grow/flatten transition, since the drawable then never
+    // leaves the flat state) when the animator duration scale is 0.
+    private fun isReduceMotionEnabled(): Boolean =
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
 
     var valueFrom: Int
         set(valueFrom) {
@@ -120,6 +155,7 @@ class MusicSlider @JvmOverloads constructor(
             }
             seekBar?.min = valueFrom
             slider?.valueFrom = valueFrom.toFloat()
+            updateSeekBarKeyIncrement()
             if (style == ProgressBarStyle.Flat) invalidate()
         }
         get() = seekBar?.min ?: slider?.valueFrom?.toInt() ?: detachedState?.min ?: 0
@@ -133,6 +169,7 @@ class MusicSlider @JvmOverloads constructor(
             }
             seekBar?.max = valueTo
             slider?.valueTo = valueTo.toFloat().coerceAtLeast(1f)
+            updateSeekBarKeyIncrement()
             if (style == ProgressBarStyle.Flat) invalidate()
         }
         get() = seekBar?.max ?: slider?.valueTo?.toInt() ?: detachedState?.max ?: 0
@@ -168,6 +205,44 @@ class MusicSlider @JvmOverloads constructor(
         }
     }
 
+    // The SeekBar's default key increment is 1 unit, i.e. 1ms of song,
+    // while the Material Slider steps by 1% of its range. Match the
+    // Slider so keyboard/accessibility stepping moves the same amount
+    // in Squiggly as in Default/Flat.
+    private fun updateSeekBarKeyIncrement() {
+        seekBar?.let {
+            it.keyProgressIncrement = ((it.max - it.min) / 100).coerceAtLeast(1)
+        }
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        if (!enabled && isTrackingTouch) {
+            // Disabling mid-drag stops touch delivery to the internal
+            // view, so its onStopTrackingTouch would never fire and the
+            // seek would be lost (and isTrackingTouch stuck on).
+            onTrackingStopped()
+        }
+        super.setEnabled(enabled)
+        // Propagate to the internal view (a freshly inflated one picks
+        // the state up in inflateSliderView); Flat dims in drawFlatTrack
+        // and Squiggly dims via its drawable state + thumb alpha.
+        internalView?.isEnabled = enabled
+        seekBar?.thumb?.alpha = if (enabled) 255 else DISABLED_ALPHA_INT
+        if (style == ProgressBarStyle.Flat) invalidate()
+    }
+
+    override fun setContentDescription(contentDescription: CharSequence?) {
+        sliderLabel = contentDescription
+        // The internal Slider/SeekBar is the accessibility node TalkBack
+        // lands on, so the label has to live there, not on this wrapper.
+        internalView?.contentDescription = sliderLabel ?: contentDescription
+            ?: context.getString(R.string.playback_progress)
+        updateSeekBarKeyIncrement()
+    }
+
+    override fun getContentDescription(): CharSequence? =
+        sliderLabel ?: super.getContentDescription()
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (internalView == null) {
@@ -188,6 +263,17 @@ class MusicSlider @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        if (isTrackingTouch) {
+            // Detaching mid-drag (panel collapse, fragment removal)
+            // cancels the touch without onStopTrackingTouch, so commit
+            // the dragged position now, while the internal view and its
+            // value are still readable, instead of losing the seek.
+            // Any pending style is applied as the re-attach style below
+            // rather than by swapping views while detached.
+            isTrackingTouch = false
+            lastCommittedValue = value
+            listener?.onStopTrackingTouch(this)
+        }
         // A style change requested mid-drag will never get its
         // onStopTrackingTouch now; remember it as the style to
         // inflate on re-attach instead of leaving it pending to
@@ -257,7 +343,7 @@ class MusicSlider @JvmOverloads constructor(
         // the halo transparent with zero radius so nothing is drawn.
         slider?.let {
             it.haloRadius = 0
-            it.haloTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            it.haloTintList = TRANSPARENT_TINT
             it.background = null
         }
         seekBar?.background = null
@@ -283,8 +369,6 @@ class MusicSlider @JvmOverloads constructor(
                     // colours; a restored previous colour below still
                     // overwrites flatColor when there is one.
                     flatColor = it.trackActiveTintList?.defaultColor
-                        ?: Color.TRANSPARENT
-                    flatDotColor = it.tickInactiveTintList?.defaultColor
                         ?: Color.TRANSPARENT
                     applyFlatTransparency()
                 }
@@ -331,9 +415,30 @@ class MusicSlider @JvmOverloads constructor(
         // animation on panel reopen / style switch. Play/pause changes
         // still go through animateSquigglyProgress and transition.
         (seekBar?.progressDrawable as? SquigglyProgress)
-            ?.setAnimateImmediately(squigglyAnimate)
+            ?.setAnimateImmediately(squigglyAnimate && !isReduceMotionEnabled())
+        // The internal view is the focusable/accessibility node: give it
+        // this wrapper's enabled state and label (a layout-provided
+        // contentDescription wins over the default), so TalkBack
+        // announces what the slider is, not just a percentage.
+        internalView?.isEnabled = isEnabled
+        internalView?.contentDescription = contentDescription
+            ?: context.getString(R.string.playback_progress)
+        seekBar?.thumb?.alpha = if (isEnabled) 255 else DISABLED_ALPHA_INT
         addView(internalView)
         setupInternalListener()
+        if (previousState?.hadFocus == true && isEnabled) {
+            // Removing the old internal view dropped input focus (style
+            // switch, detach/re-attach); hand it to the replacement.
+            internalView?.requestFocus()
+        }
+        if (previousState?.hadAccessibilityFocus == true) {
+            internalView?.post {
+                internalView?.performAccessibilityAction(
+                    AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
+                    null
+                )
+            }
+        }
         if (style == ProgressBarStyle.Flat) invalidate()
     }
 
@@ -343,18 +448,23 @@ class MusicSlider @JvmOverloads constructor(
      * segment so the bar merges over it at the end.
      */
     private fun applyFlatTransparency() {
-        val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
         slider?.let {
-            it.thumbTintList = transparent
-            it.trackActiveTintList = transparent
-            it.trackInactiveTintList = transparent
+            it.thumbTintList = TRANSPARENT_TINT
+            it.trackActiveTintList = TRANSPARENT_TINT
+            it.trackInactiveTintList = TRANSPARENT_TINT
             // The end dot is redrawn under the active segment by
             // drawFlatTrack; hide the Slider's own so there is never a
             // double/ghost dot.
-            it.tickActiveTintList = transparent
-            it.tickInactiveTintList = transparent
+            it.tickActiveTintList = TRANSPARENT_TINT
+            it.tickInactiveTintList = TRANSPARENT_TINT
         }
     }
+
+    // flatColor at the given opacity, multiplying its own alpha instead
+    // of replacing it, so a translucent/transparent song colour stays
+    // translucent instead of the inactive track reappearing at 10%.
+    private fun flatColorWithAlpha(alphaFraction: Float): Int =
+        flatColor.withAlpha(alphaFraction * Color.alpha(flatColor) / 255f)
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
@@ -449,24 +559,24 @@ class MusicSlider @JvmOverloads constructor(
         val activeEnd = (progressX - gap / 2f).coerceIn(left, right)
         val inactiveStart = maxOf(progressX + gap / 2f, activeEnd + gap)
 
+        // The internal Slider is transparent in this style, so its own
+        // disabled dimming never shows; dim the drawn track instead.
+        val stateAlpha = if (isEnabled) 1f else DISABLED_ALPHA
         // Inactive segment, fading out over the last track-height so no
         // dark cap remains beside/behind the active segment at the end.
         if (inactiveStart < right) {
             val fade = ((right - progressX) / trackHeight).coerceIn(0f, 1f)
-            flatPaint.color = flatColor.withAlpha(0.1f * fade)
+            flatPaint.color = flatColorWithAlpha(0.1f * fade * stateAlpha)
             drawFlatSegment(canvas, inactiveStart, right, top, bottom, trackHeight)
         }
         // End dot, drawn after the inactive segment but before (under)
         // the active segment (centre one corner size in from the end
         // edge, exactly where the Slider drew it), so it is visible on
         // the inactive track, then goes under the line and merges into
-        // it as the active bar reaches the end.
+        // it as the active bar reaches the end. It uses the song colour
+        // itself, following colour changes like the active segment.
         if (dotRadius > 0f) {
-            flatPaint.color = if (flatDotColor != Color.TRANSPARENT) {
-                flatDotColor
-            } else {
-                flatColor
-            }
+            flatPaint.color = flatColorWithAlpha(stateAlpha)
             canvas.drawCircle(
                 right - corner,
                 (top + bottom) / 2f,
@@ -480,7 +590,7 @@ class MusicSlider @JvmOverloads constructor(
         // 0% to a full circle; from there it elongates into a bar.
         // Drawn last, so at the end it covers/merges over the dot.
         if (activeEnd > left) {
-            flatPaint.color = flatColor
+            flatPaint.color = flatColorWithAlpha(stateAlpha)
             val activeWidth = activeEnd - left
             if (activeWidth < trackHeight) {
                 canvas.drawCircle(
@@ -534,6 +644,29 @@ class MusicSlider @JvmOverloads constructor(
         slider?.addOnChangeListener { slider, value, fromUser ->
             if (style == ProgressBarStyle.Flat) invalidate()
             listener?.onProgressChanged(this, value.toInt(), fromUser)
+            if (!fromUser && value.toInt() != lastCommittedValue) {
+                // Playback moved on from the last committed seek, so a
+                // later keyboard step landing on that same value is a
+                // real seek again, not the duplicate guarded against
+                // below.
+                lastCommittedValue = null
+            }
+            if (fromUser && !isTrackingTouch) {
+                // Keyboard and TalkBack scroll changes fire no
+                // onStopTrackingTouch on the Material Slider (unlike
+                // SeekBar), so the seek would never commit. Post the
+                // commit: if this was actually the first change of a
+                // touch, tracking will have started by the time it runs
+                // (or the touch commit will already have covered this
+                // exact value), and it is skipped.
+                val changedValue = value.toInt()
+                post {
+                    if (!isTrackingTouch && lastCommittedValue != changedValue) {
+                        lastCommittedValue = changedValue
+                        listener?.onStopTrackingTouch(this)
+                    }
+                }
+            }
         }
         slider?.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {
@@ -549,6 +682,7 @@ class MusicSlider @JvmOverloads constructor(
 
     private fun onTrackingStopped() {
         isTrackingTouch = false
+        lastCommittedValue = value
         // Seek first, while the dragged view/value are still current,
         // then apply any style change requested mid-drag.
         listener?.onStopTrackingTouch(this)
@@ -570,7 +704,9 @@ class MusicSlider @JvmOverloads constructor(
         var min: Int,
         var progress: Int,
         var currentColor: Int = Color.TRANSPARENT,
-        var squigglyAnimate: Boolean = false
+        var squigglyAnimate: Boolean = false,
+        var hadFocus: Boolean = false,
+        var hadAccessibilityFocus: Boolean = false
     ) {
         companion object {
             fun from(slider: MusicSlider) = ProgressViewState(
@@ -578,7 +714,10 @@ class MusicSlider @JvmOverloads constructor(
                 min = slider.valueFrom,
                 progress = slider.value,
                 currentColor = slider.currentColor,
-                squigglyAnimate = slider.squigglyAnimate
+                squigglyAnimate = slider.squigglyAnimate,
+                hadFocus = slider.internalView?.hasFocus() == true,
+                hadAccessibilityFocus =
+                    slider.internalView?.isAccessibilityFocused == true
             )
 
             fun from(a: TypedArray) = ProgressViewState(
@@ -587,5 +726,16 @@ class MusicSlider @JvmOverloads constructor(
                 progress = a.getInt(R.styleable.MusicSlider_android_progress, 0)
             )
         }
+    }
+
+    private companion object {
+        // Shared instead of allocating a new list on every inflate/attach.
+        val TRANSPARENT_TINT: ColorStateList =
+            ColorStateList.valueOf(Color.TRANSPARENT)
+
+        // Material disabled-state opacity, for the Flat track and the
+        // Squiggly thumb (the Default Slider dims itself).
+        const val DISABLED_ALPHA = 0.38f
+        const val DISABLED_ALPHA_INT = 97 // 0.38 * 255
     }
 }
