@@ -101,7 +101,8 @@ data class PlayerColorScheme(
         ),
         VibrantColorEnhanced(
             R.string.player_color_mode_vibrant_color_enhanced_title,
-            R.string.player_color_mode_vibrant_color_enhanced_description
+            R.string.player_color_mode_vibrant_color_enhanced_description,
+            preferredAnimDuration = 700
         ),
         MaterialYou(
             R.string.player_color_mode_material_you_title,
@@ -111,7 +112,9 @@ data class PlayerColorScheme(
         MaterialYouEnhanced(
             R.string.player_color_mode_material_you_enhanced_title,
             R.string.player_color_mode_material_you_enhanced_description,
-            preferredAnimDuration = 1000
+            // Shorter than plain Material You so the circular reveal
+            // completes crisply instead of trailing behind rapid skipping.
+            preferredAnimDuration = 700
         ),
         Blur(
             R.string.player_color_mode_blur_title,

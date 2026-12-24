@@ -20,6 +20,7 @@ package com.mardous.booming.ui.component.base
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
@@ -32,6 +33,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewAnimationUtils
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -134,6 +136,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     private var revealAnimator: Animator? = null
     private var revealView: View? = null
     private var lastSchemeSongId: Long? = null
+    private var lastAppliedScheme: PlayerColorScheme? = null
 
     @CallSuper
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -355,18 +358,38 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     protected abstract fun getTintTargets(scheme: PlayerColorScheme): List<PlayerTintTarget>
 
     private fun applyColorScheme(scheme: PlayerColorScheme): AnimatorSet? {
-        cancelColorAnimator()
         val songId = playerViewModel.currentSong.id
         val isSongChange = lastSchemeSongId != null && songId != -1L &&
             lastSchemeSongId != songId
         if (songId != -1L) {
             lastSchemeSongId = songId
         }
+        // The scheme for the next song can be generated before the current
+        // song state updates (and vice versa), so a song-id check alone can
+        // miss the reveal. A changed surface color in an enhanced mode is
+        // the reliable trigger; the first scheme after opening the player
+        // has no predecessor and never reveals.
+        val surfaceChanged = lastAppliedScheme?.let {
+            it.surfaceColor != scheme.surfaceColor
+        } ?: false
+        val shouldReveal = scheme.mode.isEnhanced && (isSongChange || surfaceChanged)
+        // Cancel the tint animations, but keep a running reveal alive when
+        // this is just a duplicate scheme emission for the same song/color:
+        // cancelling it would finish the circle instantly and look like no
+        // animation at all.
+        colorAnimatorSet?.cancel()
+        colorAnimatorSet = null
+        if (shouldReveal || !scheme.mode.isEnhanced) {
+            cancelRevealAnimator()
+        }
+        lastAppliedScheme = scheme
         val allTargets = getTintTargets(scheme)
         // Enhanced modes reveal the new surface color as a circle expanding
-        // from the play button, but only on a song change. The reveal layer
-        // sits behind the player content, above the old surface color.
-        val revealTarget = if (scheme.mode.isEnhanced && isSongChange) {
+        // from the play button on a song change. The reveal layer sits
+        // behind the player content, above the old surface color. While a
+        // reveal is running, the surface stays out of the tint animations
+        // so they don't fight the reveal's finishing color.
+        val revealTarget = if (shouldReveal || revealAnimator != null) {
             allTargets.firstOrNull {
                 it.isSurface && it.target is ViewGroup && it.target !is LinearLayout
             }
@@ -404,7 +427,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                 }
                 playTogether(tintTargets)
             }
-        if (revealTarget != null) {
+        if (shouldReveal && revealTarget != null) {
             startCircularReveal(revealTarget.target as ViewGroup, scheme)
         }
         return colorAnimatorSet
@@ -417,8 +440,19 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             container.setBackgroundColor(scheme.surfaceColor)
             return
         }
+        // Material You surface colors are very muted, so a circle in the
+        // plain surface color is almost invisible against the previous
+        // song's surface. Start the circle in the more tinted surface
+        // container color and settle into the exact surface color as it
+        // expands, so the reveal is clearly visible but the final theme
+        // color is unchanged.
+        val revealStartColor = if (scheme.mode == PlayerColorSchemeMode.MaterialYouEnhanced) {
+            scheme.surfaceContainerColor
+        } else {
+            scheme.surfaceColor
+        }
         val overlay = View(container.context).apply {
-            setBackgroundColor(scheme.surfaceColor)
+            setBackgroundColor(revealStartColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -443,38 +477,66 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             kotlin.math.hypot(centerX.toDouble(), (container.height - centerY).toDouble())
         ).toFloat()
 
-        revealAnimator = ViewAnimationUtils
+        val reveal = ViewAnimationUtils
             .createCircularReveal(overlay, centerX, centerY, startRadius, endRadius)
-            .apply {
-                duration = maxOf(scheme.mode.preferredAnimDuration, 700L)
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        finishCircularReveal(container, scheme)
-                    }
-
-                    override fun onAnimationCancel(animation: Animator) {
-                        finishCircularReveal(container, scheme)
-                    }
-                })
-                start()
+        // Frame-driven by the choreographer, so it stays smooth at the
+        // display refresh rate (120 Hz included); the decelerate curve
+        // keeps the expansion from looking mechanical.
+        revealAnimator = AnimatorSet().apply {
+            if (revealStartColor != scheme.surfaceColor) {
+                playTogether(
+                    reveal,
+                    ObjectAnimator.ofArgb(
+                        overlay,
+                        "backgroundColor",
+                        revealStartColor,
+                        scheme.surfaceColor
+                    )
+                )
+            } else {
+                play(reveal)
             }
+            duration = scheme.mode.preferredAnimDuration
+            interpolator = DecelerateInterpolator(1.5f)
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    finishCircularReveal(container, scheme, overlay)
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    finishCircularReveal(container, scheme, overlay)
+                }
+            })
+            start()
+        }
     }
 
-    private fun finishCircularReveal(container: ViewGroup, scheme: PlayerColorScheme) {
+    private fun finishCircularReveal(
+        container: ViewGroup,
+        scheme: PlayerColorScheme,
+        overlay: View
+    ) {
+        // Idempotent: cancel also fires end, and a newer reveal may already
+        // have replaced this overlay.
+        if (revealView !== overlay) return
         container.setBackgroundColor(scheme.surfaceColor)
-        revealView?.let { container.removeView(it) }
+        container.removeView(overlay)
         revealView = null
         revealAnimator = null
     }
 
-    private fun cancelColorAnimator() {
-        colorAnimatorSet?.cancel()
-        colorAnimatorSet = null
+    private fun cancelRevealAnimator() {
         // Cancelling finishes the reveal instantly (see its listener), so the
         // surface is left with the previous scheme's color as the new base.
         revealAnimator?.cancel()
         revealAnimator = null
         revealView = null
+    }
+
+    private fun cancelColorAnimator() {
+        colorAnimatorSet?.cancel()
+        colorAnimatorSet = null
+        cancelRevealAnimator()
     }
 
     private fun applyBlur(song: Song, scheme: PlayerColorScheme) {
