@@ -39,6 +39,7 @@ import com.mardous.booming.playback.shuffle.ShuffleManager
 import com.mardous.booming.util.NOW_PLAYING_EXTRA_INFO
 import com.mardous.booming.util.Preferences
 import com.mardous.booming.util.REMEMBER_SHUFFLE_MODE
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,6 +131,15 @@ class PlayerViewModel(
     private val _colorScheme = MutableStateFlow(PlayerColorScheme.Unspecified)
     val colorSchemeFlow = _colorScheme.asStateFlow()
     val colorScheme get() = colorSchemeFlow.value
+    // Latest scheme request wins: rapid next/previous launches overlapping
+    // generations on Dispatchers.Default, and a slower older generation
+    // must not publish over a newer song's scheme (it would also trigger
+    // a backwards reveal via its songId tag). The generation counter is
+    // the real guard, since scheme generation is CPU work that does not
+    // observe coroutine cancellation; cancelling the previous job just
+    // avoids starting work that is already stale.
+    private val schemeGeneration = AtomicLong(0L)
+    private var schemeJob: Job? = null
 
     private val _shuffleOperationState = MutableStateFlow(ShuffleOperationState())
     val shuffleOperationState = _shuffleOperationState.asStateFlow()
@@ -550,18 +561,26 @@ class PlayerViewModel(
         mode: PlayerColorScheme.Mode,
         color: PaletteColor,
         songId: Long = -1L
-    ) = viewModelScope.launch(Dispatchers.Default) {
-        val currentScheme = colorScheme.mode.takeIf { it == PlayerColorSchemeMode.AppTheme }
-        if (currentScheme == mode && colorScheme.appThemeToken.isValid(context))
-            return@launch
+    ) {
+        val generation = schemeGeneration.incrementAndGet()
+        schemeJob?.cancel()
+        schemeJob = viewModelScope.launch(Dispatchers.Default) {
+            if (generation != schemeGeneration.get()) return@launch
+            val currentScheme = colorScheme.mode.takeIf { it == PlayerColorSchemeMode.AppTheme }
+            if (currentScheme == mode && colorScheme.appThemeToken.isValid(context))
+                return@launch
 
-        val result = runCatching {
-            PlayerColorScheme.autoColorScheme(context, color, mode)
-        }
-        if (result.isSuccess) {
-            _colorScheme.value = result.getOrThrow().copy(songId = songId)
-        } else if (result.isFailure) {
-            Log.e(TAG, "Failed to load color scheme", result.exceptionOrNull())
+            val result = runCatching {
+                PlayerColorScheme.autoColorScheme(context, color, mode)
+            }
+            // A newer request arrived while this scheme was generating:
+            // drop it instead of overwriting the newer song's scheme.
+            if (generation != schemeGeneration.get()) return@launch
+            if (result.isSuccess) {
+                _colorScheme.value = result.getOrThrow().copy(songId = songId)
+            } else if (result.isFailure) {
+                Log.e(TAG, "Failed to load color scheme", result.exceptionOrNull())
+            }
         }
     }
 

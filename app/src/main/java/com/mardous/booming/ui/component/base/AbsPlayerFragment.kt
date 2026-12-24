@@ -148,6 +148,12 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // When the running reveal ends (elapsed realtime), so a duplicate
     // scheme emission can report the remaining bar-flip delay.
     private var revealEndsAtMs: Long = 0L
+    // Newest surface color received while a reveal is running. The surface
+    // is excluded from the tint animations during a reveal, so without
+    // this the reveal would finish by setting its own (older) scheme's
+    // color and the newer scheme's surface color would be lost until
+    // another scheme arrives. Applied when the reveal finishes.
+    private var pendingRevealSurfaceColor: Int? = null
 
     @CallSuper
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -390,6 +396,12 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         colorAnimatorSet = null
         if (shouldReveal || !scheme.mode.isEnhanced) {
             cancelRevealAnimator()
+        } else if (isRealScheme && revealAnimator != null) {
+            // Same-song scheme arriving mid-reveal (palette regeneration,
+            // style switch): the surface is excluded from the tint
+            // animations below, so remember its color for the reveal to
+            // land on instead of finishing with the older scheme's color.
+            pendingRevealSurfaceColor = scheme.surfaceColor
         }
         if (isRealScheme) {
             hasAppliedRealScheme = true
@@ -610,7 +622,10 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // Idempotent: cancel also fires end, and a newer reveal may already
         // have replaced this overlay.
         if (revealView !== overlay) return
-        container.setBackgroundColor(scheme.surfaceColor)
+        // Land on the newest surface color seen during the reveal, not
+        // necessarily this reveal's own scheme color.
+        container.setBackgroundColor(pendingRevealSurfaceColor ?: scheme.surfaceColor)
+        pendingRevealSurfaceColor = null
         container.removeView(overlay)
         revealClipStates.forEach { (group, clipChildren, clipToPadding) ->
             group.clipChildren = clipChildren
@@ -627,6 +642,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         revealAnimator?.cancel()
         revealAnimator = null
         revealView = null
+        pendingRevealSurfaceColor = null
     }
 
     private fun cancelColorAnimator() {
@@ -685,6 +701,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         hasAppliedRealScheme = false
         lastSchemeSongId = null
         revealEndsAtMs = 0L
+        pendingRevealSurfaceColor = null
         coverFragment = null
         super.onDestroyView()
     }
