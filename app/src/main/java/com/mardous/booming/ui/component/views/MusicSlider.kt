@@ -66,6 +66,10 @@ class MusicSlider @JvmOverloads constructor(
     // would leave isTrackingTouch stuck on and freeze progress updates).
     private var pendingStyle: ProgressBarStyle? = null
 
+    // Squiggly wave animation on/off, kept here so it survives the
+    // internal SeekBar being dropped on detach / style switch.
+    private var squigglyAnimate: Boolean = false
+
     // Last known state while detached, so re-attaching restores the position
     // instead of resetting to 0 even if no new progress update arrives.
     private var detachedState: ProgressViewState? = null
@@ -101,8 +105,9 @@ class MusicSlider @JvmOverloads constructor(
         }
 
     var animateSquigglyProgress: Boolean
-        get() = (seekBar?.progressDrawable as? SquigglyProgress)?.animate == true
+        get() = squigglyAnimate
         set(value) {
+            squigglyAnimate = value
             (seekBar?.progressDrawable as? SquigglyProgress)?.animate = value
         }
 
@@ -183,6 +188,14 @@ class MusicSlider @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        // A style change requested mid-drag will never get its
+        // onStopTrackingTouch now; remember it as the style to
+        // inflate on re-attach instead of leaving it pending to
+        // fire unexpectedly after some later drag.
+        pendingStyle?.let {
+            style = it
+            pendingStyle = null
+        }
         detachedState = detachInternalView()
     }
 
@@ -213,6 +226,7 @@ class MusicSlider @JvmOverloads constructor(
         }
         val state = ProgressViewState.from(this)
         isTrackingTouch = false
+        pendingStyle = null
         removeAllViews()
         slider?.clearOnChangeListeners()
         slider?.clearOnSliderTouchListeners()
@@ -258,14 +272,14 @@ class MusicSlider @JvmOverloads constructor(
                     it.trackCornerSize = it.trackHeight / 2
                     it.trackInsideCornerSize = it.trackHeight / 2
                     flatFullGapSize = it.thumbTrackGapSize * 2
-                    if (flatColor == Color.TRANSPARENT) {
-                        flatColor = it.trackActiveTintList?.defaultColor
-                            ?: Color.TRANSPARENT
-                    }
-                    if (flatDotColor == Color.TRANSPARENT) {
-                        flatDotColor = it.tickInactiveTintList?.defaultColor
-                            ?: Color.TRANSPARENT
-                    }
+                    // Always recapture from the freshly inflated Slider
+                    // (current theme) instead of keeping the first-ever
+                    // colours; a restored previous colour below still
+                    // overwrites flatColor when there is one.
+                    flatColor = it.trackActiveTintList?.defaultColor
+                        ?: Color.TRANSPARENT
+                    flatDotColor = it.tickInactiveTintList?.defaultColor
+                        ?: Color.TRANSPARENT
                     applyFlatTransparency()
                 }
             }
@@ -303,7 +317,9 @@ class MusicSlider @JvmOverloads constructor(
             if (previousState.currentColor != Color.TRANSPARENT) {
                 this.currentColor = previousState.currentColor
             }
+            squigglyAnimate = previousState.squigglyAnimate
         }
+        (seekBar?.progressDrawable as? SquigglyProgress)?.animate = squigglyAnimate
         addView(internalView)
         setupInternalListener()
         if (style == ProgressBarStyle.Flat) invalidate()
@@ -541,14 +557,16 @@ class MusicSlider @JvmOverloads constructor(
         var max: Int,
         var min: Int,
         var progress: Int,
-        var currentColor: Int = Color.TRANSPARENT
+        var currentColor: Int = Color.TRANSPARENT,
+        var squigglyAnimate: Boolean = false
     ) {
         companion object {
             fun from(slider: MusicSlider) = ProgressViewState(
                 max = slider.valueTo,
                 min = slider.valueFrom,
                 progress = slider.value,
-                currentColor = slider.currentColor
+                currentColor = slider.currentColor,
+                squigglyAnimate = slider.squigglyAnimate
             )
 
             fun from(a: TypedArray) = ProgressViewState(
