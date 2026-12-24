@@ -314,7 +314,8 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     private val colorReceiver = object : ColorReceiver {
         override fun onColorReady(color: PaletteColor, request: Int) {
             if (currentPosition == request) {
-                callbacks?.onColorChanged(color)
+                val songId = playerViewModel.queue.getOrNull(request)?.id ?: -1L
+                callbacks?.onColorChanged(color, songId)
             }
         }
     }
@@ -324,7 +325,7 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     interface Callbacks {
-        fun onColorChanged(color: PaletteColor)
+        fun onColorChanged(color: PaletteColor, songId: Long)
         fun onLyricsVisibilityChange(animatorSet: AnimatorSet, lyricsVisible: Boolean)
     }
 

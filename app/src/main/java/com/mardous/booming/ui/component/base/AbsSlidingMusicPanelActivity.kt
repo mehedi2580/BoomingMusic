@@ -146,7 +146,6 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     private var playerFragment: AbsPlayerFragment? = null
     private var paletteColor: Int = 0
-    private var hasPaletteColor: Boolean = false
     private val systemBarHandler = Handler(Looper.getMainLooper())
     private var pendingLightStatusBar: Runnable? = null
     private var pendingLightNavigationBar: Runnable? = null
@@ -201,24 +200,16 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
         launchAndRepeatWithViewLifecycle {
             playerViewModel.colorSchemeFlow.collect { scheme ->
-                val surfaceChanged = hasPaletteColor &&
-                    paletteColor != scheme.surfaceColor
                 paletteColor = scheme.surfaceColor
-                hasPaletteColor = true
-                // In enhanced modes the new surface expands as a circle
-                // from the play button, under the transparent system
-                // bars. Flip the bar icon appearance when the circle
-                // reaches each bar instead of instantly, so the icons
-                // stay in sync with the color behind them.
-                onPaletteColorChanged(
-                    systemBarAnimDuration = if (
-                        scheme.mode.isEnhanced && surfaceChanged
-                    ) {
-                        scheme.mode.preferredAnimDuration
-                    } else {
-                        0L
-                    }
-                )
+                // Enhanced schemes are reported by the player fragment via
+                // onEnhancedSchemeApplied, which knows whether a circular
+                // reveal actually started. Only then is the bar icon flip
+                // delayed to sync with the circle; guessing from the
+                // surface change here delayed flips on first load and
+                // theme switches where no reveal runs.
+                if (!scheme.mode.isEnhanced) {
+                    onPaletteColorChanged()
+                }
             }
         }
 
@@ -549,6 +540,19 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         pendingLightNavigationBar?.let { systemBarHandler.removeCallbacks(it) }
         pendingLightStatusBar = null
         pendingLightNavigationBar = null
+    }
+
+    /**
+     * Called by the player fragment for every real enhanced scheme.
+     * [revealDuration] is non-zero only when a circular reveal actually
+     * started (or is still running), so the system-bar icon flip is
+     * delayed to sync with the circle only in that case; otherwise the
+     * icons flip immediately. The surface color is passed explicitly
+     * because this can run before the activity's own scheme collector.
+     */
+    internal fun onEnhancedSchemeApplied(surfaceColor: Int, revealDuration: Long) {
+        paletteColor = surfaceColor
+        onPaletteColorChanged(systemBarAnimDuration = revealDuration)
     }
 
     private fun onPaletteColorChanged(systemBarAnimDuration: Long = 0L) {

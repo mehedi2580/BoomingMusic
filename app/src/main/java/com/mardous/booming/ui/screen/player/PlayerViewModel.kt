@@ -548,7 +548,8 @@ class PlayerViewModel(
     fun generatePlayerScheme(
         context: Context,
         mode: PlayerColorScheme.Mode,
-        color: PaletteColor
+        color: PaletteColor,
+        songId: Long = -1L
     ) = viewModelScope.launch(Dispatchers.Default) {
         val currentScheme = colorScheme.mode.takeIf { it == PlayerColorSchemeMode.AppTheme }
         if (currentScheme == mode && colorScheme.appThemeToken.isValid(context))
@@ -558,7 +559,7 @@ class PlayerViewModel(
             PlayerColorScheme.autoColorScheme(context, color, mode)
         }
         if (result.isSuccess) {
-            _colorScheme.value = result.getOrThrow()
+            _colorScheme.value = result.getOrThrow().copy(songId = songId)
         } else if (result.isFailure) {
             Log.e(TAG, "Failed to load color scheme", result.exceptionOrNull())
         }

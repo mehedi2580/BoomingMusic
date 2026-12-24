@@ -73,7 +73,11 @@ data class PlayerColorScheme(
     @param:ColorInt val primaryColor: Int,
     @param:ColorInt val secondaryContainerColor: Int,
     @param:ColorInt val onSurfaceColor: Int,
-    @param:ColorInt val onSurfaceVariantColor: Int
+    @param:ColorInt val onSurfaceVariantColor: Int,
+    /** Id of the song this scheme was generated for, or -1 when unknown.
+     * The scheme can arrive before/after the current-song state updates,
+     * so the enhanced reveal keys off this instead of the live song. */
+    val songId: Long = -1L
 ) {
 
     val primary = androidx.compose.ui.graphics.Color(primaryColor)
