@@ -163,19 +163,44 @@ data class PlayerColorScheme(
         }
     }
 
-    class AppThemeToken(private val isDark: Boolean, private val isMaterialYou: Boolean) {
+    class AppThemeToken(
+        private val isDark: Boolean,
+        private val isMaterialYou: Boolean,
+        // Dark and Black are both night mode, and a wallpaper change
+        // re-seeds dynamic colors without toggling anything: night
+        // mode + Material You alone left the player surface stale
+        // (dark gray in Black theme) until a restart. The general
+        // theme name and the resolved theme colors are part of the
+        // identity, so any of those changes invalidates the token.
+        private val generalTheme: String = "",
+        private val surfaceColor: Int = Color.TRANSPARENT,
+        private val primaryColor: Int = Color.TRANSPARENT
+    ) {
         fun isValid(context: Context): Boolean {
-            return context.isNightMode == isDark && Preferences.isMaterialYouTheme == isMaterialYou
+            return context.isNightMode == isDark &&
+                Preferences.isMaterialYouTheme == isMaterialYou &&
+                Preferences.generalTheme == generalTheme &&
+                context.surfaceColor() == surfaceColor &&
+                context.primaryColor() == primaryColor
         }
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is AppThemeToken) return false
-            return isDark == other.isDark && isMaterialYou == other.isMaterialYou
+            return isDark == other.isDark &&
+                isMaterialYou == other.isMaterialYou &&
+                generalTheme == other.generalTheme &&
+                surfaceColor == other.surfaceColor &&
+                primaryColor == other.primaryColor
         }
 
         override fun hashCode(): Int {
-            return 31 * isDark.hashCode() + isMaterialYou.hashCode()
+            var result = isDark.hashCode()
+            result = 31 * result + isMaterialYou.hashCode()
+            result = 31 * result + generalTheme.hashCode()
+            result = 31 * result + surfaceColor
+            result = 31 * result + primaryColor
+            return result
         }
 
         companion object {
@@ -212,7 +237,10 @@ data class PlayerColorScheme(
                 mode = Mode.AppTheme,
                 appThemeToken = AppThemeToken(
                     isDark = context.isNightMode,
-                    isMaterialYou = Preferences.isMaterialYouTheme
+                    isMaterialYou = Preferences.isMaterialYouTheme,
+                    generalTheme = Preferences.generalTheme,
+                    surfaceColor = context.surfaceColor(),
+                    primaryColor = context.primaryColor()
                 ),
                 blurToken = BlurToken.None,
                 surfaceColor = context.surfaceColor(),

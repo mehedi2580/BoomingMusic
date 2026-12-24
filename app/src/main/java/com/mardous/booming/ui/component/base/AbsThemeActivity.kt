@@ -198,7 +198,13 @@ abstract class AbsThemeActivity : AppCompatActivity() {
         force: Boolean = false
     ) {
         if (!force && currentLightStatusBar == lightStatusBar) return
-        if (currentLightStatusBar != lightStatusBar) {
+        // A forced re-assert also counts as a change for scrim
+        // timing: it runs on resume precisely because an OEM may
+        // have reset the flags, so re-applying the same tracked
+        // value can still be a visible flip that needs its settle
+        // time before the scrim returns (else the blink returns
+        // on an immediate collapse after resume).
+        if (force || currentLightStatusBar != lightStatusBar) {
             lastLightStatusBarChangeAtMs = SystemClock.uptimeMillis()
         }
         currentLightStatusBar = lightStatusBar

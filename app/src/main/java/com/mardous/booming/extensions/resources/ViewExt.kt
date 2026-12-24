@@ -614,11 +614,28 @@ inline fun Context.createBoomingMusicBalloon(
     }
 }
 
+// Latest peek-height animator per behavior: rapid destination
+// changes started a second animator without cancelling the first,
+// and the two fought over peekHeight, leaving the mini sheet at a
+// wrong height.
+private val peekHeightAnimators =
+    java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<BottomSheetBehavior<*>, Animator>()
+    )
+
 fun BottomSheetBehavior<*>.peekHeightAnimate(value: Int): Animator {
-    return ObjectAnimator.ofInt(this, "peekHeight", value).apply {
+    peekHeightAnimators.remove(this)?.cancel()
+    val animator = ObjectAnimator.ofInt(this, "peekHeight", value).apply {
         duration = BOOMING_ANIM_TIME
-        start()
     }
+    peekHeightAnimators[this] = animator
+    animator.doOnEnd {
+        if (peekHeightAnimators[this] === animator) {
+            peekHeightAnimators.remove(this)
+        }
+    }
+    animator.start()
+    return animator
 }
 
 fun AppBarLayout.setupStatusBarForeground() {

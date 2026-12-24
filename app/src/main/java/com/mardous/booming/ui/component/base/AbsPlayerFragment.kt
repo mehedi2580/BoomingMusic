@@ -156,7 +156,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // of restarting the tint animations from scratch.
     private var lastAppliedScheme: PlayerColorScheme? = null
     private var hasAppliedRealScheme: Boolean = false
-    // When the running reveal ends (elapsed realtime) and how long it
+    // When the running reveal ends (uptime, the animator clock) and how long it
     // runs in total, so a duplicate scheme emission mid-reveal can
     // report how much of it has already elapsed and the system-bar
     // flips stay due at their original moments.
@@ -609,7 +609,18 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         if (firstSchemeCatchUpPending && schemeMatchesCurrentEntry) {
             firstSchemeCatchUpPending = false
         }
-        val effectiveSuppress = suppressReveal || suppressCatchUp
+        // First real scheme of a fresh view (cold start, style
+        // switch, rotation) that already matches the current
+        // entry: paint instantly. Crossfading from the new
+        // layout's default colors flashed the wrong surface on
+        // every style switch, and reporting a crossfade duration
+        // for it flipped the bar icons late (FullCover reported
+        // 0 and flipped them early). A stale first scheme still
+        // goes through the catch-up suppression above.
+        val instantFirstScheme = !hasAppliedRealScheme &&
+            schemeMatchesCurrentEntry
+        val effectiveSuppress = suppressReveal || suppressCatchUp ||
+            instantFirstScheme
 
         // The scheme is tagged with the song it was generated for, because
         // it can arrive before or after the current-song state updates.
@@ -625,7 +636,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // otherwise make that move look like a playlist shift and
         // lose its reveal.
         if (hasAppliedRealScheme && isSameScheme(scheme, lastAppliedScheme)) {
-            if (scheme.mode.isEnhanced) {
+            run {
                 if (effectiveSuppress) {
                     // Replayed after a background stop: animations
                     // left running from before the stop must not
@@ -708,9 +719,13 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // crossfades via the tint animations instead, and the song
         // change is still consumed so expanding does not reveal.
         val panelState = (activity as? AbsSlidingMusicPanelActivity)?.panelState
+        // Only a settled expanded (or half-expanded) panel reveals:
+        // dragging/settling would run the circle unseen under the
+        // sliding sheet, with the overshoot painting outside it.
         val revealEligible = view?.isShown == true &&
-            panelState != BottomSheetBehavior.STATE_COLLAPSED &&
-            panelState != BottomSheetBehavior.STATE_HIDDEN
+            (panelState == BottomSheetBehavior.STATE_EXPANDED ||
+                panelState == BottomSheetBehavior.STATE_HALF_EXPANDED ||
+                panelState == null)
         // effectiveSuppress is set for the scheme catching up after
         // a background stop or view recreation: the song change
         // happened while the player was away, so the new colors
@@ -746,7 +761,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             // scheme's color.
             pendingRevealSurfaceColor = scheme.surfaceColor
             pendingSurfaceTintEndsAtMs =
-                android.os.SystemClock.elapsedRealtime() + effectiveDurationMs
+                android.os.SystemClock.uptimeMillis() + effectiveDurationMs
             pendingSurfaceAnimatorScale = animatorScale
         }
         val isFirstRealScheme = !hasAppliedRealScheme
@@ -834,7 +849,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             reportDuration = effectiveDurationMs
             revealDurationMs = effectiveDurationMs
             revealEndsAtMs =
-                android.os.SystemClock.elapsedRealtime() + effectiveDurationMs
+                android.os.SystemClock.uptimeMillis() + effectiveDurationMs
         } else if (revealAnimator != null) {
             // Same-song scheme while a reveal is still running: keep
             // the bar icons synced to that reveal instead of flipping
@@ -843,24 +858,37 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             // moments rather than drifting later on every report.
             reportDuration = revealDurationMs
             reportElapsed = runningElapsedMs(revealDurationMs, revealEndsAtMs)
-        } else if (scheme.mode.isEnhanced && !effectiveSuppress &&
-            surfaceCrossfades
-        ) {
-            // No reveal, but the surface itself crossfades (first
-            // load, style switch, panel collapsed, no reveal
-            // target): report the crossfade duration so the bar
-            // icons flip in sync with the surface behind them
-            // instead of immediately. A reveal that failed to start
-            // set the surface instantly and correctly reports 0.
+        } else if (!effectiveSuppress && surfaceCrossfades) {
+            // No reveal, but the surface itself crossfades (style
+            // switch, panel collapsed, no reveal target, and every
+            // non-enhanced mode): report the crossfade duration so
+            // the bar icons flip in sync with the surface behind
+            // them instead of immediately, which left a
+            // low-contrast window in non-enhanced modes. A reveal
+            // that failed to start set the surface instantly and
+            // correctly reports 0.
             reportDuration = effectiveDurationMs
         }
+        val previousSurfaceColor = lastSurfaceColor
         lastSurfaceColor = scheme.surfaceColor
-        if (scheme.mode.isEnhanced) {
-            (activity as? AbsSlidingMusicPanelActivity)
-                ?.onEnhancedSchemeApplied(
-                    scheme.surfaceColor, reportDuration, reportElapsed
-                )
+        // Mid-reveal same-song scheme: its surface is only pending
+        // until the reveal finishes and crossfades to it, so the
+        // bar appearance must keep syncing to the reveal's own
+        // surface, not flip early to the pending color's
+        // appearance over the still-old circle. The finish
+        // crossfade reports the pending color when it starts.
+        val reportSurfaceColor = if (revealAnimator != null &&
+            pendingRevealSurfaceColor != null &&
+            previousSurfaceColor != null && !shouldReveal
+        ) {
+            previousSurfaceColor
+        } else {
+            scheme.surfaceColor
         }
+        (activity as? AbsSlidingMusicPanelActivity)
+            ?.onEnhancedSchemeApplied(
+                reportSurfaceColor, reportDuration, reportElapsed
+            )
         if (effectiveSuppress) {
             // Catch-up colors land instantly: start and immediately
             // end the tint set so every target takes its final
@@ -872,10 +900,10 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             }
             return null
         }
-        if (scheme.mode.isEnhanced && effectiveDurationMs > 0L) {
+        if (effectiveDurationMs > 0L) {
             tintDurationMs = effectiveDurationMs
             tintEndsAtMs =
-                android.os.SystemClock.elapsedRealtime() + effectiveDurationMs
+                android.os.SystemClock.uptimeMillis() + effectiveDurationMs
         }
         return tintAnimatorSet
     }
@@ -902,7 +930,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     /** How much of an animation ending at [endsAtMs] has elapsed. */
     private fun runningElapsedMs(durationMs: Long, endsAtMs: Long): Long {
         if (durationMs <= 0L || endsAtMs <= 0L) return 0L
-        val remaining = (endsAtMs - android.os.SystemClock.elapsedRealtime())
+        val remaining = (endsAtMs - android.os.SystemClock.uptimeMillis())
             .coerceAtLeast(0L)
         return (durationMs - remaining).coerceIn(0L, durationMs)
     }
@@ -915,7 +943,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
      * the animation actually painting the surface.
      */
     private fun reportRunningSurfaceAnimation(scheme: PlayerColorScheme) {
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = android.os.SystemClock.uptimeMillis()
         val (duration, elapsed) = when {
             revealAnimator != null && revealEndsAtMs > now ->
                 revealDurationMs to
@@ -987,19 +1015,25 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // previous surface, blend toward the on-surface color,
         // which by construction contrasts with the new surface.
         val previousSurface = lastSurfaceColor
+            ?.takeIf { Color.alpha(it) != 0 }
         val surfaceTooSimilar = previousSurface != null &&
             ColorUtils.calculateContrast(scheme.surfaceColor, previousSurface) < 1.25
+        val containerTooSimilar = previousSurface != null &&
+            ColorUtils.calculateContrast(
+                scheme.surfaceContainerColor, previousSurface
+            ) < 1.2
         val revealStartColor = when {
-            scheme.mode == PlayerColorSchemeMode.MaterialYouEnhanced ->
-                scheme.surfaceContainerColor
-            !surfaceTooSimilar -> scheme.surfaceColor
-            previousSurface != null &&
-                ColorUtils.calculateContrast(
-                    scheme.surfaceContainerColor, previousSurface
-                ) < 1.2 ->
+            // Material You starts from the tinted container, but
+            // when even that is close to the previous surface
+            // (similar seeds) the circle was still faint; blend
+            // toward the on-surface color like Vibrant does.
+            containerTooSimilar ->
                 ColorUtils.blendARGB(
                     scheme.surfaceColor, scheme.onSurfaceColor, 0.4f
                 )
+            scheme.mode == PlayerColorSchemeMode.MaterialYouEnhanced ->
+                scheme.surfaceContainerColor
+            !surfaceTooSimilar -> scheme.surfaceColor
             else -> scheme.surfaceContainerColor
         }
         // The player root uses the system-bar insets as padding. A normal
@@ -1216,18 +1250,31 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // tints already finished), un-scaling the duration because
         // the framework applies the animator scale itself.
         container.setBackgroundColor(scheme.surfaceColor)
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = android.os.SystemClock.uptimeMillis()
         val remainingMs = (pendingTintEndsAtMs - now).coerceAtLeast(0L)
-        val crossfadeMs = if (remainingMs > 0L) {
+        // Cap the effective crossfade at the mode duration and
+        // report that same capped value: previously the animator
+        // was capped but the reported duration was not, so the
+        // bar flip landed after the surface had settled.
+        val crossfadeMs = (if (remainingMs > 0L) {
             remainingMs
         } else {
             PENDING_SURFACE_SETTLE_MS
-        }
+        }).coerceAtMost(
+            (scheme.mode.preferredAnimDuration * pendingScale).toLong()
+                .coerceAtLeast(1L)
+        )
         val animatorDurationMs = if (pendingScale > 0f) {
             (crossfadeMs / pendingScale).toLong()
         } else {
             crossfadeMs
         }.coerceIn(1L, scheme.mode.preferredAnimDuration)
+        // The pending surface is only now actually painting:
+        // report it with the crossfade duration so the bar icons
+        // flip in sync with it (the mid-reveal report deliberately
+        // kept the reveal's own surface).
+        (activity as? AbsSlidingMusicPanelActivity)
+            ?.onEnhancedSchemeApplied(pendingColor, crossfadeMs)
         val animator = ObjectAnimator.ofArgb(
             container, "backgroundColor", scheme.surfaceColor, pendingColor
         ).apply {

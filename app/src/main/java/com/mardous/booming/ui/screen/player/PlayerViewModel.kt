@@ -33,6 +33,8 @@ import com.mardous.booming.data.mapper.toSongs
 import com.mardous.booming.data.model.Song
 import com.mardous.booming.data.repository.Repository
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.resources.primaryColor
+import com.mardous.booming.extensions.resources.surfaceColor
 import com.mardous.booming.extensions.systemContrast
 import com.mardous.booming.playback.Playback
 import com.mardous.booming.playback.ProgressObserver
@@ -58,6 +60,7 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -196,6 +199,13 @@ class PlayerViewModel(
         val secondaryTextColor: Int,
         val isNightMode: Boolean,
         val isMaterialYouTheme: Boolean,
+        // Dark -> Black keeps night mode on, and wallpaper dynamic
+        // colors change without any toggle: without the theme name
+        // and resolved theme colors in the key, dedupe kept serving
+        // the old (dark gray) AppTheme/SimpleColor surface.
+        val generalTheme: String,
+        val themeSurfaceColor: Int,
+        val themePrimaryColor: Int,
         val systemContrast: Float,
         val blurRadius: Int
     )
@@ -394,6 +404,18 @@ class PlayerViewModel(
             if (!publishOnCurrentScheme) return
             val scheme = colorScheme
             if (scheme == PlayerColorScheme.Unspecified) return
+            // A queue edit shifted the current song and its
+            // retagged scheme has not arrived yet: publishing the
+            // bump on the old-index scheme reveals once, then the
+            // shifted scheme (same nonce, new index) reveals again.
+            // Leave the bump unpublished; the shifted scheme
+            // carries it and reveals exactly once.
+            if (playlistChangeIndex != -1 &&
+                scheme.queueIndex != -1 &&
+                scheme.queueIndex != playlistChangeIndex
+            ) {
+                return
+            }
             val pendingMode = pendingSchemeMode
             val pendingTargetsCurrentEntry = pendingMode != null &&
                 pendingSchemeSongId == scheme.songId &&
@@ -465,14 +487,16 @@ class PlayerViewModel(
 
     /**
      * Seeks to the queue entry at visual [newPosition]. Returns
-     * false when no seek was issued (no controller, not ready —
-     * buffering/idle/ended — or the position maps outside the
+     * false when no seek was issued (no controller, idle with no
+     * timeline to seek in, or the position maps outside the
      * timeline), so callers do not apply the target song's colors
-     * for a change that never happens.
+     * for a change that never happens. Buffering and ended still
+     * seek fine in ExoPlayer, so cover swipe and queue tap keep
+     * working there instead of snapping back.
      */
     fun playSongAt(newPosition: Int): Boolean {
         val controller = mediaController ?: return false
-        if (controller.playbackState != Player.STATE_READY) return false
+        if (controller.playbackState == Player.STATE_IDLE) return false
         if (controller.currentTimeline.isEmpty) return false
         val index = position.getIndexForPosition(newPosition)
         if (index !in 0 until controller.mediaItemCount) return false
@@ -803,6 +827,19 @@ class PlayerViewModel(
                 else color.secondaryTextColor,
             isNightMode = context.isNightMode,
             isMaterialYouTheme = Preferences.isMaterialYouTheme,
+            generalTheme = Preferences.generalTheme,
+            themeSurfaceColor = if (mode == PlayerColorSchemeMode.AppTheme ||
+                mode == PlayerColorSchemeMode.SimpleColor
+            ) {
+                context.surfaceColor()
+            } else {
+                0
+            },
+            themePrimaryColor = if (mode == PlayerColorSchemeMode.AppTheme) {
+                context.primaryColor()
+            } else {
+                0
+            },
             systemContrast = context.systemContrast,
             blurRadius = preferences.getInt(PLAYER_BLUR_RADIUS, -1)
         )
@@ -897,7 +934,8 @@ class PlayerViewModel(
         color: PaletteColor,
         songId: Long,
         queueIndex: Int,
-        generation: Long
+        generation: Long,
+        retryCount: Int = 0
     ) {
         if (generation != schemeGeneration.get()) return
         // AppTheme fast path, checked and published atomically
@@ -952,6 +990,30 @@ class PlayerViewModel(
             }
             throw e
         } catch (e: Exception) {
+            Log.e(TAG, "Failed to load color scheme", e)
+            // One delayed retry while this request is still the
+            // latest: a transient generation failure otherwise
+            // leaves the previous song's colors up until some
+            // unrelated event re-requests the scheme (and loses a
+            // new-queue reveal). The pending state stays set
+            // across the delay so identical re-requests dedupe
+            // into this retry instead of starting parallel work.
+            if (retryCount == 0 && generation == schemeGeneration.get()) {
+                delay(SCHEME_RETRY_DELAY_MS)
+                val stillLatest = synchronized(schemeLock) {
+                    generation == schemeGeneration.get() &&
+                        pendingSchemeMode == mode &&
+                        pendingSchemeSongId == songId &&
+                        pendingSchemeQueueIndex == queueIndex
+                }
+                if (stillLatest) {
+                    generateScheme(
+                        context, mode, color, songId, queueIndex,
+                        generation, retryCount = 1
+                    )
+                    return
+                }
+            }
             synchronized(schemeLock) {
                 if (generation == schemeGeneration.get()) {
                     pendingSchemeMode = null
@@ -964,7 +1026,6 @@ class PlayerViewModel(
                     revealNonceCounter = colorScheme.revealNonce
                 }
             }
-            Log.e(TAG, "Failed to load color scheme", e)
             return
         }
         synchronized(schemeLock) {
@@ -996,5 +1057,6 @@ class PlayerViewModel(
         // to effectively the start.
         private const val RESTART_SEEK_FROM_MS = 3000L
         private const val RESTART_SEEK_TO_MS = 1000L
+        private const val SCHEME_RETRY_DELAY_MS = 600L
     }
 }

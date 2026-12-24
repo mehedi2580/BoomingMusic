@@ -371,6 +371,14 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         // adapter or be tagged with whatever song lands there.
         val song = playerViewModel.queue.getOrNull(position) ?: return
         if (position !in 0 until adapter.count) return
+        // The adapter can still hold the previous queue (song
+        // changed in the background, style/color-mode switch
+        // re-requests before the queue collector rebuilds it):
+        // its page palette belongs to the old song, and tagging it
+        // with the new song's id published the wrong colors as
+        // the new song's scheme. Wait for the adapter rebuild,
+        // which re-requests through onPageSelected.
+        if (adapter.songIdAt(position) != song.id) return
         // Capture the song identity and a request token now. The
         // palette arrives asynchronously; checking only the
         // position then would tag the old song's palette as the
@@ -381,6 +389,9 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
             override fun onColorReady(color: PaletteColor, request: Int) {
                 if (token != colorRequestToken || currentPosition != request) return
                 if (playerViewModel.queue.getOrNull(request)?.id != songId) return
+                val currentAdapter =
+                    _binding?.viewPager?.adapter as? AlbumCoverPagerAdapter
+                if (currentAdapter?.songIdAt(request) != songId) return
                 // Tag the scheme with the structural timeline index, not
                 // the visual position: toggling shuffle moves the current
                 // song's visual position but keeps its index, and the
@@ -423,6 +434,8 @@ class AlbumCoverPagerAdapter(fm: FragmentManager, private val dataSet: List<Song
     override fun getCount(): Int {
         return dataSet.size
     }
+
+    fun songIdAt(position: Int): Long? = dataSet.getOrNull(position)?.id
 
     override fun instantiateItem(container: ViewGroup, position: Int): Any {
         val o = super.instantiateItem(container, position)

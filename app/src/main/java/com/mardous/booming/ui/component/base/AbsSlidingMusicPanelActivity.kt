@@ -178,6 +178,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     // stay pending and are rescheduled on resume instead of flipping
     // the bars of a window nobody is looking at.
     private var activityResumed: Boolean = false
+    private var activityStarted: Boolean = false
     private var lastSlideOffset: Float = 0f
     private var statusBarHeightFallback: Int = 0
     private val sheetLocationOnScreen = IntArray(2)
@@ -274,19 +275,19 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 paletteColor = scheme.surfaceColor
                 hasPaletteColor = true
                 schemeMode = scheme.mode
-                // Enhanced schemes are reported by the player fragment via
-                // onEnhancedSchemeApplied, which knows whether a circular
-                // reveal actually started. Only then is the bar icon flip
-                // delayed to sync with the circle; guessing from the
-                // surface change here delayed flips on first load and
-                // theme switches where no reveal runs. The stored
-                // pending appearance (not this palette) drives a flip
-                // that comes due before the fragment's report, so this
-                // collector running first cannot flip the icons ahead
-                // of the reveal.
-                if (!scheme.mode.isEnhanced) {
-                    onPaletteColorChanged()
-                }
+                // Every scheme is reported by the player fragment via
+                // onEnhancedSchemeApplied, which knows whether a
+                // circular reveal actually started or the surface is
+                // crossfading (non-enhanced modes included). Only
+                // then is the bar icon flip delayed to sync with the
+                // surface; flipping here on the palette change put
+                // non-enhanced icons ahead of their crossfade, in a
+                // low-contrast window. The stored pending appearance
+                // (not this palette) drives a flip that comes due
+                // before the fragment's report, so this collector
+                // running first cannot flip the icons ahead of the
+                // reveal.
+                Unit
             }
         }
 
@@ -337,6 +338,22 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         super.onSaveInstanceState(outState)
         outState.putBoolean(BOTTOM_SHEET_HIDDEN, isBottomSheetHidden)
     }
+
+    override fun onStart() {
+        super.onStart()
+        activityStarted = true
+    }
+
+    override fun onStop() {
+        activityStarted = false
+        super.onStop()
+    }
+
+    // Pending flips may fire while the window is visible even if
+    // not resumed (split-screen/freeform focus in the other
+    // window); in the background (stopped) they stay pending.
+    private fun systemBarsVisible(): Boolean =
+        activityResumed || (activityStarted && isInMultiWindowMode)
 
     override fun onResume() {
         super.onResume()
@@ -408,17 +425,26 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         // Keep the pending flip targets, but do not let their
         // runnables fire in the background; onResume reschedules
         // whatever is still pending. The scrim restore is likewise
-        // re-derived on resume.
-        cancelPendingSystemBarRunnables()
-        cancelPendingScrimRestore()
+        // re-derived on resume. In multi-window the window is
+        // still visible while paused, so flips keep running.
+        if (!systemBarsVisible()) {
+            cancelPendingSystemBarRunnables()
+            cancelPendingScrimRestore()
+        }
     }
 
     override fun onDestroy() {
         cancelPendingScrimRestore()
         cancelPendingSystemBarAppearance()
         super.onDestroy()
-        clearNavigationViewGestures()
-        bottomSheetBehavior.removeBottomSheetCallback(bottomSheetCallback)
+        // onCreate can fail before binding/behavior exist; the
+        // lateinit accesses below would then crash secondarily.
+        if (::binding.isInitialized) {
+            clearNavigationViewGestures()
+        }
+        if (::bottomSheetBehavior.isInitialized) {
+            bottomSheetBehavior.removeBottomSheetCallback(bottomSheetCallback)
+        }
         miniPlayerFragment = null
         playerFragment = null
     }
@@ -651,7 +677,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      */
     private fun scheduleScrimRestore() {
         cancelPendingScrimRestore()
-        if (!activityResumed) {
+        if (!systemBarsVisible()) {
             // Re-derived on resume; do not fire in the background.
             return
         }
@@ -707,6 +733,15 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      * its library appearance.
      */
     private fun syncExpandedPlayerBars() {
+        // Color mode changed while paused/in settings and the new
+        // scheme has not emitted yet: flipping now uses the old
+        // mode's palette, then the fragment report flips again.
+        // Wait for that report instead.
+        if (::nowPlayingScreen.isInitialized && schemeMode != null &&
+            schemeMode != Preferences.getNowPlayingColorSchemeMode(nowPlayingScreen)
+        ) {
+            return
+        }
         // Expanded does not always mean the player covers the status
         // bar: the Peek sheet is wrap-content and sits below it, so
         // its status icons (and scrim) stay in the library appearance
@@ -812,9 +847,28 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             miniPlayer.isGone = progress >= 0.2F
         }
         if (!resources.isLandscape) {
-            binding.navigationView.translationY = progress * 500
+            // Density-independent: slide the nav by its own height
+            // (500 raw px moved it too far on low-density screens
+            // and not far enough on high-density ones).
+            val navTravel = binding.navigationView.height.takeIf { it > 0 }
+                ?: (500 * resources.displayMetrics.density).toInt()
+            binding.navigationView.translationY = progress * navTravel
             binding.navigationView.alpha = alpha
         }
+        // The library behind a fully expanded full-screen player
+        // must leave the accessibility tree too (Peek leaves it
+        // visible above the sheet, so it stays reachable there).
+        // Near the fade thresholds, near-invisible controls also
+        // leave the tree instead of staying focusable.
+        binding.fragmentContainer.importantForAccessibility =
+            if (progress >= 1f &&
+                ::nowPlayingScreen.isInitialized &&
+                nowPlayingScreen != NowPlayingScreen.Peek
+            ) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
         // In landscape the rail never fades, but the expanded sheet
         // covers it; either way, once the panel is expanded the
         // navigation view is not reachable and must not stay in the
@@ -831,6 +885,18 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         // while transparent over the library/mini player.
         binding.playerContainer.alpha = ((progress - 0.2F) / 0.2F).coerceIn(0f, 1f)
         binding.playerContainer.isInvisible = progress <= 0.2F
+        binding.playerContainer.importantForAccessibility =
+            if (progress < 0.3F) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
+        miniPlayerFragment?.view?.importantForAccessibility =
+            if (progress > 0.1F) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
     }
 
     private fun cancelPendingSystemBarRunnables() {
@@ -856,7 +922,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      */
     private fun schedulePendingSystemBarAppearance() {
         cancelPendingSystemBarRunnables()
-        if (!activityResumed) {
+        if (!systemBarsVisible()) {
             // Keep the pending targets; onResume reschedules them.
             return
         }
@@ -871,7 +937,16 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 // sliding back over the bar reschedules it (due
                 // immediately if its moment passed during a drag
                 // hold), instead of it firing stale in the background.
-                if (activityResumed && panelState == STATE_EXPANDED) {
+                // Fire during a drag hold too, as long as the
+                // player still covers the bar: requiring EXPANDED
+                // left stale icons for the whole hold after the
+                // circle had already reached the bar.
+                if (systemBarsVisible() &&
+                    panelState != STATE_COLLAPSED &&
+                    panelState != STATE_HIDDEN &&
+                    (panelState == STATE_EXPANDED ||
+                        lastSlideOffset > NAVIGATION_BAR_SLIDE_THRESHOLD)
+                ) {
                     pendingNavigationBarLight = null
                     navigationBarsShowingLibrary = false
                     setLightNavigationBar(light)
@@ -882,7 +957,9 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             val delay = (pendingStatusBarFlipAtMs - now).coerceAtLeast(0L)
             pendingLightStatusBar = Runnable {
                 pendingLightStatusBar = null
-                if (activityResumed && panelState == STATE_EXPANDED &&
+                if (systemBarsVisible() &&
+                    panelState != STATE_COLLAPSED &&
+                    panelState != STATE_HIDDEN &&
                     !isStatusBarUncovered(binding.sheetView)
                 ) {
                     pendingStatusBarLight = null
@@ -1198,8 +1275,13 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     private fun estimatedSlideOffset(): Float {
         val parent = binding.sheetView.parent as? View ?: return lastSlideOffset
         val collapsedTop = parent.height - bottomSheetBehavior.peekHeight
-        if (collapsedTop <= 0) return lastSlideOffset
-        return ((collapsedTop - binding.sheetView.top).toFloat() / collapsedTop)
+        // Expanded top is not 0 for the wrap-content Peek sheet;
+        // assuming it was underestimated the offset mid-settle,
+        // skewing the nav blend and accessibility fades.
+        val expandedTop = parent.height - binding.sheetView.height
+        val travel = collapsedTop - expandedTop
+        if (travel <= 0) return lastSlideOffset
+        return ((collapsedTop - binding.sheetView.top).toFloat() / travel)
             .coerceIn(-1f, 1f)
     }
 
@@ -1243,11 +1325,18 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         }
 
         val playerAlpha = ((slideOffset - 0.2F) / 0.2F).coerceIn(0f, 1f)
-        val blendedColor = androidx.core.graphics.ColorUtils.blendARGB(
-            libraryNavigationBarColor(),
-            playerBarColors().second,
-            playerAlpha
-        )
+        // Outside the fade range the blended color is just one
+        // endpoint; skip the theme resolves and contrast math on
+        // every slide event there.
+        val blendedColor = when (playerAlpha) {
+            0f -> libraryNavigationBarColor()
+            1f -> playerBarColors().second
+            else -> androidx.core.graphics.ColorUtils.blendARGB(
+                libraryNavigationBarColor(),
+                playerBarColors().second,
+                playerAlpha
+            )
+        }
         val lightNavigationBar = lightBarAppearanceFor(blendedColor)
         navigationBarsShowingLibrary =
             lightNavigationBar == libraryLightNavigationBar() && playerAlpha == 0f
@@ -1430,6 +1519,15 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         }
         supportFragmentManager.executePendingTransactions()
         playerFragment = whichFragment(R.id.player_container)
+        // Style switch while expanded: the new fragment never got
+        // onShow (only the panel expand callback sends it), so
+        // marquee/lyrics animations stayed stopped until the next
+        // collapse/expand.
+        if (::bottomSheetBehavior.isInitialized &&
+            panelState == STATE_EXPANDED
+        ) {
+            playerFragment?.onShow()
+        }
         miniPlayerFragment = whichFragment(R.id.mini_player_container)
         miniPlayerFragment?.view?.setOnClickListener { expandPanel() }
     }
