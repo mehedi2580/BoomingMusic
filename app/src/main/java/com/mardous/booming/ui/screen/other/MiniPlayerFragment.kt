@@ -18,11 +18,13 @@
 package com.mardous.booming.ui.screen.other
 
 import android.annotation.SuppressLint
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import coil3.request.Disposable
@@ -40,7 +42,9 @@ import com.mardous.booming.ui.component.base.SkipButtonTouchHandler
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_NEXT
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_PREVIOUS
 import com.mardous.booming.ui.screen.player.PlayerViewModel
+import com.mardous.booming.util.PROGRESS_BAR_STYLE
 import com.mardous.booming.util.Preferences
+import com.mardous.booming.util.SQUIGGLY_SEEK_BAR
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
@@ -48,7 +52,8 @@ import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import kotlin.math.abs
 
 class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
-    View.OnClickListener, SkipButtonTouchHandler.Callback {
+    View.OnClickListener, SkipButtonTouchHandler.Callback,
+    SharedPreferences.OnSharedPreferenceChangeListener {
 
     private val playerViewModel: PlayerViewModel by activityViewModel()
 
@@ -75,10 +80,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             playerViewModel.currentSongFlow.collect { currentSong ->
                 disposable = binding.image.songImage(currentSong)
-                binding.songTitle.isSelected = true
-                binding.songTitle.text = currentSong.title
-                binding.songArtist.isSelected = true
-                binding.songArtist.text = currentSong.displayArtistName()
+                binding.songTitle.setMarqueeText(currentSong.title)
+                binding.songArtist.setMarqueeText(currentSong.displayArtistName())
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
@@ -88,8 +91,13 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             ) { progress, duration -> ProgressState(progress, duration) }
                 .filter { progress -> progress.mayUpdateUI }
                 .collectLatest {
-                    binding.progressBar.max = it.total.toInt()
-                    binding.progressBar.setProgressCompat(it.progress.toInt(), true)
+                    // Clamp instead of overflowing Int on very long
+                    // media; negative/unset duration collapses to 0.
+                    val total = it.total.coerceIn(0L, Int.MAX_VALUE.toLong())
+                    binding.progressBar.max = total.toInt()
+                    binding.progressBar.setProgressCompat(
+                        it.progress.coerceIn(0L, total).toInt(), true
+                    )
                 }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
@@ -102,8 +110,49 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         setupImageStyle()
         setUpButtons()
         setUpProgressStyle()
+        Preferences.registerOnSharedPreferenceChangeListener(this)
         view.setOnTouchListener { _, event ->
             Preferences.miniPlayerSwipeToSkip && flingPlayBackController.onTouchEvent(event)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The progress style may have changed while this fragment was
+        // paused (e.g. in Settings, where the preference-change listener
+        // in the activity is not guaranteed to reach us); re-read it
+        // instead of showing the stale wavy/flat state until the next
+        // play/pause change.
+        if (_binding != null) {
+            setUpProgressStyle()
+        }
+    }
+
+    /**
+     * Sets marquee text from the start. Keeping the view selected
+     * across a text change carries the previous song's marquee
+     * scroll offset into the new text, clipping its beginning
+     * (e.g. "Hawayein" shown as "wayein"). Deselecting stops the
+     * marquee, resetting the scroll shows the new text from its
+     * first character, and re-selecting after layout restarts the
+     * marquee from there. Unchanged text is left alone so a
+     * re-emission of the same song does not restart the scroll.
+     */
+    private fun TextView.setMarqueeText(newText: CharSequence) {
+        if (text?.toString() == newText.toString()) {
+            if (!isSelected) isSelected = true
+            return
+        }
+        isSelected = false
+        text = newText
+        scrollTo(0, 0)
+        post {
+            // The view may have been detached (or replaced by a
+            // newer song, whose own post will re-select) meanwhile.
+            if (isAttachedToWindow) {
+                scrollTo(0, 0)
+                isSelected = true
+            }
         }
     }
 
@@ -121,10 +170,20 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     fun setUpProgressStyle() {
+        val currentBinding = _binding ?: return
         val isWavy = playerViewModel.isPlaying &&
             Preferences.progressBarStyle == ProgressBarStyle.Squiggly
-        binding.progressBar.setAnimatedWave(isWavy)
-        binding.progressBar.setWavy(isWavy)
+        currentBinding.progressBar.setAnimatedWave(isWavy)
+        currentBinding.progressBar.setWavy(isWavy)
+    }
+
+    override fun onSharedPreferenceChanged(
+        sharedPreferences: SharedPreferences,
+        key: String?
+    ) {
+        if (key == PROGRESS_BAR_STYLE || key == SQUIGGLY_SEEK_BAR) {
+            setUpProgressStyle()
+        }
     }
 
     fun setupButtonStyle() {
@@ -165,16 +224,18 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     override fun onDestroyView() {
+        Preferences.unregisterOnSharedPreferenceChangeListener(this)
         disposable?.dispose()
         super.onDestroyView()
         _binding = null
     }
 
     private fun updatePlayPause(isPlaying: Boolean, buttonStyle: NowPlayingButtonStyle) {
+        val currentBinding = _binding ?: return
         if (isPlaying) {
-            binding.actionPlayPause.setIconResource(buttonStyle.pause)
+            currentBinding.actionPlayPause.setIconResource(buttonStyle.pause)
         } else {
-            binding.actionPlayPause.setIconResource(buttonStyle.play)
+            currentBinding.actionPlayPause.setIconResource(buttonStyle.play)
         }
         setUpProgressStyle()
     }
