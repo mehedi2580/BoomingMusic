@@ -22,6 +22,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.GestureDetector
 import android.view.GestureDetector.SimpleOnGestureListener
 import android.view.MotionEvent
@@ -144,6 +146,10 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     private var playerFragment: AbsPlayerFragment? = null
     private var paletteColor: Int = 0
+    private var hasPaletteColor: Boolean = false
+    private val systemBarHandler = Handler(Looper.getMainLooper())
+    private var pendingLightStatusBar: Runnable? = null
+    private var pendingLightNavigationBar: Runnable? = null
 
     var panelState: Int
         get() = bottomSheetBehavior.state
@@ -195,8 +201,24 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
         launchAndRepeatWithViewLifecycle {
             playerViewModel.colorSchemeFlow.collect { scheme ->
+                val surfaceChanged = hasPaletteColor &&
+                    paletteColor != scheme.surfaceColor
                 paletteColor = scheme.surfaceColor
-                onPaletteColorChanged()
+                hasPaletteColor = true
+                // In enhanced modes the new surface expands as a circle
+                // from the play button, under the transparent system
+                // bars. Flip the bar icon appearance when the circle
+                // reaches each bar instead of instantly, so the icons
+                // stay in sync with the color behind them.
+                onPaletteColorChanged(
+                    systemBarAnimDuration = if (
+                        scheme.mode.isEnhanced && surfaceChanged
+                    ) {
+                        scheme.mode.preferredAnimDuration
+                    } else {
+                        0L
+                    }
+                )
             }
         }
 
@@ -262,6 +284,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     }
 
     override fun onDestroy() {
+        cancelPendingSystemBarAppearance()
         super.onDestroy()
         clearNavigationViewGestures()
         bottomSheetBehavior.removeBottomSheetCallback(bottomSheetCallback)
@@ -426,6 +449,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     protected open fun onPanelCollapsed() {
         setMiniPlayerAlphaProgress(0f)
+        cancelPendingSystemBarAppearance()
         // restore values
         setLightStatusBar()
         setLightNavigationBar()
@@ -520,27 +544,57 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         binding.playerContainer.alpha = (progress - 0.2F) / 0.2F
     }
 
-    private fun onPaletteColorChanged() {
+    private fun cancelPendingSystemBarAppearance() {
+        pendingLightStatusBar?.let { systemBarHandler.removeCallbacks(it) }
+        pendingLightNavigationBar?.let { systemBarHandler.removeCallbacks(it) }
+        pendingLightStatusBar = null
+        pendingLightNavigationBar = null
+    }
+
+    private fun onPaletteColorChanged(systemBarAnimDuration: Long = 0L) {
+        // A newer scheme (or expanding/collapsing the panel) supersedes
+        // any appearance flip still waiting for a previous reveal.
+        cancelPendingSystemBarAppearance()
         if (panelState == STATE_EXPANDED) {
             val isColorLight = paletteColor.isColorLight
-            when (nowPlayingScreen) {
+            val (lightStatusBar, lightNavigationBar) = when (nowPlayingScreen) {
                 NowPlayingScreen.Default,
                 NowPlayingScreen.Plain,
                 NowPlayingScreen.Peek,
                 NowPlayingScreen.M3,
-                NowPlayingScreen.Expressive -> {
-                    setLightStatusBar(isColorLight)
-                    setLightNavigationBar(isColorLight)
-                }
-                NowPlayingScreen.FullCover -> {
-                    setLightNavigationBar(isColorLight)
-                    setLightStatusBar(false)
-                }
+                NowPlayingScreen.Expressive -> isColorLight to isColorLight
+                NowPlayingScreen.FullCover -> false to isColorLight
                 NowPlayingScreen.Gradient -> {
                     val navigationbarColor = paletteColor.darkenColor
-                    setLightNavigationBar(navigationbarColor.isColorLight)
-                    setLightStatusBar(isColorLight)
+                    isColorLight to navigationbarColor.isColorLight
                 }
+            }
+            if (systemBarAnimDuration > 0L) {
+                // The reveal starts at the play button, close to the
+                // navigation bar and far from the status bar, and its
+                // decelerate curve covers most of the distance early.
+                // Flip each bar's icons roughly when the expanding
+                // circle reaches it: navigation bar almost immediately,
+                // status bar around halfway through the animation.
+                pendingLightNavigationBar = Runnable {
+                    pendingLightNavigationBar = null
+                    if (panelState == STATE_EXPANDED) {
+                        setLightNavigationBar(lightNavigationBar)
+                    }
+                }.also {
+                    systemBarHandler.postDelayed(it, systemBarAnimDuration / 10)
+                }
+                pendingLightStatusBar = Runnable {
+                    pendingLightStatusBar = null
+                    if (panelState == STATE_EXPANDED) {
+                        setLightStatusBar(lightStatusBar)
+                    }
+                }.also {
+                    systemBarHandler.postDelayed(it, systemBarAnimDuration / 2)
+                }
+            } else {
+                setLightStatusBar(lightStatusBar)
+                setLightNavigationBar(lightNavigationBar)
             }
         }
     }

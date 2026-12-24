@@ -50,6 +50,9 @@ abstract class AbsThemeActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         windowInsetsController = WindowCompat.getInsetsController(window, window.decorView)
         if (hasQ()) {
+            // Both bars stay fully transparent (no system contrast
+            // scrim), so player color animations show through them.
+            window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
             window.decorView.isForceDarkAllowed = false
         }

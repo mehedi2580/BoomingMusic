@@ -42,6 +42,7 @@ import androidx.annotation.LayoutRes
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.Toolbar
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.core.os.postDelayed
 import androidx.core.view.isGone
@@ -135,6 +136,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     private var colorAnimatorSet: AnimatorSet? = null
     private var revealAnimator: Animator? = null
     private var revealView: View? = null
+    private var revealContainerClipToPadding: Boolean? = null
     private var lastSchemeSongId: Long? = null
     private var lastAppliedScheme: PlayerColorScheme? = null
 
@@ -451,39 +453,60 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         } else {
             scheme.surfaceColor
         }
+        // The player root uses the system-bar insets as padding. A normal
+        // MATCH_PARENT child only fills the padded content area, so the
+        // reveal stopped below the status bar and above the navigation
+        // bar; those transparent-bar strips kept the old surface color
+        // and then snapped to the new one when the reveal finished.
+        // Give the overlay the container's full bounds instead: explicit
+        // full size, shifted back over the padding, with clipping to the
+        // padding disabled while it runs. The circle then expands under
+        // both transparent system bars exactly as it does on the rest of
+        // the player.
         val overlay = View(container.context).apply {
             setBackgroundColor(revealStartColor)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            layoutParams = if (container is ConstraintLayout) {
+                // Anchoring to the parent lands inside the inset
+                // padding; negative margins pull the overlay back to
+                // the physical top-left corner of the container.
+                ConstraintLayout.LayoutParams(container.width, container.height).apply {
+                    startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                    topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                    leftMargin = -container.paddingLeft
+                    topMargin = -container.paddingTop
+                }
+            } else {
+                ViewGroup.MarginLayoutParams(container.width, container.height).apply {
+                    leftMargin = -container.paddingLeft
+                    topMargin = -container.paddingTop
+                }
+            }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        revealContainerClipToPadding = container.clipToPadding
+        container.clipToPadding = false
         container.addView(overlay, 0)
         revealView = overlay
 
-        // Reveal coordinates are in the overlay's own space. The overlay
-        // fills the container's content area, so its origin sits at the
-        // container's padding offset; subtract that (and round the half
-        // sizes instead of truncating) so the circle starts exactly at
-        // the play button's center (majh borabor), not a pixel or a
-        // padding-width off it.
+        // Reveal coordinates are in the overlay's own space, and the
+        // overlay now covers the container's full bounds (system-bar
+        // areas included), so its origin is the container's origin.
+        // Round the half sizes instead of truncating so the circle
+        // starts exactly at the play button's center (majh borabor).
         val containerLocation = IntArray(2).also { container.getLocationOnScreen(it) }
         val buttonLocation = IntArray(2).also { playButton.getLocationOnScreen(it) }
         val centerX = Math.round(
-            buttonLocation[0] - containerLocation[0] - container.paddingLeft +
-                playButton.width / 2f
+            buttonLocation[0] - containerLocation[0] + playButton.width / 2f
         )
         val centerY = Math.round(
-            buttonLocation[1] - containerLocation[1] - container.paddingTop +
-                playButton.height / 2f
+            buttonLocation[1] - containerLocation[1] + playButton.height / 2f
         )
         // Start from the center point itself, underneath the play button,
         // so the circle visibly grows out of the button's middle instead
         // of already starting at the button's edge.
         val startRadius = 0f
-        val overlayWidth = container.width - container.paddingLeft - container.paddingRight
-        val overlayHeight = container.height - container.paddingTop - container.paddingBottom
+        val overlayWidth = container.width
+        val overlayHeight = container.height
         val endRadius = maxOf(
             kotlin.math.hypot(centerX.toDouble(), centerY.toDouble()),
             kotlin.math.hypot(
@@ -538,6 +561,8 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         if (revealView !== overlay) return
         container.setBackgroundColor(scheme.surfaceColor)
         container.removeView(overlay)
+        revealContainerClipToPadding?.let { container.clipToPadding = it }
+        revealContainerClipToPadding = null
         revealView = null
         revealAnimator = null
     }
