@@ -136,7 +136,9 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     private var colorAnimatorSet: AnimatorSet? = null
     private var revealAnimator: Animator? = null
     private var revealView: View? = null
-    private var revealContainerClipToPadding: Boolean? = null
+    // Clip flags of the reveal container and its ancestors, saved while a
+    // reveal runs so they can be restored exactly afterwards.
+    private var revealClipStates: List<Triple<ViewGroup, Boolean, Boolean>> = emptyList()
     private var lastSchemeSongId: Long? = null
     private var lastAppliedScheme: PlayerColorScheme? = null
 
@@ -463,50 +465,71 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // padding disabled while it runs. The circle then expands under
         // both transparent system bars exactly as it does on the rest of
         // the player.
+        //
+        // Overshoot the bounds by a few dp on every side as well: on
+        // device the exact-bounds overlay still left the topmost 1px
+        // row of the status bar uncovered for the whole animation (it
+        // only flipped when the container background was set at the
+        // end), because the sheet/container top sits a hair below the
+        // physical screen top. Extending past the container, with
+        // ancestor clipping disabled while the reveal runs, covers
+        // that strip too.
+        val overshoot = (8 * container.resources.displayMetrics.density)
+            .toInt().coerceAtLeast(8)
+        val overlayWidth = container.width + overshoot * 2
+        val overlayHeight = container.height + overshoot * 2
         val overlay = View(container.context).apply {
             setBackgroundColor(revealStartColor)
             layoutParams = if (container is ConstraintLayout) {
                 // Anchoring to the parent lands inside the inset
-                // padding; negative margins pull the overlay back to
+                // padding; negative margins pull the overlay back past
                 // the physical top-left corner of the container.
-                ConstraintLayout.LayoutParams(container.width, container.height).apply {
+                ConstraintLayout.LayoutParams(overlayWidth, overlayHeight).apply {
                     startToStart = ConstraintLayout.LayoutParams.PARENT_ID
                     topToTop = ConstraintLayout.LayoutParams.PARENT_ID
-                    leftMargin = -container.paddingLeft
-                    topMargin = -container.paddingTop
+                    leftMargin = -container.paddingLeft - overshoot
+                    topMargin = -container.paddingTop - overshoot
                 }
             } else {
-                ViewGroup.MarginLayoutParams(container.width, container.height).apply {
-                    leftMargin = -container.paddingLeft
-                    topMargin = -container.paddingTop
+                ViewGroup.MarginLayoutParams(overlayWidth, overlayHeight).apply {
+                    leftMargin = -container.paddingLeft - overshoot
+                    topMargin = -container.paddingTop - overshoot
                 }
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        revealContainerClipToPadding = container.clipToPadding
-        container.clipToPadding = false
+        // The overshoot only paints if no ancestor clips it away, so
+        // disable child/padding clipping from the container up to the
+        // window root for the duration of the reveal.
+        val clipStates = mutableListOf<Triple<ViewGroup, Boolean, Boolean>>()
+        var ancestor: View? = container
+        while (ancestor is ViewGroup) {
+            clipStates.add(Triple(ancestor, ancestor.clipChildren, ancestor.clipToPadding))
+            ancestor.clipChildren = false
+            ancestor.clipToPadding = false
+            ancestor = ancestor.parent as? View
+        }
+        revealClipStates = clipStates
         container.addView(overlay, 0)
         revealView = overlay
 
         // Reveal coordinates are in the overlay's own space, and the
-        // overlay now covers the container's full bounds (system-bar
-        // areas included), so its origin is the container's origin.
-        // Round the half sizes instead of truncating so the circle
-        // starts exactly at the play button's center (majh borabor).
+        // overlay origin sits overshoot px above/left of the
+        // container's origin. Round the half sizes instead of
+        // truncating so the circle starts exactly at the play
+        // button's center (majh borabor).
         val containerLocation = IntArray(2).also { container.getLocationOnScreen(it) }
         val buttonLocation = IntArray(2).also { playButton.getLocationOnScreen(it) }
         val centerX = Math.round(
             buttonLocation[0] - containerLocation[0] + playButton.width / 2f
-        )
+        ) + overshoot
         val centerY = Math.round(
             buttonLocation[1] - containerLocation[1] + playButton.height / 2f
-        )
+        ) + overshoot
         // Start from the center point itself, underneath the play button,
         // so the circle visibly grows out of the button's middle instead
         // of already starting at the button's edge.
         val startRadius = 0f
-        val overlayWidth = container.width
-        val overlayHeight = container.height
         val endRadius = maxOf(
             kotlin.math.hypot(centerX.toDouble(), centerY.toDouble()),
             kotlin.math.hypot(
@@ -561,8 +584,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         if (revealView !== overlay) return
         container.setBackgroundColor(scheme.surfaceColor)
         container.removeView(overlay)
-        revealContainerClipToPadding?.let { container.clipToPadding = it }
-        revealContainerClipToPadding = null
+        revealClipStates.forEach { (group, clipChildren, clipToPadding) ->
+            group.clipChildren = clipChildren
+            group.clipToPadding = clipToPadding
+        }
+        revealClipStates = emptyList()
         revealView = null
         revealAnimator = null
     }
