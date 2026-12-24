@@ -144,7 +144,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // first real scheme never reveals, and later schemes reveal only when
     // their song differs from this one.
     private var lastSchemeSongId: Long? = null
-    private var lastSchemeQueuePosition: Int = -1
+    private var lastSchemeQueueIndex: Int = -1
     private var lastRevealNonce: Long = 0L
     private var lastSurfaceColor: Int? = null
     // Last scheme actually applied, to skip duplicate emissions instead
@@ -163,6 +163,20 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // color and the newer scheme's surface color would be lost until
     // another scheme arrives. Applied when the reveal finishes.
     private var pendingRevealSurfaceColor: Int? = null
+    // Genuine-transition count (see PlayerViewModel) at the last applied
+    // scheme, to tell a playlist edit that shifted the current song's
+    // timeline index apart from next/previous between duplicate entries.
+    private var lastAppliedTransitionCount: Long = -1L
+    // Background catch-up suppression state, shared between the scheme
+    // collector and the position collector: armed when the view returns
+    // to STARTED, disarmed once the catch-up scheme is applied or the
+    // user navigates live to a different queue entry. Both collectors
+    // run on the main thread.
+    private var backgroundSuppressArmed: Boolean = false
+    private var backgroundRestartSongId: Long = -1L
+    private var backgroundRestartIndex: Int = -1
+    private var backgroundRestartNonce: Long = 0L
+    private var backgroundChangedWhileAway: Boolean = false
 
     @CallSuper
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -192,39 +206,77 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             // resume (the cover pager was stopped too), so suppression
             // stays armed until a scheme matching the restart state
             // arrives. Later emissions are live again.
+            //
+            // The restart state is read from the queue/position state
+            // flows, which the playback service keeps current even
+            // while the UI is stopped; the current-song flow is only
+            // subscribed while started and can still hold the song
+            // from before the background stop. The entry is identified
+            // by timeline index, so a shuffle toggle (visual position
+            // change only) neither looks like a background change nor
+            // disarms the suppression.
             val appliedSongId = lastSchemeSongId
-            val appliedPosition = lastSchemeQueuePosition
+            val appliedIndex = lastSchemeQueueIndex
             val appliedNonce = lastRevealNonce
-            val restartSongId = playerViewModel.currentSong.id
-            val restartPosition = playerViewModel.position.current
-            val restartNonce = playerViewModel.colorScheme.revealNonce
-            val changedWhileAway = hasAppliedRealScheme && (
-                (appliedSongId != null && restartSongId != -1L &&
-                    appliedSongId != restartSongId) ||
-                    (appliedPosition != -1 && appliedPosition != restartPosition) ||
-                    appliedNonce != restartNonce
+            val restartPosition = playerViewModel.position
+            backgroundRestartIndex =
+                restartPosition.getIndexForPosition(restartPosition.current)
+            backgroundRestartSongId =
+                playerViewModel.queue.getOrNull(restartPosition.current)?.id
+                    ?: playerViewModel.currentSong.id
+            backgroundRestartNonce = playerViewModel.colorScheme.revealNonce
+            backgroundChangedWhileAway = hasAppliedRealScheme && (
+                (appliedSongId != null && backgroundRestartSongId != -1L &&
+                    appliedSongId != backgroundRestartSongId) ||
+                    (appliedIndex != -1 && backgroundRestartIndex != -1 &&
+                        appliedIndex != backgroundRestartIndex) ||
+                    appliedNonce != backgroundRestartNonce
                 )
-            var suppressArmed = hasAppliedRealScheme
+            backgroundSuppressArmed = hasAppliedRealScheme
             playerViewModel.colorSchemeFlow.collect { scheme ->
                 val matchesRestartState = scheme != PlayerColorScheme.Unspecified &&
-                    (scheme.songId == -1L || scheme.songId == restartSongId) &&
-                    (scheme.queuePosition == -1 ||
-                        scheme.queuePosition == restartPosition) &&
-                    (appliedNonce == restartNonce ||
-                        scheme.revealNonce == restartNonce)
-                val suppressReveal = suppressArmed &&
-                    (!changedWhileAway || matchesRestartState)
+                    (scheme.songId == -1L ||
+                        scheme.songId == backgroundRestartSongId) &&
+                    (scheme.queueIndex == -1 ||
+                        scheme.queueIndex == backgroundRestartIndex) &&
+                    (appliedNonce == backgroundRestartNonce ||
+                        scheme.revealNonce == backgroundRestartNonce)
+                val suppressReveal = backgroundSuppressArmed &&
+                    (!backgroundChangedWhileAway || matchesRestartState)
                 applyColorScheme(scheme, suppressReveal)?.start()
                 if (suppressReveal) {
-                    suppressArmed = false
-                } else if (suppressArmed && scheme != PlayerColorScheme.Unspecified &&
-                    scheme.songId != -1L && scheme.songId != restartSongId &&
-                    scheme.queuePosition != restartPosition
+                    backgroundSuppressArmed = false
+                } else if (backgroundSuppressArmed &&
+                    scheme != PlayerColorScheme.Unspecified &&
+                    scheme.songId != -1L &&
+                    scheme.songId != backgroundRestartSongId &&
+                    scheme.queueIndex != backgroundRestartIndex
                 ) {
                     // A live scheme for a different song arrived first:
                     // the user has moved on, so the catch-up scheme
                     // this was armed for is no longer coming.
-                    suppressArmed = false
+                    backgroundSuppressArmed = false
+                }
+            }
+        }
+        viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
+            // Disarm the background catch-up suppression as soon as the
+            // user navigates live to a different queue entry, even if
+            // that entry's scheme never publishes (rapid next/previous
+            // drops stale scheme generations). Otherwise navigating
+            // away and back to the restart song before its catch-up
+            // scheme arrives would have that return suppressed as if
+            // it were still the background catch-up. The position flow
+            // is kept current by the service while stopped, so its
+            // first emission after restart is the restart entry itself
+            // and does not disarm; a shuffle toggle keeps the timeline
+            // index and does not disarm either.
+            playerViewModel.positionFlow.collect { position ->
+                if (backgroundSuppressArmed) {
+                    val index = position.getIndexForPosition(position.current)
+                    if (index != -1 && index != backgroundRestartIndex) {
+                        backgroundSuppressArmed = false
+                    }
                 }
             }
         }
@@ -420,9 +472,9 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         }
     }
 
-    override fun onColorChanged(color: PaletteColor, songId: Long, queuePosition: Int) {
+    override fun onColorChanged(color: PaletteColor, songId: Long, queueIndex: Int) {
         playerViewModel.generatePlayerScheme(
-            requireContext(), colorSchemeMode, color, songId, queuePosition
+            requireContext(), colorSchemeMode, color, songId, queueIndex
         )
     }
 
@@ -441,10 +493,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // Reveal only on an actual song change: first load, theme/style
         // switches and palette regenerations for the same song never do.
         // Duplicate emission of the scheme already applied (same mode,
-        // colors, song, position and nonce): keep the running tint /
+        // colors, song, index and nonce): keep the running tint /
         // reveal animations instead of restarting them, and just report
         // the reveal time still remaining so the bar icons stay synced.
         if (isRealScheme && hasAppliedRealScheme && isSameScheme(scheme, lastAppliedScheme)) {
+            lastAppliedTransitionCount = playerViewModel.genuineTransitionCount
             if (scheme.mode.isEnhanced) {
                 if (suppressReveal) {
                     // Replayed after a background stop: a reveal left
@@ -470,24 +523,40 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         ) {
             lastAppliedScheme = scheme
             lastRevealNonce = scheme.revealNonce
+            lastAppliedTransitionCount = playerViewModel.genuineTransitionCount
             if (scheme.songId != -1L) {
                 lastSchemeSongId = scheme.songId
             }
-            if (scheme.queuePosition != -1) {
-                lastSchemeQueuePosition = scheme.queuePosition
+            if (scheme.queueIndex != -1) {
+                lastSchemeQueueIndex = scheme.queueIndex
             }
             return null
         }
         val schemeSongId = scheme.songId.takeIf { it != -1L }
             ?: playerViewModel.currentSong.id.takeIf { it != -1L }
         // A song change is a different song, the same song at a different
-        // queue position (duplicate entries), or the same song restarted
-        // by repeat-one (reveal nonce bumped).
+        // timeline index (duplicate entries), or the same song restarted
+        // by repeat-one (reveal nonce bumped). The index is structural,
+        // so toggling shuffle (visual position change only) is not a
+        // song change. A queue edit (reorder/add/remove) does shift the
+        // current song's index without changing the song, though: that
+        // index-only difference is not a song change either, unless a
+        // genuine transition happened since the last applied scheme
+        // (next/previous to a duplicate entry, then a reorder before
+        // its scheme arrived — that reveal is real).
+        val indexChanged = scheme.queueIndex != -1 &&
+            lastSchemeQueueIndex != -1 &&
+            lastSchemeQueueIndex != scheme.queueIndex
+        val isPlaylistIndexShift = indexChanged &&
+            schemeSongId != null && schemeSongId == lastSchemeSongId &&
+            scheme.revealNonce == lastRevealNonce &&
+            scheme.queueIndex == playerViewModel.playlistChangeIndex &&
+            playerViewModel.playlistChangeTransitionCount ==
+            lastAppliedTransitionCount
         val isSongChange = hasAppliedRealScheme && (
             (schemeSongId != null && lastSchemeSongId != null &&
                 lastSchemeSongId != schemeSongId) ||
-            (scheme.queuePosition != -1 && lastSchemeQueuePosition != -1 &&
-                lastSchemeQueuePosition != scheme.queuePosition) ||
+            (indexChanged && !isPlaylistIndexShift) ||
             scheme.revealNonce != lastRevealNonce
         )
         // suppressReveal is set for the scheme replayed when the view
@@ -515,11 +584,12 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             hasAppliedRealScheme = true
             lastAppliedScheme = scheme
             lastRevealNonce = scheme.revealNonce
+            lastAppliedTransitionCount = playerViewModel.genuineTransitionCount
             if (schemeSongId != null) {
                 lastSchemeSongId = schemeSongId
             }
-            if (scheme.queuePosition != -1) {
-                lastSchemeQueuePosition = scheme.queuePosition
+            if (scheme.queueIndex != -1) {
+                lastSchemeQueueIndex = scheme.queueIndex
             }
         }
         val allTargets = getTintTargets(scheme)
@@ -621,7 +691,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
 
     /**
      * Field-wise scheme equality (the token classes have no equals).
-     * With [ignoreTags], the song/position/nonce tags are not
+     * With [ignoreTags], the song/index/nonce tags are not
      * compared — only mode, colors and blur.
      */
     private fun isSameScheme(
@@ -639,7 +709,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             scheme.onSurfaceVariantColor == other.onSurfaceVariantColor &&
             (ignoreTags || (
                 scheme.songId == other.songId &&
-                    scheme.queuePosition == other.queuePosition &&
+                    scheme.queueIndex == other.queueIndex &&
                     scheme.revealNonce == other.revealNonce
                 )) &&
             scheme.blurToken.isBlur == other.blurToken.isBlur &&
@@ -890,10 +960,16 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // the view was gone.
         hasAppliedRealScheme = false
         lastSchemeSongId = null
-        lastSchemeQueuePosition = -1
+        lastSchemeQueueIndex = -1
         lastRevealNonce = 0L
         lastSurfaceColor = null
         lastAppliedScheme = null
+        lastAppliedTransitionCount = -1L
+        backgroundSuppressArmed = false
+        backgroundRestartSongId = -1L
+        backgroundRestartIndex = -1
+        backgroundRestartNonce = 0L
+        backgroundChangedWhileAway = false
         revealEndsAtMs = 0L
         revealDurationMs = 0L
         pendingRevealSurfaceColor = null

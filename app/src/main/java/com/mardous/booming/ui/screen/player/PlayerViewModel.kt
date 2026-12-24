@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
@@ -141,6 +142,25 @@ class PlayerViewModel(
     private val schemeGeneration = AtomicLong(0L)
     private var schemeJob: Job? = null
 
+    // Genuine song transitions (next/previous, auto-advance, repeat-one)
+    // counted so the player can tell them apart from playlist edits.
+    // Reordering, adding or removing queue items shifts the current
+    // song's timeline index without changing the song; a scheme that
+    // only differs by that shifted index must not run the enhanced
+    // reveal, while next/previous between duplicate entries of the
+    // same song (also an index-only difference) must. So a playlist
+    // change records the index it left the current song at and the
+    // transition count at that moment: the player suppresses the
+    // reveal only when no genuine transition has happened since the
+    // last applied scheme. Listener callbacks and scheme application
+    // both run on the main thread, so plain vars are safe here.
+    var genuineTransitionCount: Long = 0L
+        private set
+    var playlistChangeIndex: Int = -1
+        private set
+    var playlistChangeTransitionCount: Long = -1L
+        private set
+
     private val _shuffleOperationState = MutableStateFlow(ShuffleOperationState())
     val shuffleOperationState = _shuffleOperationState.asStateFlow()
 
@@ -209,15 +229,36 @@ class PlayerViewModel(
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-        // Repeat-one restarts the same song at the same queue position,
-        // so no new scheme is generated. Bump the reveal nonce on the
-        // current enhanced scheme so the player runs its circular
-        // reveal again for the restarted song.
-        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-            val scheme = colorScheme
-            if (scheme != PlayerColorScheme.Unspecified && scheme.mode.isEnhanced) {
-                _colorScheme.value = scheme.copy(revealNonce = scheme.revealNonce + 1)
+        when (reason) {
+            Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+            Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> {
+                genuineTransitionCount++
+                playlistChangeIndex = -1
             }
+
+            Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> {
+                genuineTransitionCount++
+                playlistChangeIndex = -1
+                // Repeat-one restarts the same song at the same queue
+                // index, so no new scheme is generated. Bump the reveal
+                // nonce on the current enhanced scheme so the player
+                // runs its circular reveal again for the restarted song.
+                val scheme = colorScheme
+                if (scheme != PlayerColorScheme.Unspecified && scheme.mode.isEnhanced) {
+                    _colorScheme.value = scheme.copy(revealNonce = scheme.revealNonce + 1)
+                }
+            }
+        }
+    }
+
+    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+            // Queue edit (reorder/add/remove): the current song may have
+            // shifted to a different timeline index without changing.
+            // Remember where it landed so the player does not mistake
+            // the shifted index for a move to a duplicate entry.
+            playlistChangeIndex = mediaController?.currentMediaItemIndex ?: -1
+            playlistChangeTransitionCount = genuineTransitionCount
         }
     }
 
@@ -574,7 +615,7 @@ class PlayerViewModel(
         mode: PlayerColorScheme.Mode,
         color: PaletteColor,
         songId: Long = -1L,
-        queuePosition: Int = -1
+        queueIndex: Int = -1
     ) {
         val generation = schemeGeneration.incrementAndGet()
         schemeJob?.cancel()
@@ -590,15 +631,15 @@ class PlayerViewModel(
                 // though the user only changed the style.
                 val existing = colorScheme
                 val taggedSongId = songId.takeIf { it != -1L } ?: existing.songId
-                val taggedPosition = queuePosition.takeIf { it != -1 }
-                    ?: existing.queuePosition
+                val taggedIndex = queueIndex.takeIf { it != -1 }
+                    ?: existing.queueIndex
                 if ((taggedSongId != existing.songId ||
-                        taggedPosition != existing.queuePosition) &&
+                        taggedIndex != existing.queueIndex) &&
                     generation == schemeGeneration.get()
                 ) {
                     _colorScheme.value = existing.copy(
                         songId = taggedSongId,
-                        queuePosition = taggedPosition
+                        queueIndex = taggedIndex
                     )
                 }
                 return@launch
@@ -613,7 +654,7 @@ class PlayerViewModel(
             if (result.isSuccess) {
                 _colorScheme.value = result.getOrThrow().copy(
                     songId = songId,
-                    queuePosition = queuePosition,
+                    queueIndex = queueIndex,
                     // Keep the nonce monotonic across schemes; only a
                     // repeat-one restart bumps it.
                     revealNonce = colorScheme.revealNonce

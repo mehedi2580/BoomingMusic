@@ -78,12 +78,15 @@ data class PlayerColorScheme(
      * The scheme can arrive before/after the current-song state updates,
      * so the enhanced reveal keys off this instead of the live song. */
     val songId: Long = -1L,
-    /** Queue position this scheme was generated for, or -1 when unknown.
-     * The same song can appear twice in the queue; the position tells
-     * those entries apart so next/previous between them still reveals. */
-    val queuePosition: Int = -1,
+    /** Timeline index this scheme was generated for, or -1 when unknown.
+     * The same song can appear twice in the queue; the index tells those
+     * entries apart so next/previous between them still reveals. The
+     * structural index (not the visual queue position) is used because
+     * toggling shuffle changes the visual position of the current song
+     * without changing the song, and that must not reveal. */
+    val queueIndex: Int = -1,
     /** Bumped when the same song restarts (repeat-one), so the enhanced
-     * reveal runs again even though song and position are unchanged. */
+     * reveal runs again even though song and index are unchanged. */
     val revealNonce: Long = 0L
 ) {
 

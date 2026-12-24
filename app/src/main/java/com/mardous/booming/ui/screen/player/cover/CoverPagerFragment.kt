@@ -315,7 +315,12 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         override fun onColorReady(color: PaletteColor, request: Int) {
             if (currentPosition == request) {
                 val songId = playerViewModel.queue.getOrNull(request)?.id ?: -1L
-                callbacks?.onColorChanged(color, songId, request)
+                // Tag the scheme with the structural timeline index, not
+                // the visual position: toggling shuffle moves the current
+                // song's visual position but keeps its index, and the
+                // enhanced reveal must not run for a shuffle toggle.
+                val queueIndex = playerViewModel.position.getIndexForPosition(request)
+                callbacks?.onColorChanged(color, songId, queueIndex)
             }
         }
     }
@@ -325,7 +330,7 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     interface Callbacks {
-        fun onColorChanged(color: PaletteColor, songId: Long, queuePosition: Int)
+        fun onColorChanged(color: PaletteColor, songId: Long, queueIndex: Int)
         fun onLyricsVisibilityChange(animatorSet: AnimatorSet, lyricsVisible: Boolean)
     }
 
