@@ -143,9 +143,17 @@ public abstract class CustomFragmentStatePagerAdapter extends PagerAdapter {
         while (mSavedState.size() <= position) {
             mSavedState.add(null);
         }
-        mSavedState.set(position, fragment.isAdded()
-                ? mFragmentManager.saveFragmentInstanceState(fragment) : null);
-        mFragments.set(position, null);
+        // Only clear the slot if it still holds this fragment: after
+        // a remapFragments reorder the lists are indexed by new
+        // position, while the ViewPager destroys dropped pages by
+        // their old position — clearing blindly nulled an unrelated
+        // retained page's slot (and saved the dropped fragment's
+        // state over that page's), corrupting the pager.
+        if (position < mFragments.size() && mFragments.get(position) == fragment) {
+            mSavedState.set(position, fragment.isAdded()
+                    ? mFragmentManager.saveFragmentInstanceState(fragment) : null);
+            mFragments.set(position, null);
+        }
 
         mCurTransaction.remove(fragment);
         if (fragment == mCurrentPrimaryItem) {

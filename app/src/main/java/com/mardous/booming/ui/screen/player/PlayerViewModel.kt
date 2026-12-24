@@ -500,6 +500,11 @@ class PlayerViewModel(
         if (controller.currentTimeline.isEmpty) return false
         val index = position.getIndexForPosition(newPosition)
         if (index !in 0 until controller.mediaItemCount) return false
+        // Already on this entry: seekToDefaultPosition would
+        // restart the song from 0. A cover re-selection after a
+        // shuffle toggle / queue reorder must leave playback
+        // position untouched.
+        if (index == controller.currentMediaItemIndex) return true
         controller.seekToDefaultPosition(index)
         return true
     }
