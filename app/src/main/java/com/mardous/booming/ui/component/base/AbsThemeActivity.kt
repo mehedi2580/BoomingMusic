@@ -50,10 +50,6 @@ abstract class AbsThemeActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         windowInsetsController = WindowCompat.getInsetsController(window, window.decorView)
         if (hasQ()) {
-            // Both bars stay fully transparent (no system contrast
-            // scrim), so player color animations show through them.
-            window.isStatusBarContrastEnforced = false
-            window.isNavigationBarContrastEnforced = false
             window.decorView.isForceDarkAllowed = false
         }
         if (Preferences.rotationLockEnabled) {
@@ -77,6 +73,19 @@ abstract class AbsThemeActivity : AppCompatActivity() {
         }
         if (Preferences.isCustomFont) {
             setTheme(R.style.CustomFontThemeOverlay)
+        }
+    }
+
+    /**
+     * The system contrast scrim behind the transparent bars. It stays
+     * enforced app-wide as a readability backup, and is only lifted
+     * while the player panel is expanded so its color animations show
+     * through the bars without a scrim over them.
+     */
+    fun setSystemBarContrastEnforced(enforced: Boolean) {
+        if (hasQ()) {
+            window.isStatusBarContrastEnforced = enforced
+            window.isNavigationBarContrastEnforced = enforced
         }
     }
 

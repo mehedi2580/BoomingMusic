@@ -208,6 +208,19 @@ class PlayerViewModel(
         }
     }
 
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        // Repeat-one restarts the same song at the same queue position,
+        // so no new scheme is generated. Bump the reveal nonce on the
+        // current enhanced scheme so the player runs its circular
+        // reveal again for the restarted song.
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+            val scheme = colorScheme
+            if (scheme != PlayerColorScheme.Unspecified && scheme.mode.isEnhanced) {
+                _colorScheme.value = scheme.copy(revealNonce = scheme.revealNonce + 1)
+            }
+        }
+    }
+
     override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
         _playbackSpeed.value = playbackParameters.speed
     }
@@ -560,7 +573,8 @@ class PlayerViewModel(
         context: Context,
         mode: PlayerColorScheme.Mode,
         color: PaletteColor,
-        songId: Long = -1L
+        songId: Long = -1L,
+        queuePosition: Int = -1
     ) {
         val generation = schemeGeneration.incrementAndGet()
         schemeJob?.cancel()
@@ -577,7 +591,13 @@ class PlayerViewModel(
             // drop it instead of overwriting the newer song's scheme.
             if (generation != schemeGeneration.get()) return@launch
             if (result.isSuccess) {
-                _colorScheme.value = result.getOrThrow().copy(songId = songId)
+                _colorScheme.value = result.getOrThrow().copy(
+                    songId = songId,
+                    queuePosition = queuePosition,
+                    // Keep the nonce monotonic across schemes; only a
+                    // repeat-one restart bumps it.
+                    revealNonce = colorScheme.revealNonce
+                )
             } else if (result.isFailure) {
                 Log.e(TAG, "Failed to load color scheme", result.exceptionOrNull())
             }

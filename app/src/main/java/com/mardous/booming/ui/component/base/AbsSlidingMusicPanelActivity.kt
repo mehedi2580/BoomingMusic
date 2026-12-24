@@ -149,6 +149,14 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     private val systemBarHandler = Handler(Looper.getMainLooper())
     private var pendingLightStatusBar: Runnable? = null
     private var pendingLightNavigationBar: Runnable? = null
+    // Target appearance and due time of a bar flip waiting for a reveal
+    // to reach the bar. Kept across panel collapse/expand so expanding
+    // mid-reveal reschedules the remaining wait instead of flipping
+    // the icons immediately.
+    private var pendingStatusBarLight: Boolean? = null
+    private var pendingNavigationBarLight: Boolean? = null
+    private var pendingStatusBarFlipAtMs: Long = 0L
+    private var pendingNavigationBarFlipAtMs: Long = 0L
 
     var panelState: Int
         get() = bottomSheetBehavior.state
@@ -440,7 +448,11 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     protected open fun onPanelCollapsed() {
         setMiniPlayerAlphaProgress(0f)
-        cancelPendingSystemBarAppearance()
+        // Restore the contrast scrim outside the player; a pending
+        // reveal flip is kept (not cancelled) in case the panel is
+        // expanded again before it comes due.
+        setSystemBarContrastEnforced(true)
+        cancelPendingSystemBarRunnables()
         // restore values
         setLightStatusBar()
         setLightNavigationBar()
@@ -450,7 +462,14 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     protected open fun onPanelExpanded() {
         setMiniPlayerAlphaProgress(1f)
-        onPaletteColorChanged()
+        setSystemBarContrastEnforced(false)
+        if (pendingStatusBarLight != null || pendingNavigationBarLight != null) {
+            // A reveal is still running: keep the bar icons synced to
+            // it instead of flipping them the moment the panel opens.
+            schedulePendingSystemBarAppearance()
+        } else {
+            onPaletteColorChanged()
+        }
         playerFragment?.onShow()
         hideSoftKeyboard()
         takeFocusToExpandedPanel()
@@ -535,11 +554,43 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         binding.playerContainer.alpha = (progress - 0.2F) / 0.2F
     }
 
-    private fun cancelPendingSystemBarAppearance() {
+    private fun cancelPendingSystemBarRunnables() {
         pendingLightStatusBar?.let { systemBarHandler.removeCallbacks(it) }
         pendingLightNavigationBar?.let { systemBarHandler.removeCallbacks(it) }
         pendingLightStatusBar = null
         pendingLightNavigationBar = null
+    }
+
+    private fun cancelPendingSystemBarAppearance() {
+        cancelPendingSystemBarRunnables()
+        pendingStatusBarLight = null
+        pendingNavigationBarLight = null
+    }
+
+    /** (Re)schedules the pending bar flips for their remaining wait. */
+    private fun schedulePendingSystemBarAppearance() {
+        cancelPendingSystemBarRunnables()
+        val now = android.os.SystemClock.elapsedRealtime()
+        pendingNavigationBarLight?.let { light ->
+            val delay = (pendingNavigationBarFlipAtMs - now).coerceAtLeast(0L)
+            pendingLightNavigationBar = Runnable {
+                pendingLightNavigationBar = null
+                if (panelState == STATE_EXPANDED) {
+                    pendingNavigationBarLight = null
+                    setLightNavigationBar(light)
+                }
+            }.also { systemBarHandler.postDelayed(it, delay) }
+        }
+        pendingStatusBarLight?.let { light ->
+            val delay = (pendingStatusBarFlipAtMs - now).coerceAtLeast(0L)
+            pendingLightStatusBar = Runnable {
+                pendingLightStatusBar = null
+                if (panelState == STATE_EXPANDED) {
+                    pendingStatusBarLight = null
+                    setLightStatusBar(light)
+                }
+            }.also { systemBarHandler.postDelayed(it, delay) }
+        }
     }
 
     /**
@@ -556,50 +607,41 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     }
 
     private fun onPaletteColorChanged(systemBarAnimDuration: Long = 0L) {
-        // A newer scheme (or expanding/collapsing the panel) supersedes
-        // any appearance flip still waiting for a previous reveal.
+        // A newer scheme supersedes any appearance flip still waiting
+        // for a previous reveal. Panel collapse/expand does not: the
+        // pending flip is kept and rescheduled on expand.
         cancelPendingSystemBarAppearance()
-        if (panelState == STATE_EXPANDED) {
-            val isColorLight = paletteColor.isColorLight
-            val (lightStatusBar, lightNavigationBar) = when (nowPlayingScreen) {
-                NowPlayingScreen.Default,
-                NowPlayingScreen.Plain,
-                NowPlayingScreen.Peek,
-                NowPlayingScreen.M3,
-                NowPlayingScreen.Expressive -> isColorLight to isColorLight
-                NowPlayingScreen.FullCover -> false to isColorLight
-                NowPlayingScreen.Gradient -> {
-                    val navigationbarColor = paletteColor.darkenColor
-                    isColorLight to navigationbarColor.isColorLight
-                }
+        val isColorLight = paletteColor.isColorLight
+        val (lightStatusBar, lightNavigationBar) = when (nowPlayingScreen) {
+            NowPlayingScreen.Default,
+            NowPlayingScreen.Plain,
+            NowPlayingScreen.Peek,
+            NowPlayingScreen.M3,
+            NowPlayingScreen.Expressive -> isColorLight to isColorLight
+            NowPlayingScreen.FullCover -> false to isColorLight
+            NowPlayingScreen.Gradient -> {
+                val navigationbarColor = paletteColor.darkenColor
+                isColorLight to navigationbarColor.isColorLight
             }
-            if (systemBarAnimDuration > 0L) {
-                // The reveal starts at the play button, close to the
-                // navigation bar and far from the status bar, and its
-                // decelerate curve covers most of the distance early.
-                // Flip each bar's icons roughly when the expanding
-                // circle reaches it: navigation bar almost immediately,
-                // status bar around halfway through the animation.
-                pendingLightNavigationBar = Runnable {
-                    pendingLightNavigationBar = null
-                    if (panelState == STATE_EXPANDED) {
-                        setLightNavigationBar(lightNavigationBar)
-                    }
-                }.also {
-                    systemBarHandler.postDelayed(it, systemBarAnimDuration / 10)
-                }
-                pendingLightStatusBar = Runnable {
-                    pendingLightStatusBar = null
-                    if (panelState == STATE_EXPANDED) {
-                        setLightStatusBar(lightStatusBar)
-                    }
-                }.also {
-                    systemBarHandler.postDelayed(it, systemBarAnimDuration / 2)
-                }
-            } else {
-                setLightStatusBar(lightStatusBar)
-                setLightNavigationBar(lightNavigationBar)
-            }
+        }
+        if (systemBarAnimDuration > 0L) {
+            // The reveal starts at the play button, close to the
+            // navigation bar and far from the status bar, and its
+            // decelerate curve covers most of the distance early.
+            // Flip each bar's icons roughly when the expanding
+            // circle reaches it: navigation bar almost immediately,
+            // status bar around halfway through the animation. The
+            // pending flip is stored even while the panel is
+            // collapsed, so expanding mid-reveal still waits for it.
+            val now = android.os.SystemClock.elapsedRealtime()
+            pendingNavigationBarLight = lightNavigationBar
+            pendingNavigationBarFlipAtMs = now + systemBarAnimDuration / 10
+            pendingStatusBarLight = lightStatusBar
+            pendingStatusBarFlipAtMs = now + systemBarAnimDuration / 2
+            schedulePendingSystemBarAppearance()
+        } else if (panelState == STATE_EXPANDED) {
+            setLightStatusBar(lightStatusBar)
+            setLightNavigationBar(lightNavigationBar)
         }
     }
 

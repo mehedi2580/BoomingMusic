@@ -77,7 +77,14 @@ data class PlayerColorScheme(
     /** Id of the song this scheme was generated for, or -1 when unknown.
      * The scheme can arrive before/after the current-song state updates,
      * so the enhanced reveal keys off this instead of the live song. */
-    val songId: Long = -1L
+    val songId: Long = -1L,
+    /** Queue position this scheme was generated for, or -1 when unknown.
+     * The same song can appear twice in the queue; the position tells
+     * those entries apart so next/previous between them still reveals. */
+    val queuePosition: Int = -1,
+    /** Bumped when the same song restarts (repeat-one), so the enhanced
+     * reveal runs again even though song and position are unchanged. */
+    val revealNonce: Long = 0L
 ) {
 
     val primary = androidx.compose.ui.graphics.Color(primaryColor)
