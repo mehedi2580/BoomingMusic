@@ -50,6 +50,9 @@ abstract class AbsThemeActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         windowInsetsController = WindowCompat.getInsetsController(window, window.decorView)
         if (hasQ()) {
+            // Original app-wide behaviour: no contrast scrim behind the
+            // transparent navigation bar, on any screen.
+            window.isNavigationBarContrastEnforced = false
             window.decorView.isForceDarkAllowed = false
         }
         if (Preferences.rotationLockEnabled) {
@@ -77,15 +80,18 @@ abstract class AbsThemeActivity : AppCompatActivity() {
     }
 
     /**
-     * The system contrast scrim behind the transparent bars. It stays
-     * enforced app-wide as a readability backup, and is only lifted
-     * while the player panel is expanded so its color animations show
-     * through the bars without a scrim over them.
+     * The system contrast scrim behind the transparent status bar. It
+     * stays enforced outside the player as a readability backup, and
+     * is only lifted while the player panel is expanded so its color
+     * animations show through the bar without a scrim over them. The
+     * navigation bar scrim stays off everywhere, as it always has:
+     * turning it on outside the player put a scrim strip behind the
+     * navigation bar in the library and settings.
      */
     fun setSystemBarContrastEnforced(enforced: Boolean) {
         if (hasQ()) {
             window.isStatusBarContrastEnforced = enforced
-            window.isNavigationBarContrastEnforced = enforced
+            window.isNavigationBarContrastEnforced = false
         }
     }
 

@@ -581,8 +581,28 @@ class PlayerViewModel(
         schemeJob = viewModelScope.launch(Dispatchers.Default) {
             if (generation != schemeGeneration.get()) return@launch
             val currentScheme = colorScheme.mode.takeIf { it == PlayerColorSchemeMode.AppTheme }
-            if (currentScheme == mode && colorScheme.appThemeToken.isValid(context))
+            if (currentScheme == mode && colorScheme.appThemeToken.isValid(context)) {
+                // The AppTheme colors do not depend on the song, so no
+                // regeneration is needed — but the song tag must still
+                // follow the song. Otherwise it goes stale, and a
+                // later switch to an enhanced mode for the current
+                // song looks like a song change and reveals even
+                // though the user only changed the style.
+                val existing = colorScheme
+                val taggedSongId = songId.takeIf { it != -1L } ?: existing.songId
+                val taggedPosition = queuePosition.takeIf { it != -1 }
+                    ?: existing.queuePosition
+                if ((taggedSongId != existing.songId ||
+                        taggedPosition != existing.queuePosition) &&
+                    generation == schemeGeneration.get()
+                ) {
+                    _colorScheme.value = existing.copy(
+                        songId = taggedSongId,
+                        queuePosition = taggedPosition
+                    )
+                }
                 return@launch
+            }
 
             val result = runCatching {
                 PlayerColorScheme.autoColorScheme(context, color, mode)

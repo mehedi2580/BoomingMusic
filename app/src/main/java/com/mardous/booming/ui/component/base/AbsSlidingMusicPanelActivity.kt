@@ -275,6 +275,9 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         if (bottomSheetBehavior.state == STATE_EXPANDED) {
             setMiniPlayerAlphaProgress(1f)
         }
+        // Keep the status bar scrim matched to the panel state even if
+        // the state changed while the activity was in the background.
+        setSystemBarContrastEnforced(bottomSheetBehavior.state != STATE_EXPANDED)
     }
 
     override fun onPause() {
@@ -451,13 +454,35 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         // Restore the contrast scrim outside the player; a pending
         // reveal flip is kept (not cancelled) in case the panel is
         // expanded again before it comes due.
+        restoreSystemBars(cancelPendingFlip = false)
+        playerFragment?.onHide()
+        releaseExpandedPanelFocus()
+    }
+
+    /**
+     * Swipe-down dismiss: the panel goes straight from expanded to
+     * hidden without passing through collapsed, so the scrim and bar
+     * icons must be restored here too, and any pending reveal flip
+     * dropped — the queue is being cleared, so it must not flip the
+     * icons back to the dismissed player's colors later.
+     */
+    private fun onPanelHidden() {
+        setMiniPlayerAlphaProgress(0f)
+        restoreSystemBars(cancelPendingFlip = true)
+        playerFragment?.onHide()
+        releaseExpandedPanelFocus()
+    }
+
+    private fun restoreSystemBars(cancelPendingFlip: Boolean) {
         setSystemBarContrastEnforced(true)
-        cancelPendingSystemBarRunnables()
+        if (cancelPendingFlip) {
+            cancelPendingSystemBarAppearance()
+        } else {
+            cancelPendingSystemBarRunnables()
+        }
         // restore values
         setLightStatusBar()
         setLightNavigationBar()
-        playerFragment?.onHide()
-        releaseExpandedPanelFocus()
     }
 
     protected open fun onPanelExpanded() {
@@ -598,15 +623,29 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      * [revealDuration] is non-zero only when a circular reveal actually
      * started (or is still running), so the system-bar icon flip is
      * delayed to sync with the circle only in that case; otherwise the
-     * icons flip immediately. The surface color is passed explicitly
-     * because this can run before the activity's own scheme collector.
+     * icons flip immediately. [revealElapsed] is how much of that
+     * reveal has already run when a duplicate or same-song scheme is
+     * reported mid-reveal, so the flip stays due at the same moment
+     * of the original reveal instead of being pushed later on every
+     * report. The surface color is passed explicitly because this can
+     * run before the activity's own scheme collector.
      */
-    internal fun onEnhancedSchemeApplied(surfaceColor: Int, revealDuration: Long) {
+    internal fun onEnhancedSchemeApplied(
+        surfaceColor: Int,
+        revealDuration: Long,
+        revealElapsed: Long = 0L
+    ) {
         paletteColor = surfaceColor
-        onPaletteColorChanged(systemBarAnimDuration = revealDuration)
+        onPaletteColorChanged(
+            systemBarAnimDuration = revealDuration,
+            systemBarAnimElapsed = revealElapsed
+        )
     }
 
-    private fun onPaletteColorChanged(systemBarAnimDuration: Long = 0L) {
+    private fun onPaletteColorChanged(
+        systemBarAnimDuration: Long = 0L,
+        systemBarAnimElapsed: Long = 0L
+    ) {
         // A newer scheme supersedes any appearance flip still waiting
         // for a previous reveal. Panel collapse/expand does not: the
         // pending flip is kept and rescheduled on expand.
@@ -633,11 +672,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             // status bar around halfway through the animation. The
             // pending flip is stored even while the panel is
             // collapsed, so expanding mid-reveal still waits for it.
-            val now = android.os.SystemClock.elapsedRealtime()
+            // Due times are anchored to the reveal's own start, not
+            // to this report: a mid-reveal report (duplicate scheme)
+            // passes the elapsed part so the flips stay due at the
+            // same moments instead of drifting later each time. A
+            // flip whose moment already passed is due immediately.
+            val revealStartedAtMs =
+                android.os.SystemClock.elapsedRealtime() - systemBarAnimElapsed
             pendingNavigationBarLight = lightNavigationBar
-            pendingNavigationBarFlipAtMs = now + systemBarAnimDuration / 10
+            pendingNavigationBarFlipAtMs = revealStartedAtMs + systemBarAnimDuration / 10
             pendingStatusBarLight = lightStatusBar
-            pendingStatusBarFlipAtMs = now + systemBarAnimDuration / 2
+            pendingStatusBarFlipAtMs = revealStartedAtMs + systemBarAnimDuration / 2
             schedulePendingSystemBarAppearance()
         } else if (panelState == STATE_EXPANDED) {
             setLightStatusBar(lightStatusBar)
@@ -782,7 +827,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 STATE_EXPANDED -> onPanelExpanded()
                 STATE_COLLAPSED -> onPanelCollapsed()
                 STATE_HIDDEN -> {
-                    releaseExpandedPanelFocus()
+                    onPanelHidden()
                     playerViewModel.clearQueue(QueueClearingBehavior.RemoveAllSongs)
                 }
             }
