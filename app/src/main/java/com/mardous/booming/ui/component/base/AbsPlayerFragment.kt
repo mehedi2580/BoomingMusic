@@ -522,9 +522,14 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             layoutParams = if (container is ConstraintLayout) {
                 // Anchoring to the parent lands inside the inset
                 // padding; negative margins pull the overlay back past
-                // the physical top-left corner of the container.
+                // the physical top-left corner of the container. Anchor
+                // with leftToLeft, not startToStart: in RTL locales
+                // "start" is the right edge, which would shift the
+                // overlay (and with it the reveal center) sideways,
+                // while the center math below is in physical
+                // left/top coordinates.
                 ConstraintLayout.LayoutParams(overlayWidth, overlayHeight).apply {
-                    startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+                    leftToLeft = ConstraintLayout.LayoutParams.PARENT_ID
                     topToTop = ConstraintLayout.LayoutParams.PARENT_ID
                     leftMargin = -container.paddingLeft - overshoot
                     topMargin = -container.paddingTop - overshoot
