@@ -88,13 +88,16 @@ class SquigglyProgress : Drawable() {
         linePaint.alpha = DISABLED_ALPHA
     }
 
-    var animate: Boolean = true
+    private var animateState: Boolean = true
+
+    var animate: Boolean
+        get() = animateState
         set(value) {
-            if (field == value) {
+            if (animateState == value) {
                 return
             }
-            field = value
-            if (field) {
+            animateState = value
+            if (animateState) {
                 lastFrameTime = SystemClock.uptimeMillis()
             }
             heightAnimator?.cancel()
@@ -122,6 +125,25 @@ class SquigglyProgress : Drawable() {
                     start()
                 }
         }
+
+    /**
+     * Set the wave state without the grow/flatten transition, for
+     * restoring state into a freshly inflated drawable: this drawable
+     * defaults to a full-height wave, so restoring a paused state
+     * through [animate] would visibly flatten over 550ms even though
+     * nothing was playing. Play/pause changes keep using [animate]
+     * and still transition.
+     */
+    fun setAnimateImmediately(value: Boolean) {
+        heightAnimator?.cancel()
+        heightAnimator = null
+        animateState = value
+        heightFraction = if (value) 1f else 0f
+        if (value) {
+            lastFrameTime = SystemClock.uptimeMillis()
+        }
+        invalidateSelf()
+    }
 
     override fun draw(canvas: Canvas) {
         if (animate) {

@@ -325,7 +325,13 @@ class MusicSlider @JvmOverloads constructor(
             }
             squigglyAnimate = previousState.squigglyAnimate
         }
-        (seekBar?.progressDrawable as? SquigglyProgress)?.animate = squigglyAnimate
+        // Snap, don't transition: a freshly inflated SquigglyProgress
+        // defaults to a full-height wave, so restoring a paused state
+        // through the animate setter would play the 550ms flatten
+        // animation on panel reopen / style switch. Play/pause changes
+        // still go through animateSquigglyProgress and transition.
+        (seekBar?.progressDrawable as? SquigglyProgress)
+            ?.setAnimateImmediately(squigglyAnimate)
         addView(internalView)
         setupInternalListener()
         if (style == ProgressBarStyle.Flat) invalidate()
