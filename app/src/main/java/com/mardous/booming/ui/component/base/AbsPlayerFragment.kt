@@ -218,13 +218,18 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             val appliedSongId = lastSchemeSongId
             val appliedIndex = lastSchemeQueueIndex
             val appliedNonce = lastRevealNonce
+            val appliedScheme = lastAppliedScheme
             val restartPosition = playerViewModel.position
             backgroundRestartIndex =
                 restartPosition.getIndexForPosition(restartPosition.current)
             backgroundRestartSongId =
                 playerViewModel.queue.getOrNull(restartPosition.current)?.id
                     ?: playerViewModel.currentSong.id
-            backgroundRestartNonce = playerViewModel.colorScheme.revealNonce
+            // From the counter, not the scheme: a repeat restart
+            // while an enhanced scheme was still generating bumps
+            // the counter without publishing, and the catch-up
+            // scheme will carry that nonce.
+            backgroundRestartNonce = playerViewModel.revealNonce
             backgroundChangedWhileAway = hasAppliedRealScheme && (
                 (appliedSongId != null && backgroundRestartSongId != -1L &&
                     appliedSongId != backgroundRestartSongId) ||
@@ -241,12 +246,30 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                         scheme.queueIndex == backgroundRestartIndex) &&
                     (appliedNonce == backgroundRestartNonce ||
                         scheme.revealNonce == backgroundRestartNonce)
+                // The flow first replays the scheme from before the
+                // background stop. When the song changed while away,
+                // that replay is neither the catch-up scheme nor a
+                // live navigation: it must not consume or disarm the
+                // suppression, or the real catch-up scheme arriving
+                // after it would reveal on reopen. It is still applied
+                // with suppression so a reveal left running from
+                // before the stop does not resume.
+                // The nonce is not compared: a repeat restart in the
+                // background bumps it on this same scheme before a
+                // later song change, and that bumped replay is still
+                // the old scheme, not a live navigation.
+                val isAppliedReplay = backgroundChangedWhileAway &&
+                    appliedScheme != null &&
+                    scheme.songId == appliedSongId &&
+                    scheme.queueIndex == appliedIndex &&
+                    isSameScheme(scheme, appliedScheme, ignoreTags = true)
                 val suppressReveal = backgroundSuppressArmed &&
-                    (!backgroundChangedWhileAway || matchesRestartState)
+                    (isAppliedReplay || !backgroundChangedWhileAway ||
+                        matchesRestartState)
                 applyColorScheme(scheme, suppressReveal)?.start()
-                if (suppressReveal) {
+                if (suppressReveal && !isAppliedReplay) {
                     backgroundSuppressArmed = false
-                } else if (backgroundSuppressArmed &&
+                } else if (backgroundSuppressArmed && !isAppliedReplay &&
                     scheme != PlayerColorScheme.Unspecified &&
                     scheme.songId != -1L &&
                     scheme.songId != backgroundRestartSongId &&

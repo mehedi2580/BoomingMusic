@@ -141,6 +141,31 @@ class PlayerViewModel(
     // avoids starting work that is already stale.
     private val schemeGeneration = AtomicLong(0L)
     private var schemeJob: Job? = null
+    // Guards every _colorScheme publish together with the reveal nonce
+    // counter. Scheme generation publishes from Dispatchers.Default
+    // while a repeat-one restart bumps the nonce from the player
+    // listener (main thread): without atomicity, a generation that
+    // read the nonce just before the bump would publish over the
+    // bumped scheme with the old nonce and the repeat reveal would
+    // be lost, and a bump that read the scheme just before a
+    // generation published would overwrite the new scheme with the
+    // old colors. The counter lives outside the scheme so a repeat
+    // that lands while a generation is still in flight (or while the
+    // current scheme is not enhanced) is still carried into the
+    // scheme that generation publishes.
+    private val schemeLock = Any()
+    private var revealNonceCounter: Long = 0L
+    // Mode of the latest scheme generation still in flight, if any.
+    // A repeat restart while an enhanced scheme is generating must
+    // not publish its nonce bump on the current non-enhanced scheme:
+    // the player would record the nonce, and the enhanced scheme
+    // publishing right after would no longer look like a restart.
+    // Leaving the bump unpublished lets that scheme carry it instead.
+    private var pendingSchemeMode: PlayerColorSchemeMode? = null
+
+    /** Current reveal nonce, including bumps not yet published on a scheme. */
+    val revealNonce: Long
+        get() = synchronized(schemeLock) { revealNonceCounter }
 
     // Genuine song transitions (next/previous, auto-advance, repeat-one)
     // counted so the player can tell them apart from playlist edits.
@@ -241,11 +266,25 @@ class PlayerViewModel(
                 playlistChangeIndex = -1
                 // Repeat-one restarts the same song at the same queue
                 // index, so no new scheme is generated. Bump the reveal
-                // nonce on the current enhanced scheme so the player
-                // runs its circular reveal again for the restarted song.
-                val scheme = colorScheme
-                if (scheme != PlayerColorScheme.Unspecified && scheme.mode.isEnhanced) {
-                    _colorScheme.value = scheme.copy(revealNonce = scheme.revealNonce + 1)
+                // nonce so the player runs its circular reveal again
+                // for the restarted song. The bump is published on the
+                // current scheme: for a non-enhanced scheme the player
+                // just records the new nonce without revealing, so a
+                // later switch to an enhanced mode does not mistake it
+                // for a song change. The one exception is an enhanced
+                // scheme still generating (see pendingSchemeMode):
+                // there the bump stays unpublished and that scheme
+                // carries it when it publishes (see schemeLock), so
+                // the restart still reveals.
+                synchronized(schemeLock) {
+                    val nonce = ++revealNonceCounter
+                    val scheme = colorScheme
+                    val pendingEnhanced = pendingSchemeMode?.isEnhanced == true
+                    if (scheme != PlayerColorScheme.Unspecified &&
+                        (scheme.mode.isEnhanced || !pendingEnhanced)
+                    ) {
+                        _colorScheme.value = scheme.copy(revealNonce = nonce)
+                    }
                 }
             }
         }
@@ -617,7 +656,13 @@ class PlayerViewModel(
         songId: Long = -1L,
         queueIndex: Int = -1
     ) {
-        val generation = schemeGeneration.incrementAndGet()
+        // Increment under the lock so a generation publishing on
+        // Dispatchers.Default either sees this request as newer and
+        // drops its scheme, or has already published before it.
+        val generation = synchronized(schemeLock) {
+            pendingSchemeMode = mode
+            schemeGeneration.incrementAndGet()
+        }
         schemeJob?.cancel()
         schemeJob = viewModelScope.launch(Dispatchers.Default) {
             if (generation != schemeGeneration.get()) return@launch
@@ -629,18 +674,30 @@ class PlayerViewModel(
                 // later switch to an enhanced mode for the current
                 // song looks like a song change and reveals even
                 // though the user only changed the style.
-                val existing = colorScheme
-                val taggedSongId = songId.takeIf { it != -1L } ?: existing.songId
-                val taggedIndex = queueIndex.takeIf { it != -1 }
-                    ?: existing.queueIndex
-                if ((taggedSongId != existing.songId ||
-                        taggedIndex != existing.queueIndex) &&
-                    generation == schemeGeneration.get()
-                ) {
-                    _colorScheme.value = existing.copy(
-                        songId = taggedSongId,
-                        queueIndex = taggedIndex
-                    )
+                synchronized(schemeLock) {
+                    // Re-read under the lock: a repeat restart may
+                    // have bumped the nonce (publishing a copy of
+                    // this scheme) since the check above, and that
+                    // bump must not be overwritten here.
+                    val existing = colorScheme
+                    val taggedSongId = songId.takeIf { it != -1L } ?: existing.songId
+                    val taggedIndex = queueIndex.takeIf { it != -1 }
+                        ?: existing.queueIndex
+                    if ((taggedSongId != existing.songId ||
+                            taggedIndex != existing.queueIndex ||
+                            existing.revealNonce != revealNonceCounter) &&
+                        generation == schemeGeneration.get() &&
+                        existing.mode == mode
+                    ) {
+                        _colorScheme.value = existing.copy(
+                            songId = taggedSongId,
+                            queueIndex = taggedIndex,
+                            revealNonce = revealNonceCounter
+                        )
+                    }
+                    if (generation == schemeGeneration.get()) {
+                        pendingSchemeMode = null
+                    }
                 }
                 return@launch
             }
@@ -648,18 +705,32 @@ class PlayerViewModel(
             val result = runCatching {
                 PlayerColorScheme.autoColorScheme(context, color, mode)
             }
-            // A newer request arrived while this scheme was generating:
-            // drop it instead of overwriting the newer song's scheme.
-            if (generation != schemeGeneration.get()) return@launch
             if (result.isSuccess) {
-                _colorScheme.value = result.getOrThrow().copy(
-                    songId = songId,
-                    queueIndex = queueIndex,
-                    // Keep the nonce monotonic across schemes; only a
-                    // repeat-one restart bumps it.
-                    revealNonce = colorScheme.revealNonce
-                )
+                synchronized(schemeLock) {
+                    // A newer request arrived while this scheme was
+                    // generating: drop it instead of overwriting the
+                    // newer song's scheme. The check and the publish
+                    // are atomic with the generation increment and
+                    // with repeat nonce bumps, so neither a newer
+                    // request nor a repeat restart can slip between
+                    // them and be overwritten. The nonce comes from
+                    // the counter, carrying any repeat that landed
+                    // while this scheme was generating.
+                    if (generation == schemeGeneration.get()) {
+                        pendingSchemeMode = null
+                        _colorScheme.value = result.getOrThrow().copy(
+                            songId = songId,
+                            queueIndex = queueIndex,
+                            revealNonce = revealNonceCounter
+                        )
+                    }
+                }
             } else if (result.isFailure) {
+                synchronized(schemeLock) {
+                    if (generation == schemeGeneration.get()) {
+                        pendingSchemeMode = null
+                    }
+                }
                 Log.e(TAG, "Failed to load color scheme", result.exceptionOrNull())
             }
         }
