@@ -658,7 +658,7 @@
     <string name="share_app_summary">You can help this app grow if you share it with friends.</string>
     <string name="send_invitation_message">Send invitation message</string>
     <string name="invitation_message_content">Hi. Check out Booming Music! The best app to listen local music on Android. You can download it from here: %s</string>
-    <string name="contributor_mehedi_description">Maintainer of this fork — progress bar styles and refinements.</string>
+    <string name="contributor_mehedi_description">Maintainer of this fork — Enhanced color styles, progress bar styles, and player refinements.</string>
     <string name="contributor_dawid_description">Core contributor and designer of several key app features.</string>
     <string name="contributor_ray_description">Contributed several exciting and key features.</string>
     <string name="contributor_ttop_description">The project\'s very first contributor and tester.</string>
@@ -1070,9 +1070,9 @@
     <string name="player_color_mode_vibrant_color_description">Tint background, text, and controls with the album color</string>
     <string name="player_color_mode_material_you_title">Material You</string>
     <string name="player_color_mode_material_you_description">Use Material You tones based on the album color</string>
-    <string name="player_color_mode_vibrant_color_enhanced_title">Vibrant Color Enhanced</string>
+    <string name="player_color_mode_vibrant_color_enhanced_title">Vibrant color enhanced</string>
     <string name="player_color_mode_vibrant_color_enhanced_description">Vibrant color with a circular reveal animation when the song changes</string>
-    <string name="player_color_mode_material_you_enhanced_title">Material You Enhanced</string>
+    <string name="player_color_mode_material_you_enhanced_title">Material You enhanced</string>
     <string name="player_color_mode_material_you_enhanced_description">Material You tones with a circular reveal animation when the song changes</string>
     <string name="player_color_mode_blur_title">Blur</string>
     <string name="player_color_mode_blur_description">Blurred background with Material You colors</string>

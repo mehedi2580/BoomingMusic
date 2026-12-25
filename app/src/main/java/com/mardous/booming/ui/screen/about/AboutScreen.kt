@@ -68,7 +68,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.booleanResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -79,14 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import androidx.preference.PreferenceManager
 import coil3.compose.AsyncImage
 import com.mardous.booming.App
 import com.mardous.booming.BuildConfig
 import com.mardous.booming.R
 import com.mardous.booming.core.model.about.AboutItemData
 import com.mardous.booming.core.model.about.loadTranslators
-import com.mardous.booming.data.model.network.NetworkFeature
 import com.mardous.booming.extensions.MIME_TYPE_PLAIN_TEXT
 import com.mardous.booming.extensions.languageFlagEmoji
 import com.mardous.booming.extensions.languageNameInEnglish
@@ -541,16 +538,9 @@ private enum class Contributor(
     val githubUser: String,
     // Bundled asset basename under assets/images/, when there is one. It
     // differs from the GitHub username, so it cannot be derived from it.
-    val avatarAsset: String? = null,
-    val avatarUrl: String? = null
+    val avatarAsset: String? = null
 ) {
-    Mehedi(
-        R.string.contributor_mehedi,
-        R.string.contributor_mehedi_description,
-        "mehedi2580",
-        // 48dp slot: request a small avatar instead of the full-size image.
-        avatarUrl = "https://github.com/mehedi2580.png?s=96"
-    ),
+    Mehedi(R.string.contributor_mehedi, R.string.contributor_mehedi_description, "mehedi2580", avatarAsset = "mehedi"),
     Dawid(R.string.contributor_dawid, R.string.contributor_dawid_description, "hackzy01", avatarAsset = "dawid"),
     Lenard(R.string.contributor_lenard, R.string.contributor_lenard_description, "lenardflx", avatarAsset = "lenard"),
     TTop(R.string.contributor_ttop, R.string.contributor_ttop_description, "TheTerminatorOfProgramming", avatarAsset = "ttop"),
@@ -568,14 +558,6 @@ private fun getAboutSections(
     val sendInvitationTitle = stringResource(R.string.send_invitation_message)
     val invitationMessage = stringResource(R.string.invitation_message_content, DOWNLOAD_URL)
 
-    // Remote avatars are a network feature: only fetch them when the master
-    // network switch is on (its default depends on the build flavor).
-    val networkFeaturesEnabled = PreferenceManager.getDefaultSharedPreferences(context)
-        .getBoolean(
-            NetworkFeature.NETWORK_FEATURES_KEY,
-            booleanResource(R.bool.network_features_enabled_by_default)
-        )
-
     fun openGithubProfile(username: String) {
         context.openUrl("https://github.com/$username")
     }
@@ -585,12 +567,8 @@ private fun getAboutSections(
             AboutItemData(
                 icon = {
                     AboutContributorImage(
-                        model = when {
-                            contributor.avatarUrl != null && networkFeaturesEnabled ->
-                                contributor.avatarUrl
-                            contributor.avatarAsset != null ->
-                                "file:///android_asset/images/${contributor.avatarAsset}.png"
-                            else -> null
+                        model = contributor.avatarAsset?.let {
+                            "file:///android_asset/images/$it.png"
                         },
                         modifier = Modifier.size(48.dp)
                     )
