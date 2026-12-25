@@ -29,8 +29,10 @@ import androidx.annotation.LayoutRes
 import androidx.annotation.MenuRes
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
+import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
@@ -55,17 +57,23 @@ import com.mardous.booming.ui.component.base.AbsMultiSelectAdapter
 import com.mardous.booming.ui.component.base.MediaEntryViewHolder
 import com.mardous.booming.ui.component.menu.OnClickMenu
 import com.mardous.booming.ui.screen.player.PlayerViewModel
+import androidx.preference.PreferenceManager
+import com.mardous.booming.util.IGNORE_MEDIA_STORE
 import com.mardous.booming.util.NOW_PLAYING_SCREEN
+import com.mardous.booming.util.USE_FOLDER_ART
 import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.Job
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.toBitmap
-import com.mardous.booming.core.model.PaletteColor
 import com.mardous.booming.core.palette.PaletteProcessor
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.resolveColor
+import com.mardous.booming.extensions.systemContrast
+import androidx.media3.common.Player
 import kotlinx.coroutines.flow.combine
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
@@ -90,12 +98,25 @@ open class SongAdapter(
         set(value) {
             field = value
             notifyDataSetChanged()
+            onDataSetReplaced()
         }
 
     // Currently playing song indicator state, driven by PlayerViewModel
     // while this adapter is attached to a RecyclerView.
     private var playingSongId: Long = -1L
     private var isPlayingNow: Boolean = false
+    private var isBufferingNow: Boolean = false
+    // Single resolved indicator row (duplicate copies stay
+    // unhighlighted); -1 = none / ended.
+    private var playingPosition: Int = -1
+    private var lastQueueIds: List<Long> = emptyList()
+    private var lastQueuePosition: Int = -1
+    private var lastQueueIndex: Int = -1
+    private val windowAttachListeners =
+        WeakHashMap<RecyclerView, View.OnAttachStateChangeListener>()
+    private var precomputeRunnable: Runnable? = null
+    private var precomputeRecyclerView: RecyclerView? = null
+    private val precomputeFailedKeys = mutableSetOf<HighlightCacheKey>()
     // Null = pending: in Material You / Vibrant (and Enhanced)
     // modes, while the new song's scheme is still being
     // generated and no cached/precomputed color is ready, the
@@ -129,7 +150,10 @@ open class SongAdapter(
         val mode: PlayerColorScheme.Mode,
         val background: Int,
         val rawDateModified: Long,
-        val isNightMode: Boolean
+        val isNightMode: Boolean,
+        val contrastBucket: Int,
+        val ignoreMediaStore: Boolean,
+        val useFolderArt: Boolean
     )
     private val attachedRecyclerViews: MutableSet<RecyclerView> =
         Collections.newSetFromMap(WeakHashMap())
@@ -144,47 +168,206 @@ open class SongAdapter(
     private val modeChangeListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == NOW_PLAYING_SCREEN ||
+                key == IGNORE_MEDIA_STORE ||
+                key == USE_FOLDER_ART ||
                 key == Preferences.getNowPlayingColorSchemeKey(
                     Preferences.nowPlayingScreen
                 )
             ) {
-                refreshHighlightColorForModeChange()
+                // Preference listeners can fire on a background
+                // thread (e.g. backup restore); the refresh
+                // touches views, so always hop to main.
+                activity.runOnUiThread {
+                    // Cover source may make a failed cover load
+                    // succeed now.
+                    precomputeFailedKeys.clear()
+                    refreshHighlightColorForModeChange()
+                }
             }
         }
 
-    private fun refreshHighlightColorForModeChange() {
-        // Schedule first: even if there is nothing to
-        // re-resolve yet, visible rows should precompute in
-        // the new mode instead of waiting for the next bind.
-        scheduleHighlightPrecompute()
-        val song = lastPlayingSong ?: return
-        val scheme = lastColorScheme ?: return
-        if (song.id != playingSongId) return
-        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
-            Preferences.nowPlayingScreen
-        )
-        val background = activity.surfaceColor()
-        val cacheKey = HighlightCacheKey(
-            song.id, preferredMode, background,
-            song.rawDateModified, activity.isNightMode
-        )
-        // New mode not ready yet: cached/precomputed color for
-        // that mode, or null (pending default) — never the
-        // old mode's color. Other modes resolve to exact blue
-        // directly, as their final color.
-        val newColor = resolveHighlightColor(
-            scheme, song.id, preferredMode, background
-        ) ?: highlightColorCache[cacheKey]
-        if (newColor != highlightColor) {
-            highlightColor = newColor
-            updatePlayingRows(song.id, song.id)
+/** Enhanced modes share their base mode's colors, so they share
+     * one cache family: toggling MaterialYou<->Enhanced (or
+     * Vibrant<->Enhanced) must hit the cache instead of blinking to
+     * the default color while an identical color "regenerates". */
+    private fun cacheMode(mode: PlayerColorScheme.Mode): PlayerColorScheme.Mode =
+        when (mode) {
+            PlayerColorScheme.Mode.MaterialYouEnhanced ->
+                PlayerColorScheme.Mode.MaterialYou
+            PlayerColorScheme.Mode.VibrantColorEnhanced ->
+                PlayerColorScheme.Mode.VibrantColor
+            else -> mode
+        }
+
+    private fun highlightCacheKey(
+        song: Song,
+        mode: PlayerColorScheme.Mode,
+        background: Int
+    ): HighlightCacheKey = HighlightCacheKey(
+        song.id, cacheMode(mode), background,
+        song.rawDateModified, activity.isNightMode,
+        // System contrast changes the generated scheme colors;
+        // without it in the key a contrast change served the stale
+        // pre-change color from cache.
+        (activity.systemContrast * 10).roundToInt(),
+        // Cover source changes which art (hence palette) a song
+        // resolves to; same keys the mini player caches by.
+        PreferenceManager.getDefaultSharedPreferences(activity)
+            .getBoolean(IGNORE_MEDIA_STORE, true),
+        PreferenceManager.getDefaultSharedPreferences(activity)
+            .getBoolean(USE_FOLDER_ART, false)
+    )
+
+    /** Insert with a strict cap. Evicts oldest first, never the
+     * current song's entry and never the entry just inserted (the
+     * old evict-before-insert could drop the just-precomputed
+     * neighbour when several inserts raced the cap). Re-inserting
+     * moves the entry to the newest end. */
+    private fun putHighlightCache(key: HighlightCacheKey, color: Int) {
+        highlightColorCache.remove(key)
+        while (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX) {
+            val victim = highlightColorCache.keys.firstOrNull {
+                it.songId != playingSongId && it != key
+            } ?: break
+            highlightColorCache.remove(victim)
+        }
+        highlightColorCache[key] = color
+    }
+
+    /** The single row that shows the indicator. Duplicate copies of
+     * the playing song used to all light up (match by id only). When
+     * the queue is exactly this list's songs in order, the queue
+     * position names the exact copy that was tapped; otherwise the
+     * first copy. */
+    private fun resolvePlayingPosition(songId: Long): Int {
+        if (songId == -1L) return -1
+        val songsInOrder = dataSet.mapIndexed { index, song -> index to song }
+        if (songsInOrder.map { it.second.id } == lastQueueIds) {
+            songsInOrder.getOrNull(lastQueuePosition)?.let { (position, song) ->
+                if (song.id == songId) return position
+            }
+        }
+        // Shuffle reorders the visual queue but not the
+        // structural timeline index: if this list holds exactly
+        // the queue's songs, the structural index still names
+        // the copy that was tapped.
+        if (songsInOrder.map { it.second.id }.sorted() ==
+            lastQueueIds.sorted()
+        ) {
+            songsInOrder.getOrNull(lastQueueIndex)?.let { (position, song) ->
+                if (song.id == songId) return position
+            }
+        }
+        return songsInOrder.firstOrNull { it.second.id == songId }?.first ?: -1
+    }
+
+    /** Re-resolve the indicator row after the data set changed
+     * under a playing song (playlist load, search results, folder
+     * change), so the highlight follows the song instead of staying
+     * glued to the old index. */
+    private fun onDataSetReplaced() {
+        if (playingSongId == -1L) return
+        val oldPosition = playingPosition
+        playingPosition = resolvePlayingPosition(playingSongId)
+        if (playingPosition != oldPosition) {
+            updatePlayingRows(playingSongId, playingSongId, oldPosition, playingPosition)
         }
         scheduleHighlightPrecompute()
     }
 
-    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
-        super.onAttachedToRecyclerView(recyclerView)
-        attachedRecyclerViews.add(recyclerView)
+    private fun checkedRowBackground(): Int =
+        activity.resolveColor(com.google.android.material.R.attr.colorSecondaryContainer)
+
+    /** Apply one atomic player-state emission. Ended (and not
+     * playing / not intending to play) clears the indicator instead
+     * of leaving the highlight on a finished song; IDLE with a
+     * current song is a pause and keeps it. Buffering is told apart
+     * from paused for TalkBack. */
+    private fun applyPlayingState(
+        queueIds: List<Long>,
+        queuePosition: Int,
+        queueIndex: Int,
+        song: Song,
+        isPlaying: Boolean,
+        scheme: PlayerColorScheme,
+        playbackState: Int,
+        playWhenReady: Boolean,
+        repaint: Boolean
+    ) {
+        lastQueueIds = queueIds
+        lastQueuePosition = queuePosition
+        lastQueueIndex = queueIndex
+        lastPlayingSong = song
+        lastColorScheme = scheme
+        // Natural queue end keeps playWhenReady=true, so ended
+        // is STATE_ENDED + not actually playing. The isPlaying
+        // guard keeps a normal song change from hiding the
+        // indicator.
+        val ended = playbackState == Player.STATE_ENDED && !isPlaying
+        val buffering = playbackState == Player.STATE_BUFFERING &&
+            playWhenReady && !isPlaying
+        val effectiveId = if (ended) -1L else song.id
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        val background = activity.surfaceColor()
+        val cacheKey = highlightCacheKey(song, preferredMode, background)
+        val resolvedColor = resolveHighlightColor(
+            scheme, song.id, preferredMode, background
+        )
+        if (resolvedColor != null &&
+            cacheMode(scheme.mode) == cacheMode(preferredMode) &&
+            scheme.songId == song.id
+        ) {
+            putHighlightCache(cacheKey, resolvedColor)
+        }
+        // Pending scheme: cached/precomputed real color, or null
+        // (default title/EQ color) — never blue interim in the
+        // theme modes, never the previous song's color. Other
+        // modes resolve to blue directly above, as final color.
+        val newColor = resolvedColor ?: highlightColorCache[cacheKey]
+        val newPosition = if (ended) -1 else resolvePlayingPosition(song.id)
+        if (effectiveId == playingSongId && isPlaying == isPlayingNow &&
+            buffering == isBufferingNow && newColor == highlightColor &&
+            newPosition == playingPosition
+        ) {
+            return
+        }
+        val oldId = playingSongId
+        val oldPosition = playingPosition
+        playingSongId = effectiveId
+        playingPosition = newPosition
+        isPlayingNow = isPlaying
+        isBufferingNow = buffering
+        highlightColor = newColor
+        if (repaint) {
+            updatePlayingRows(oldId, playingSongId, oldPosition, playingPosition)
+        }
+    }
+
+    /** Seed indicator state synchronously from the StateFlows'
+     * current values so the very first bind already paints the
+     * indicator instead of one frame without it. */
+    private fun seedPlayingState(playerViewModel: PlayerViewModel) {
+        val queueState = playerViewModel.queueStateFlow.value
+        applyPlayingState(
+            queueIds = queueState.queue.map { it.id },
+            queuePosition = queueState.position.current,
+            queueIndex = queueState.position
+                .getIndexForPosition(queueState.position.current),
+            song = queueState.queue.getOrNull(queueState.position.current)
+                ?: Song.emptySong,
+            isPlaying = playerViewModel.isPlaying,
+            scheme = playerViewModel.colorScheme,
+            playbackState = playerViewModel.playbackState,
+            playWhenReady = playerViewModel.playWhenReady,
+            repaint = false
+        )
+    }
+
+    /** Start collector + mode listener + precompute. Called when a
+     * RecyclerView is attached to the window; idempotent. */
+    private fun startIndicator(recyclerView: RecyclerView) {
         if (!modeListenerRegistered) {
             Preferences.registerOnSharedPreferenceChangeListener(
                 modeChangeListener
@@ -194,101 +377,170 @@ open class SongAdapter(
         if (playingStateJob?.isActive == true) {
             // Refresh the precompute scope: the first view may be
             // gone while this RecyclerView is still alive.
-            indicatorScope = recyclerView.findViewTreeLifecycleOwner()
-                ?.lifecycleScope ?: activity.lifecycleScope
-            // Mode may have changed while detached (listener
-            // was unregistered): re-resolve before repainting.
+            indicatorScope = indicatorScopeFor(recyclerView)
+            // Mode may have changed while detached (listener was
+            // unregistered): re-resolve before repainting.
             refreshHighlightColorForModeChange()
-            updatePlayingRows(playingSongId, playingSongId)
+            updatePlayingRows(
+                playingSongId, playingSongId, playingPosition, playingPosition
+            )
             scheduleHighlightPrecompute()
             return
         }
-        // Collect in the view's lifecycle when available so the
-        // collector dies with the fragment view even where the
-        // fragment never nulls the adapter; activity scope would
-        // leak one collector per visit to those screens.
-        val scope = recyclerView.findViewTreeLifecycleOwner()?.lifecycleScope
-            ?: activity.lifecycleScope
+        val scope = indicatorScopeFor(recyclerView)
         indicatorScope = scope
         val playerViewModel = activity.getViewModel<PlayerViewModel>()
+        val oldId = playingSongId
+        val oldPosition = playingPosition
+        seedPlayingState(playerViewModel)
         playingStateJob = scope.launch {
             combine(
-                playerViewModel.currentSongFlow,
+                playerViewModel.queueStateFlow,
                 playerViewModel.isPlayingFlow,
-                playerViewModel.colorSchemeFlow
-            ) { song, isPlaying, scheme -> Triple(song, isPlaying, scheme) }
-                .collect { (song, isPlaying, scheme) ->
-                    lastPlayingSong = song
-                    lastColorScheme = scheme
-                    val preferredMode = Preferences.getNowPlayingColorSchemeMode(
-                        Preferences.nowPlayingScreen
-                    )
-                    val background = activity.surfaceColor()
-                    val cacheKey = HighlightCacheKey(
-                        song.id, preferredMode, background,
-                        song.rawDateModified, activity.isNightMode
-                    )
-                    val resolvedColor = resolveHighlightColor(
-                        scheme, song.id, preferredMode, background
-                    )
-                    if (resolvedColor != null &&
-                        scheme.mode == preferredMode && scheme.songId == song.id
-                    ) {
-                        if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
-                            cacheKey !in highlightColorCache
-                        ) {
-                            // Evict only the oldest non-current
-                            // entry: clear-all wiped every
-                            // precomputed neighbour color.
-                            highlightColorCache.keys.firstOrNull {
-                                it.songId != song.id
-                            }?.let { highlightColorCache.remove(it) }
-                        }
-                        highlightColorCache[cacheKey] = resolvedColor
-                    }
-                    // Pending scheme: cached/precomputed real
-                    // color, or null (default title/EQ color)
-                    // if it is not ready yet — never blue
-                    // interim in the theme modes, and never
-                    // the previous song's color. Other modes
-                    // resolve to blue directly above, as
-                    // their final color.
-                    val newColor = resolvedColor
-                        ?: highlightColorCache[cacheKey]
-                    if (song.id == playingSongId && isPlaying == isPlayingNow &&
-                        newColor == highlightColor
-                    ) {
-                        return@collect
-                    }
-                    val oldId = playingSongId
-                    playingSongId = song.id
-                    isPlayingNow = isPlaying
-                    highlightColor = newColor
-                    updatePlayingRows(oldId, playingSongId)
-                }
+                playerViewModel.colorSchemeFlow,
+                playerViewModel.playbackStateFlow,
+                playerViewModel.playWhenReadyFlow
+            ) { queueState, isPlaying, scheme, playbackState, playWhenReady ->
+                applyPlayingState(
+                    queueIds = queueState.queue.map { it.id },
+                    queuePosition = queueState.position.current,
+                    queueIndex = queueState.position
+                        .getIndexForPosition(queueState.position.current),
+                    song = queueState.queue
+                        .getOrNull(queueState.position.current)
+                        ?: Song.emptySong,
+                    isPlaying = isPlaying,
+                    scheme = scheme,
+                    playbackState = playbackState,
+                    playWhenReady = playWhenReady,
+                    repaint = true
+                )
+            }.collect { }
+        }
+        // Rows bound before a window detach may show the state
+        // from before it; the collector's first emission
+        // dedupes against the seed, so repaint explicitly.
+        updatePlayingRows(oldId, playingSongId, oldPosition, playingPosition)
+        scheduleHighlightPrecompute()
+    }
+
+    private fun indicatorScopeFor(
+        recyclerView: RecyclerView
+    ): kotlinx.coroutines.CoroutineScope {
+        // Collect in the view's lifecycle when available so the
+        // collector dies with the fragment view; a destroyed owner
+        // (view recreated under the same RecyclerView) falls back
+        // to the activity scope instead of a dead scope that would
+        // silently never collect again.
+        val owner = recyclerView.findViewTreeLifecycleOwner()
+        return if (owner != null &&
+            owner.lifecycle.currentState != Lifecycle.State.DESTROYED
+        ) {
+            owner.lifecycleScope
+        } else {
+            activity.lifecycleScope
         }
     }
 
-    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
-        attachedRecyclerViews.remove(recyclerView)
-        if (attachedRecyclerViews.isEmpty()) {
-            playingStateJob?.cancel()
-            playingStateJob = null
-            indicatorScope = null
-            precomputeScheduled = false
-            precomputeJobs.values.forEach { it.cancel() }
-            precomputeJobs.clear()
-            // A job cancelled before its body dispatched never
-            // runs its finally; without this its dedupe key
-            // would block precompute for that song forever on
-            // a reused adapter instance.
-            precomputingKeys.clear()
-            if (modeListenerRegistered) {
-                Preferences.unregisterOnSharedPreferenceChangeListener(
-                    modeChangeListener
-                )
-                modeListenerRegistered = false
+    /** Stop collector + listener + precompute. Called when no
+     * attached RecyclerView is on the window any more: several
+     * screens never null the adapter, so adapter-detach alone
+     * never fired and each visit leaked the old adapter, its
+     * views and the mode listener. Window detach always fires. */
+    private fun stopIndicator() {
+        playingStateJob?.cancel()
+        playingStateJob = null
+        indicatorScope = null
+        precomputeScheduled = false
+        precomputeRunnable?.let { runnable ->
+            precomputeRecyclerView?.removeCallbacks(runnable)
+        }
+        precomputeRunnable = null
+        precomputeRecyclerView = null
+        precomputeJobs.values.forEach { it.cancel() }
+        precomputeJobs.clear()
+        // A job cancelled before its body dispatched never runs
+        // its finally; without this its dedupe key would block
+        // precompute for that song forever on a reused adapter.
+        precomputingKeys.clear()
+        if (modeListenerRegistered) {
+            Preferences.unregisterOnSharedPreferenceChangeListener(
+                modeChangeListener
+            )
+            modeListenerRegistered = false
+        }
+    }
+
+    private fun ensureWindowAttachListener(recyclerView: RecyclerView) {
+        if (windowAttachListeners.containsKey(recyclerView)) return
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                // Tab switch / returning to the screen: restart
+                // everything stopIndicator tore down.
+                startIndicator(recyclerView)
             }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                if (attachedRecyclerViews.none { it.isAttachedToWindow }) {
+                    stopIndicator()
+                }
+            }
+        }
+        windowAttachListeners[recyclerView] = listener
+        recyclerView.addOnAttachStateChangeListener(listener)
+    }
+
+private fun refreshHighlightColorForModeChange() {
+        if (activity.isDestroyed) return
+        // Schedule first: even if there is nothing to re-resolve
+        // yet, visible rows should precompute in the new mode
+        // instead of waiting for the next bind.
+        scheduleHighlightPrecompute()
+        val song = lastPlayingSong ?: return
+        val scheme = lastColorScheme ?: return
+        if (song.id != playingSongId) return
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        val background = activity.surfaceColor()
+        val cacheKey = highlightCacheKey(song, preferredMode, background)
+        // New mode not ready yet: cached/precomputed color for
+        // that mode family, or null (pending default) — never the
+        // old mode's color. Other modes resolve to exact blue
+        // directly, as their final color.
+        val newColor = resolveHighlightColor(
+            scheme, song.id, preferredMode, background
+        ) ?: highlightColorCache[cacheKey]
+        if (newColor != highlightColor) {
+            highlightColor = newColor
+            updatePlayingRows(
+                song.id, song.id, playingPosition, playingPosition
+            )
+        }
+        scheduleHighlightPrecompute()
+    }
+
+override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        attachedRecyclerViews.add(recyclerView)
+        ensureWindowAttachListener(recyclerView)
+        if (recyclerView.isAttachedToWindow) {
+            startIndicator(recyclerView)
+        } else if (playingStateJob?.isActive != true) {
+            // First bind can happen before the window attach:
+            // seed state now so it paints the indicator; the
+            // collector itself starts on window attach.
+            seedPlayingState(activity.getViewModel<PlayerViewModel>())
+        }
+    }
+
+override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        attachedRecyclerViews.remove(recyclerView)
+        windowAttachListeners.remove(recyclerView)?.let { listener ->
+            recyclerView.removeOnAttachStateChangeListener(listener)
+        }
+        if (attachedRecyclerViews.isEmpty()) {
+            stopIndicator()
         }
         super.onDetachedFromRecyclerView(recyclerView)
     }
@@ -303,13 +555,31 @@ open class SongAdapter(
      * cached/prefetched holder so it cannot scroll back in with
      * the stale color and EQ.
      */
-    private fun updatePlayingRows(oldId: Long, newId: Long) {
+/**
+     * Update the visible rows that lose/gain the indicator directly
+     * on their holders. notifyItemChanged on a visible row would
+     * run the item animator's change crossfade, drawing the
+     * old-colored title fading out over the new one — the overlap.
+     * Matching rows that are not visible still get a payload
+     * notify, which invalidates any cached/prefetched holder so it
+     * cannot scroll back in with the stale color and EQ. Only the
+     * single resolved playing row lights up; duplicate copies of
+     * the same song are repainted as non-current.
+     */
+    private fun updatePlayingRows(
+        oldId: Long,
+        newId: Long,
+        oldPosition: Int,
+        newPosition: Int
+    ) {
         // Never notify/bind mid-layout: defer to after the layout
         // pass. State is re-read on bind, so a deferred update
         // still paints the latest color.
         val computing = attachedRecyclerViews.firstOrNull { it.isComputingLayout }
         if (computing != null) {
-            computing.post { updatePlayingRows(oldId, newId) }
+            computing.post {
+                updatePlayingRows(oldId, newId, oldPosition, newPosition)
+            }
             return
         }
         val visiblePositions = mutableSetOf<Int>()
@@ -317,26 +587,42 @@ open class SongAdapter(
             for (i in 0 until recyclerView.childCount) {
                 val child = recyclerView.getChildAt(i)
                 if (child.layoutParams !is RecyclerView.LayoutParams) continue
-                val holder = try {
+                val rvHolder = try {
                     recyclerView.getChildViewHolder(child)
                 } catch (e: ClassCastException) {
                     // Non-holder overlay child (e.g. playlist drag
-                    // wrapper): not a song row, skip it.
+                    // overlay): not a song row, skip it.
                     continue
-                } as? ViewHolder ?: continue
-                if (holder.bindingAdapter !== this) continue
-                val position = holder.bindingAdapterPosition
+                }
+                // Playlist detail wraps this adapter in the drag
+                // wrapper: the RecyclerView holder is the wrapper's,
+                // not ours, so direct-bind (and precompute) silently
+                // skipped every row and updates fell back to payload
+                // notifies, which the item animator crossfades — the
+                // playlist overlap. Our holder is recovered from the
+                // itemView tag set in onCreateViewHolder; the wrapper
+                // holder still carries the real adapter position.
+                val holder = (rvHolder as? ViewHolder)
+                    ?: (child.tag as? ViewHolder) ?: continue
+                if (rvHolder is ViewHolder && rvHolder.bindingAdapter !== this) continue
+                val position = rvHolder.bindingAdapterPosition
                 if (position == RecyclerView.NO_POSITION) continue
                 visiblePositions.add(position)
                 val song = dataSet.getOrNull(position) ?: continue
-                if (song.id == oldId || song.id == newId) {
-                    bindPlayingIndicator(holder, song, isChecked(song))
+                if (position == oldPosition || position == newPosition ||
+                    song.id == oldId || song.id == newId
+                ) {
+                    bindPlayingIndicator(
+                        holder, song, isCheckedAt(position, song), position
+                    )
                 }
             }
         }
-        dataSet.forEachIndexed { index, item ->
-            if ((item.id == oldId || item.id == newId) &&
-                index !in visiblePositions
+        for (index in 0 until dataSet.size) {
+            if (index in visiblePositions) continue
+            val song = dataSet.getOrNull(index)
+            if (index == oldPosition || index == newPosition ||
+                (song != null && (song.id == oldId || song.id == newId))
             ) {
                 notifyItemChanged(index, PAYLOAD_PLAYING_STATE)
             }
@@ -355,6 +641,19 @@ open class SongAdapter(
      * then this resolves again with the matching scheme. Never
      * returns the previous song's color for a new song.
      */
+/**
+     * Highlight color follows the player color mode: Material You
+     * (and Enhanced) uses the Material You primary color, Vibrant
+     * (and Enhanced) uses the player title color (palette primary
+     * text color), every other mode uses blue. Adjusted so it stays
+     * readable against the list background in light and dark themes.
+     *
+     * Null means "scheme for this song not ready yet": the caller
+     * shows the cached color or the default color until it arrives.
+     * Never returns the previous song's color for a new song. An
+     * Enhanced scheme satisfies its base mode and vice versa (same
+     * colors), so toggling Enhanced does not blink.
+     */
     private fun resolveHighlightColor(
         scheme: PlayerColorScheme,
         songId: Long,
@@ -368,10 +667,11 @@ open class SongAdapter(
             PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
             else -> return FALLBACK_BLUE
         }
-        // Scheme generated for a previous song/mode (or not
-        // generated yet): its colors belong to that song, not
-        // this one.
-        if (scheme.mode != preferredMode || scheme.songId != songId) return null
+        if (cacheMode(scheme.mode) != cacheMode(preferredMode) ||
+            scheme.songId != songId
+        ) {
+            return null
+        }
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         // Exact fallback blue, matching the other blue paths;
         // only real scheme colors go through contrast adjustment.
@@ -388,6 +688,7 @@ open class SongAdapter(
         const val HIGHLIGHT_CACHE_MAX = 128
         const val PRECOMPUTE_DELAY_MS = 150L
         const val PRECOMPUTE_COVER_SIZE = 256
+        const val PRECOMPUTE_MAX_JOBS = 24
     }
 
     protected open fun createViewHolder(view: View, viewType: Int): ViewHolder {
@@ -396,7 +697,11 @@ open class SongAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val view: View = LayoutInflater.from(parent.context).inflate(itemLayoutRes, parent, false)
-        return createViewHolder(view, viewType)
+        val holder = createViewHolder(view, viewType)
+        // Recovered by updatePlayingRows/precompute when the
+        // playlist drag wrapper owns the RecyclerView holder.
+        view.tag = holder
+        return holder
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
@@ -405,9 +710,17 @@ open class SongAdapter(
             // reload or full rebind of the row.
             val song = dataSet.getOrNull(position)
             if (song != null) {
-                bindPlayingIndicator(holder, song, isChecked(song))
+                bindPlayingIndicator(
+                    holder, song, isCheckedAt(position, song), position
+                )
                 return
             }
+        }
+        if (payloads.contains(PAYLOAD_CHECKED_STATE)) {
+            // Checked toggle: full bind of this holder only, no
+            // item-animator crossfade ghost on the playing row.
+            onBindViewHolder(holder, position)
+            return
         }
         super.onBindViewHolder(holder, position, payloads)
     }
@@ -424,20 +737,31 @@ open class SongAdapter(
      * that replaced the Songs logic broke the Songs indicator
      * while Search/Queue kept working.
      */
-    private fun scheduleHighlightPrecompute() {
-        if (precomputeScheduled) return
-        val recyclerView = attachedRecyclerViews.firstOrNull() ?: return
-        precomputeScheduled = true
-        // Debounced: binds during a scroll keep arriving, so wait
-        // until the list settles instead of extracting palettes
-        // for every row that flies past.
-        recyclerView.postDelayed({
+private fun scheduleHighlightPrecompute() {
+        val recyclerView = attachedRecyclerViews
+            .firstOrNull { it.isAttachedToWindow }
+            ?: attachedRecyclerViews.firstOrNull() ?: return
+        // True debounce: remove the pending run and re-post, so a
+        // fling keeps pushing it back and it fires once the list
+        // settles. The old version only set a flag, so it fired
+        // every 150 ms throughout the fling and queued palette
+        // work for rows that had already flown past.
+        precomputeRunnable?.let { runnable ->
+            precomputeRecyclerView?.removeCallbacks(runnable)
+        }
+        val runnable = Runnable {
             precomputeScheduled = false
+            precomputeRunnable = null
+            precomputeRecyclerView = null
             precomputeVisibleHighlights()
-        }, PRECOMPUTE_DELAY_MS)
+        }
+        precomputeRunnable = runnable
+        precomputeRecyclerView = recyclerView
+        precomputeScheduled = true
+        recyclerView.postDelayed(runnable, PRECOMPUTE_DELAY_MS)
     }
 
-    private fun precomputeVisibleHighlights() {
+private fun precomputeVisibleHighlights() {
         val scope = indicatorScope ?: return
         val mode = Preferences.getNowPlayingColorSchemeMode(
             Preferences.nowPlayingScreen
@@ -457,13 +781,23 @@ open class SongAdapter(
             for (i in 0 until recyclerView.childCount) {
                 val child = recyclerView.getChildAt(i)
                 if (child.layoutParams !is RecyclerView.LayoutParams) continue
-                val holder = try {
+                val rvHolder = try {
                     recyclerView.getChildViewHolder(child)
                 } catch (e: ClassCastException) {
                     continue
-                } as? ViewHolder ?: continue
-                if (holder.bindingAdapter !== this) continue
-                val position = holder.bindingAdapterPosition
+                }
+                // Playlist detail wraps this adapter in the drag
+                // wrapper: the RecyclerView holder is the wrapper's,
+                // not ours, so direct-bind (and precompute) silently
+                // skipped every row and updates fell back to payload
+                // notifies, which the item animator crossfades — the
+                // playlist overlap. Our holder is recovered from the
+                // itemView tag set in onCreateViewHolder; the wrapper
+                // holder still carries the real adapter position.
+                val holder = (rvHolder as? ViewHolder)
+                    ?: (child.tag as? ViewHolder) ?: continue
+                if (rvHolder is ViewHolder && rvHolder.bindingAdapter !== this) continue
+                val position = rvHolder.bindingAdapterPosition
                 if (position != RecyclerView.NO_POSITION) {
                     visiblePositions.add(position)
                 }
@@ -471,27 +805,48 @@ open class SongAdapter(
         }
         if (visiblePositions.isEmpty()) return
         val from = (visiblePositions.min() - 2).coerceAtLeast(0)
-        val to = (visiblePositions.max() + 3).coerceAtMost(dataSet.size - 1)
+        val to = (visiblePositions.max() + 3)
+            .coerceAtMost(dataSet.size - 1)
+        val wantedKeys = mutableSetOf<HighlightCacheKey>()
         val seenIds = mutableSetOf<Long>()
         for (index in from..to) {
             val song = dataSet.getOrNull(index) ?: continue
             if (!seenIds.add(song.id)) continue
+            wantedKeys.add(highlightCacheKey(song, mode, background))
             precomputeHighlight(scope, song, mode, background)
+        }
+        // Cancel stale work for rows no longer near the viewport
+        // (fast scroll queued far more than could ever be used);
+        // the current song's job always survives.
+        val staleKeys = precomputeJobs.keys.filter { key ->
+            key !in wantedKeys && key.songId != playingSongId
+        }
+        staleKeys.forEach { key ->
+            precomputeJobs.remove(key)?.cancel()
+            precomputingKeys.remove(key)
         }
     }
 
-    private fun precomputeHighlight(
+private fun precomputeHighlight(
         scope: kotlinx.coroutines.CoroutineScope,
         song: Song,
         mode: PlayerColorScheme.Mode,
         background: Int
     ) {
         if (song.id == -1L) return
-        val cacheKey = HighlightCacheKey(
-            song.id, mode, background,
-            song.rawDateModified, activity.isNightMode
-        )
-        if (cacheKey in highlightColorCache || !precomputingKeys.add(cacheKey)) {
+        val cacheKey = highlightCacheKey(song, mode, background)
+        if (cacheKey in highlightColorCache ||
+            cacheKey in precomputeFailedKeys ||
+            !precomputingKeys.add(cacheKey)
+        ) {
+            return
+        }
+        // Cap the queue: a long fling must not accumulate unbounded
+        // palette jobs behind the semaphore.
+        if (precomputeJobs.size >= PRECOMPUTE_MAX_JOBS &&
+            song.id != playingSongId
+        ) {
+            precomputingKeys.remove(cacheKey)
             return
         }
         // LAZY + assign-then-start: the body could otherwise
@@ -503,25 +858,18 @@ open class SongAdapter(
                 val color = precomputeSemaphore.withPermit {
                     computeHighlightColor(song, mode, background)
                 }
-                if (color != null) {
-                    // No clear-all eviction from precompute: a
-                    // scrolling list would thrash the cache and
-                    // drop colors that are about to be used.
-                    // Evict only the oldest entry when full
-                    // (never the current song's), so a color
-                    // repainted below is always stored: an
-                    // unstored repaint would flip back to the
-                    // default color on the next collector
-                    // emission (e.g. play/pause) while the
-                    // scheme is still pending.
-                    if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
-                        cacheKey !in highlightColorCache
-                    ) {
-                        highlightColorCache.keys.firstOrNull {
-                            it.songId != playingSongId
-                        }?.let { highlightColorCache.remove(it) }
+                if (color == null) {
+                    // Cover failed to load: do not cache an
+                    // error-palette color (it would stick even
+                    // after the cover becomes readable) and do
+                    // not retry on every settle. The scheme path
+                    // still colors the row when the song plays.
+                    if (precomputeFailedKeys.size >= HIGHLIGHT_CACHE_MAX) {
+                        precomputeFailedKeys.clear()
                     }
-                    highlightColorCache[cacheKey] = color
+                    precomputeFailedKeys.add(cacheKey)
+                } else {
+                    putHighlightCache(cacheKey, color)
                     // The song became current before its color was
                     // ready and the row is showing the default
                     // color (pending): repaint with the real
@@ -529,12 +877,16 @@ open class SongAdapter(
                     // the scheme.
                     if (song.id == playingSongId &&
                         highlightColor == null &&
-                        Preferences.getNowPlayingColorSchemeMode(
-                            Preferences.nowPlayingScreen
-                        ) == mode
+                        cacheMode(
+                            Preferences.getNowPlayingColorSchemeMode(
+                                Preferences.nowPlayingScreen
+                            )
+                        ) == cacheMode(mode)
                     ) {
                         highlightColor = color
-                        updatePlayingRows(song.id, song.id)
+                        updatePlayingRows(
+                            song.id, song.id, playingPosition, playingPosition
+                        )
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -567,6 +919,13 @@ open class SongAdapter(
      * fails to load uses the error palette, matching the scheme
      * the player generates for a song without art.
      */
+/**
+     * The same highlight color [resolveHighlightColor] derives
+     * from a generated scheme, computed directly from the cover
+     * so it is ready before the song is played. Null when the
+     * cover cannot be loaded: an error-palette color is never
+     * cached as if it were the song's real color.
+     */
     private suspend fun computeHighlightColor(
         song: Song,
         mode: PlayerColorScheme.Mode,
@@ -578,13 +937,10 @@ open class SongAdapter(
                 .size(PRECOMPUTE_COVER_SIZE)
                 .build()
         )
-        val palette = if (result is SuccessResult) {
-            val bitmap = result.image.toBitmap()
-            if (bitmap.isRecycled) return null
-            PaletteProcessor.getPaletteColor(activity, bitmap)
-        } else {
-            PaletteColor.errorColor(activity)
-        }
+        if (result !is SuccessResult) return null
+        val bitmap = result.image.toBitmap()
+        if (bitmap.isRecycled) return null
+        val palette = PaletteProcessor.getPaletteColor(activity, bitmap)
         // Generate the exact scheme the player would generate
         // for this palette and resolve through the same path, so
         // the precomputed color is identical to the scheme color
@@ -594,10 +950,16 @@ open class SongAdapter(
         return resolveHighlightColor(scheme, song.id, mode, background)
     }
 
-    private fun adjustHighlightContrast(raw: Int, background: Int): Int {
+private fun adjustHighlightContrast(raw: Int, background: Int): Int {
+        // Exact blue is final and never adjusted.
+        if (raw == FALLBACK_BLUE) return raw
         var adjusted = raw
         var steps = 0
-        while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
+        // 4.5:1 (text contrast), not the old 3:1 which left
+        // titles washed out on some backgrounds.
+        while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
+            steps < 8
+        ) {
             adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
                 ColorUtils.blendARGB(adjusted, 0xFF000000.toInt(), 0.25f)
             } else {
@@ -608,34 +970,73 @@ open class SongAdapter(
         return adjusted
     }
 
-    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
-        val isCurrentSong = song.id != -1L && song.id == playingSongId
-        // While the theme color is pending (highlightColor
-        // null) the current song keeps the default title/EQ
-        // color; title + EQ recolor together when the real
-        // color arrives. Blue here is only the final color
-        // of the other modes.
-        val color = if (isCurrentSong) highlightColor else null
-        val titleColor = color ?: holder.defaultTitleColor
+private fun bindPlayingIndicator(
+        holder: ViewHolder,
+        song: Song,
+        isChecked: Boolean,
+        position: Int
+    ) {
+        val isCurrentSong = song.id != -1L && song.id == playingSongId &&
+            position == playingPosition
+        // While the theme color is pending (highlightColor null)
+        // the current song keeps the default title/EQ color;
+        // title + EQ recolor together when the real color
+        // arrives. Blue here is only the final color of the
+        // other modes.
+        val rawColor = if (isCurrentSong) highlightColor else null
+        // The row background the title actually sits on: palette
+        // card color when known, the dark scrim of the image
+        // layout, the checked-row container, else the surface
+        // the color was already adjusted against.
+        val rowBackground = when {
+            holder.paletteColorContainer != null ->
+                holder.paletteBackgroundColor
+            itemLayoutRes == R.layout.item_image_gradient -> 0xFF000000.toInt()
+            isChecked -> checkedRowBackground()
+            else -> null
+        }
+        val color = if (rawColor != null && rowBackground != null) {
+            adjustHighlightContrast(rawColor, rowBackground)
+        } else {
+            rawColor
+        }
+        // Non-current palette rows keep their palette title
+        // color; restoring the layout default there was the
+        // ColoredCard highlight being overwritten/reset wrongly.
+        val defaultColor = holder.palettePrimaryTextColor
+            ?: holder.defaultTitleColor
+        val titleColor = color ?: defaultColor
         titleColor?.let { holder.title?.setTextColor(it) }
-        holder.playingEq?.apply {
-            isVisible = isCurrentSong && !isChecked
-            contentDescription = when {
+        // State on the row itself for TalkBack; the EQ view is
+        // not a separate accessibility stop.
+        ViewCompat.setStateDescription(
+            holder.itemView,
+            when {
                 !isCurrentSong -> null
-                isPlayingNow -> "Now playing"
+                isPlayingNow -> activity.getString(R.string.now_playing)
+                isBufferingNow -> "Buffering"
                 else -> "Paused"
             }
+        )
+        holder.playingEq?.apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            // INVISIBLE, not GONE: the EQ slot is always reserved
+            // so the title/time/menu never shift when it appears.
+            visibility = if (isCurrentSong && !isChecked) {
+                View.VISIBLE
+            } else {
+                View.INVISIBLE
+            }
+            contentDescription = null
             if (isCurrentSong) {
                 setBarsColor(
-                    color ?: holder.defaultTitleColor
+                    color ?: defaultColor
                         ?: holder.text?.currentTextColor ?: 0
                 )
-                // Songs list own code: animate only while audio is
-                // actually playing. Paused, buffering and the
-                // song-change transition (isPlayingNow false
-                // until the new song really starts) settle to
-                // all-small bars instead of freezing mid-height;
-                // playback starting grows them back smoothly.
+                // Animate only while audio is actually playing.
+                // Paused, buffering and the song-change
+                // transition settle to all-small bars instead of
+                // freezing mid-height.
                 if (isPlayingNow) {
                     isAnimating = true
                 } else {
@@ -649,12 +1050,17 @@ open class SongAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val song: Song = dataSet[position]
-        val isChecked = isChecked(song)
+        val isChecked = isCheckedAt(position, song)
         holder.isActivated = isChecked
         holder.menu?.isGone = isChecked
         holder.title?.text = getSongTitle(song)
         holder.text?.text = getSongText(song)
-        bindPlayingIndicator(holder, song, isChecked)
+        holder.boundItemId = song.id
+        // Palette colors belong to the previous song on a
+        // recycled holder until the new cover loads.
+        holder.palettePrimaryTextColor = null
+        holder.paletteBackgroundColor = null
+        bindPlayingIndicator(holder, song, isChecked, position)
         // Check if imageContainer exists, so we can have a smooth transition without
         // CardView clipping, if it doesn't exist in current layout set transition name to image instead.
         if (holder.imageContainer != null) {
@@ -662,7 +1068,16 @@ open class SongAdapter(
         } else {
             holder.image?.transitionName = song.id.toString()
         }
-        holder.loadPaletteImage(song, DEFAULT_SONG_IMAGE)
+        // Palette load is async and overwrites the title color:
+        // re-apply the indicator after it lands so the playing
+        // highlight (ColoredCard) is never painted over.
+        holder.loadPaletteImage(song, DEFAULT_SONG_IMAGE) {
+            if (holder.boundItemId == song.id) {
+                bindPlayingIndicator(
+                    holder, song, isCheckedAt(position, song), position
+                )
+            }
+        }
         scheduleHighlightPrecompute()
     }
 

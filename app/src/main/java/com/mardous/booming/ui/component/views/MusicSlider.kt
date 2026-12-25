@@ -439,8 +439,17 @@ class MusicSlider @JvmOverloads constructor(
     override fun getContentDescription(): CharSequence? =
         if (hasExplicitLabel) sliderLabel else super.getContentDescription()
 
+    // Touch mode can flip without any focus change (first touch
+    // after keyboard use, first key press after touching), and
+    // the focus outline is drawn from isInTouchMode: without this
+    // it stayed stuck on while scrubbing a paused song, or only
+    // appeared at the next unrelated redraw after keyboard focus.
+    private val touchModeChangeListener =
+        android.view.ViewTreeObserver.OnTouchModeChangeListener { invalidate() }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        viewTreeObserver.addOnTouchModeChangeListener(touchModeChangeListener)
         if (!isInEditMode) {
             context.contentResolver.registerContentObserver(
                 Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
@@ -467,7 +476,16 @@ class MusicSlider @JvmOverloads constructor(
         if (!isInEditMode) {
             context.contentResolver.unregisterContentObserver(reduceMotionObserver)
         }
+        if (viewTreeObserver.isAlive) {
+            viewTreeObserver.removeOnTouchModeChangeListener(
+                touchModeChangeListener
+            )
+        }
         super.onDetachedFromWindow()
+        // No outline may survive detach: the internal view is
+        // dropped below, and a re-attached slider redraws the
+        // outline only if it really has keyboard focus again.
+        invalidate()
         if (isTrackingTouch) {
             // Detaching mid-drag (panel collapse, fragment removal)
             // cancels the touch without onStopTrackingTouch, so commit
@@ -773,7 +791,12 @@ class MusicSlider @JvmOverloads constructor(
 
     private fun drawFocusIndicator(canvas: Canvas) {
         val view = internalView ?: return
-        if (!view.hasFocus() || view.isInTouchMode) return
+        // Keyboard/D-pad focus only: never in touch mode (no ring
+        // while scrubbing, in any style), and never on a disabled
+        // slider, which can retain input focus while disabled.
+        if (!isEnabled || !view.isEnabled ||
+            !view.hasFocus() || view.isInTouchMode
+        ) return
         val density = resources.displayMetrics.density
         val baseColor = currentColor
         focusPaint.color = if (Color.alpha(baseColor) == 0) {

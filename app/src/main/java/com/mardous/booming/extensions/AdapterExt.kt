@@ -40,6 +40,8 @@ import kotlinx.coroutines.withContext
 
 private fun MediaEntryViewHolder.setColor(color: PaletteColor) {
     if (paletteColorContainer == null) return
+    palettePrimaryTextColor = color.primaryTextColor
+    paletteBackgroundColor = color.backgroundColor
 
     if (paletteColorContainer is CardView) {
         paletteColorContainer.setCardBackgroundColor(color.backgroundColor)
@@ -59,14 +61,23 @@ private fun MediaEntryViewHolder.setColor(color: PaletteColor) {
 fun MediaEntryViewHolder.loadPaletteImage(
     data: Any?,
     placeholderRes: Int,
-    builder: ImageRequest.Builder.() -> Unit = {}
-) =
+    builder: ImageRequest.Builder.() -> Unit = {},
+    onColorApplied: (() -> Unit)? = null
+) {
+    // Palette application is async: if the holder has been
+    // recycled to another item meanwhile, applying this item's
+    // palette (and the caller's re-apply) would paint the wrong
+    // row. Adapters that track boundItemId get that guard.
+    val boundIdAtLoad = boundItemId
     image?.load(data) {
         placeholderDrawableRes(itemView.context, placeholderRes)
         builder()
         listener(
             onError = { request, result ->
-                setColor(PaletteColor.errorColor(itemView.context))
+                if (boundItemId == boundIdAtLoad) {
+                    setColor(PaletteColor.errorColor(itemView.context))
+                    onColorApplied?.invoke()
+                }
             },
             onSuccess = { request, result ->
                 if (paletteColorContainer != null) {
@@ -77,11 +88,17 @@ fun MediaEntryViewHolder.loadPaletteImage(
                                 result.image.toBitmap()
                             )
                         }
-                        if (isActive) setColor(color)
+                        if (isActive && boundItemId == boundIdAtLoad) {
+                            setColor(color)
+                            // Lets the adapter re-apply the playing
+                            // highlight the palette just overwrote.
+                            onColorApplied?.invoke()
+                        }
                     }
                 }
             })
     }
+}
 
 var MediaEntryViewHolder.isActivated: Boolean
     get() = if (itemView is MaterialCardView) (itemView as MaterialCardView).isChecked else itemView.isActivated

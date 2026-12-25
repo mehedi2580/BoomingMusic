@@ -31,4 +31,15 @@
         android:background="@drawable/shadow_up_strong"
         tools:text="Song name"/>
 
+
+    <com.mardous.booming.ui.component.views.PlayingEqBarsView
+        android:id="@+id/playing_eq"
+        android:layout_width="28dp"
+        android:layout_height="24dp"
+        android:layout_gravity="top|start"
+        android:layout_margin="4dp"
+        android:background="@color/alpha_surface_container"
+        android:importantForAccessibility="no"
+        android:padding="3dp"
+        android:visibility="invisible" />
 </com.mardous.booming.ui.component.views.WidthFitSquareLayout>

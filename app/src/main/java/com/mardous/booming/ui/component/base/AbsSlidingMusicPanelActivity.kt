@@ -637,12 +637,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             bottomSheetBehavior.cancelPeekHeightAnimation()
             bottomSheetBehavior.peekHeight = (-bottomInsets).coerceAtLeast(0)
             panelState = STATE_COLLAPSED
-            // Already collapsed means no state callback fires, so
-            // take the mini player out of the touch/accessibility
-            // trees here instead of leaving it live off-screen
-            // (About/Queue destinations). While still settling from
-            // expanded (Queue opened from the player), onSlide and
-            // onPanelCollapsed own the fades instead.
+            // Take the mini player out of the touch/focus/
+            // accessibility trees right now, whatever the sheet is
+            // doing. Already collapsed means no state callback
+            // fires to do it; still settling (Queue opened from
+            // the expanded player, or the queue emptying under it)
+            // means the mini player may already have faded in and
+            // would otherwise stay live over the destination until
+            // the next onSlide. Only the mini player is touched
+            // here: while settling, onSlide and onPanelCollapsed
+            // still own the player/nav fades.
+            hideMiniPlayerImmediately()
             if (panelState == STATE_COLLAPSED) {
                 setMiniPlayerAlphaProgress(0f)
             }
@@ -993,6 +998,30 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         }
     }
 
+    /**
+     * Mini player only, no fades: GONE, unfocusable and out of the
+     * accessibility tree, effective immediately. Used when a
+     * destination (About/Queue/editor/play-info) or an empty queue
+     * hides the sheet, including mid-settle, where running the full
+     * slide-progress update would also kill the player/nav fades
+     * early. Showing it again goes through
+     * [setMiniPlayerAlphaProgress], which restores all three.
+     */
+    private fun hideMiniPlayerImmediately() {
+        miniPlayerFragment?.view?.let { miniPlayer ->
+            if (miniPlayer.hasFocus()) {
+                currentFocus?.clearFocus()
+            }
+            miniPlayer.isGone = true
+            miniPlayer.importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            if (miniPlayer is ViewGroup) {
+                miniPlayer.descendantFocusability =
+                    ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            }
+        }
+    }
+
     private fun setMiniPlayerAlphaProgress(progress: Float) {
         // Negative offsets (swipe-down dismiss past collapsed) used
         // to return early, leaving stale alpha/accessibility state
@@ -1009,10 +1038,20 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         // that first frame as hidden set the mini player GONE for
         // good — the sheet rose empty and nothing showed it again
         // until an unrelated queue emission (Settings after About).
+        // The destination/queue half of the check is what makes
+        // that return safe: setBottomNavVisibility clears
+        // isHiddenByDestination before the peek animation starts,
+        // so the mini player shows immediately on back.
+        // No state requirement: opening Queue from the expanded
+        // player settles through STATE_SETTLING with peekHeight
+        // already 0, and requiring STATE_COLLAPSED let onSlide
+        // un-gone/fade the mini player in over Queue for the whole
+        // settle, tappable enough to re-expand the player over it.
+        // The same applied to the queue emptying under an expanded
+        // or settling sheet.
         val sheetHidden = ::bottomSheetBehavior.isInitialized &&
             (bottomSheetBehavior.state == STATE_HIDDEN ||
-                (bottomSheetBehavior.state == STATE_COLLAPSED &&
-                    bottomSheetBehavior.peekHeight == 0 &&
+                (bottomSheetBehavior.peekHeight == 0 &&
                     (isHiddenByDestination || playerViewModel.queue.isEmpty())))
         // The mini player has fully faded by a slide offset of 0.2;
         // take it out of the touch and accessibility trees then, not
@@ -1622,9 +1661,20 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
     }
 
     private fun handleBackPress(): Boolean {
+        // Settling down to hidden (a hide destination just opened
+        // from the collapsed sheet, or the queue just emptied):
+        // the sheet is already leaving, so back belongs to
+        // navigation. Consuming it here only collapsed an
+        // already-collapsing sheet and made the user press back
+        // twice to leave About/Queue. Settling toward expanded
+        // still collapses, as does expanded/dragging.
+        val settlingToHidden = panelState == STATE_SETTLING &&
+            bottomSheetBehavior.peekHeight == 0 &&
+            (isHiddenByDestination || playerViewModel.queue.isEmpty())
         if (panelState == STATE_EXPANDED ||
             panelState == STATE_DRAGGING ||
-            (panelState == STATE_SETTLING && panelStateBefore != STATE_EXPANDED)) {
+            (panelState == STATE_SETTLING && panelStateBefore != STATE_EXPANDED &&
+                !settlingToHidden)) {
             collapsePanel()
             return true
         }
