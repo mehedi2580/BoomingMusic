@@ -185,7 +185,7 @@ class ImprovedShuffleOrder private constructor(
                 // it would be rejected (or crash) at the player.
                 // Rebuild a fresh order of the right length instead.
                 Log.w(TAG, "Discarding shuffle order length=${data.size}, expected=$length")
-                ImprovedShuffleOrder(
+                return ImprovedShuffleOrder(
                     firstIndex.coerceIn(0, maxOf(length - 1, 0)),
                     length,
                     Random(seed)

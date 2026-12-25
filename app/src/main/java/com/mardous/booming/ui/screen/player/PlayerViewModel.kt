@@ -1085,8 +1085,9 @@ class PlayerViewModel(
                 } finally {
                     // A completed job retained the captured Activity
                     // context for as long as the ViewModel lived.
+                    val thisJob = currentCoroutineContext()[Job]
                     synchronized(schemeLock) {
-                        if (schemeJob === currentCoroutineContext()[Job]) {
+                        if (schemeJob === thisJob) {
                             schemeJob = null
                         }
                     }

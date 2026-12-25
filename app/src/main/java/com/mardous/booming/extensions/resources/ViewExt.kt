@@ -454,7 +454,7 @@ private val navigationBarAnimators =
 
 private fun NavigationBarView.cancelNavigationBarAnimation() {
     navigationBarAnimators.remove(this)?.let { (animator, drawable) ->
-        animator.removeAllUpdateListeners()
+        (animator as? ValueAnimator)?.removeAllUpdateListeners()
         animator.removeAllListeners()
         animator.cancel()
         (parent as? ViewGroup)?.overlay?.remove(drawable)
@@ -656,7 +656,7 @@ private val peekHeightAnimators =
 
 fun BottomSheetBehavior<*>.cancelPeekHeightAnimation() {
     peekHeightAnimators.remove(this)?.apply {
-        removeAllUpdateListeners()
+        (this as? ValueAnimator)?.removeAllUpdateListeners()
         removeAllListeners()
         cancel()
     }

@@ -56,11 +56,20 @@ import kotlin.math.roundToInt
  * assumes start == left); the relayout restart can still occur
  * there.
  */
-class MarqueeTextView @JvmOverloads constructor(
-    context: Context,
-    attrs: AttributeSet? = null,
-    defStyleAttr: Int = com.google.android.material.R.attr.materialTextViewStyle
-) : MaterialTextView(context, attrs, defStyleAttr) {
+class MarqueeTextView : MaterialTextView {
+
+    // Delegate to MaterialTextView's own constructors so its
+    // default style attribute is used; that attribute is not
+    // exposed in the Material library's public R class.
+    constructor(context: Context) : super(context)
+
+    constructor(context: Context, attrs: AttributeSet?) : super(context, attrs)
+
+    constructor(
+        context: Context,
+        attrs: AttributeSet?,
+        defStyleAttr: Int
+    ) : super(context, attrs, defStyleAttr)
 
     /** False until [init] has run; guards virtual calls from super. */
     private var initialized: Boolean = false
@@ -85,6 +94,12 @@ class MarqueeTextView @JvmOverloads constructor(
 
     /** Cached animator duration scale; refreshed in [updateRunning]. */
     private var cachedAnimatorScale: Float = 1f
+
+    /**
+     * Last aggregated visibility reported by the framework.
+     * Tracked here because View's getter for it is not public API.
+     */
+    private var aggregatedVisible: Boolean = false
 
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         doFrame(frameTimeNanos)
@@ -171,6 +186,7 @@ class MarqueeTextView @JvmOverloads constructor(
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
+        aggregatedVisible = isVisible
         if (initialized) updateRunning()
     }
 
@@ -249,7 +265,7 @@ class MarqueeTextView @JvmOverloads constructor(
     private fun updateRunning() {
         cachedAnimatorScale = animatorDurationScale()
         val shouldRun = initialized && needsMarquee &&
-            isAttachedToWindow && isAggregatedVisible && hasWindowFocus() &&
+            isAttachedToWindow && aggregatedVisible && hasWindowFocus() &&
             (isSelected || isFocused) && cachedAnimatorScale != 0f
         if (shouldRun && !running) {
             running = true
