@@ -14,9 +14,20 @@ than the original with extra options and refinements.
 
 ## What's in this fork
 
+- **Enhanced color styles** — Vibrant Color Enhanced and Material You
+  Enhanced player color modes. On song change, the new color spreads in a
+  smooth circular reveal from the play button. Available in the Default
+  and Plain player styles (Material You Enhanced also in M3 and Expressive).
 - **Progress bar style** — choose Default, Flat, or Squiggly in
-  Settings → Now Playing. All three are the same thickness as the original.
-- **Sleep timer** — sliders restyled to match the volume slider.
+  Settings → Now Playing. All three are the same thickness as the original,
+  with keyboard and TalkBack seek support.
+- **Sleep timer** — sliders restyled to match the volume slider, so the
+  ends are no longer cut off.
+- **Mini player fixes** — song title and artist no longer blink, jump, or
+  overlap on song change or shuffle, and toggling shuffle no longer
+  changes the playing song or restarts it.
+- **Cover and queue fixes** — no cover blink on shuffle, and queue
+  reordering no longer shows the wrong song.
 - **Fork credit** — maintainer shown in the app's About screen.
 
 More improvements will be added over time.
