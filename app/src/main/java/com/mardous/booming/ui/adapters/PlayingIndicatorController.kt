@@ -5,7 +5,6 @@ import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import androidx.recyclerview.widget.RecyclerView
@@ -47,11 +46,19 @@ fun playingIndicatorState(
     isPlaying: Boolean,
     playWhenReady: Boolean
 ): PlayingIndicatorState = when {
-    // Ended (or idle/stopped): the song is no longer active, so
-    // the row must not keep looking paused forever.
-    playbackState == Player.STATE_ENDED ||
-        playbackState == Player.STATE_IDLE -> PlayingIndicatorState.NONE
+    // Actually rendering audio wins over a stale playbackState:
+    // playbackStateFlow starts at STATE_IDLE and is only synced
+    // on controller connect / play-state events, so checking
+    // IDLE first hid the indicator entirely (no color, no EQ)
+    // even while the mini player showed the song playing.
     isPlaying -> PlayingIndicatorState.PLAYING
+    // Ended: the song is no longer active, so the row must not
+    // keep looking paused forever. IDLE with a current song is
+    // treated as paused below instead of hiding the indicator:
+    // a cleared queue already yields no current song (NONE at
+    // the call site), and IDLE is also the flow's initial value
+    // before the first controller sync.
+    playbackState == Player.STATE_ENDED -> PlayingIndicatorState.NONE
     // Intent to play but no audio yet: buffering. The bars keep
     // animating instead of freezing like a pause.
     playWhenReady -> PlayingIndicatorState.BUFFERING
@@ -149,8 +156,15 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
             updateRows(snapshot.songId, snapshot.songId)
             return
         }
-        val lifecycleScope = recyclerView.findViewTreeLifecycleOwner()?.lifecycleScope
-            ?: activity.lifecycleScope
+        // Activity scope, not the RecyclerView's view-tree owner:
+        // onAttachedToRecyclerView runs before the fragment view
+        // is attached to the window, where findViewTreeLifecycleOwner
+        // can resolve to a not-yet-started or already-destroyed
+        // view lifecycle; a job launched there never collects and
+        // the indicator stays dead for the adapter's whole life.
+        // Detach cancels the job, so the activity scope cannot leak
+        // past the adapter's attachment.
+        val lifecycleScope = activity.lifecycleScope
         scope = lifecycleScope
         val playerViewModel = activity.getViewModel<PlayerViewModel>()
         stateJob = lifecycleScope.launch {
@@ -193,6 +207,12 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
             }.collect { newSnapshot ->
                 if (newSnapshot == snapshot) {
                     scheduleFallbackColor()
+                    // Rows may have been (re)bound since this
+                    // snapshot was applied (data set reload, view
+                    // recreation) without the snapshot changing;
+                    // re-apply it to the current row instead of
+                    // assuming it is already painted.
+                    updateRows(newSnapshot.songId, newSnapshot.songId)
                     return@collect
                 }
                 val oldId = snapshot.songId
@@ -217,6 +237,12 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
             fallbackJob?.cancel()
             fallbackJob = null
             fallbackSongId = -1L
+            fallbackAppliedSongId = -1L
+            // Drop the stale snapshot: on re-attach the collector
+            // re-emits the current state, and rows bound before
+            // that first emission must not paint a song that is
+            // no longer current.
+            snapshot = PlayingIndicatorSnapshot()
             scope = null
         }
     }
@@ -270,7 +296,12 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
         val (first, counts) = occurrenceInfo(ids)
         val firstOccurrence = first[current.songId] ?: return false
         val copies = counts[current.songId] ?: 0
-        if (copies <= 1) return position == firstOccurrence
+        // Single copy: the row id already matched the current
+        // song, so it is the current row. Requiring the position
+        // to equal the cached first-occurrence index made the
+        // indicator vanish whenever the adapter's cached id list
+        // was stale relative to the rows actually bound.
+        if (copies <= 1) return true
         if (ids.size == current.queueSongIds.size &&
             copies == current.queueSongIds.count { it == current.songId } &&
             current.queueTimelineIndex in ids.indices &&
@@ -343,7 +374,7 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
             computing.post { updateRows(oldId, newId) }
             return
         }
-        val visiblePositions = mutableSetOf<Int>()
+        val boundPositions = mutableSetOf<Int>()
         for (recyclerView in attachedRecyclerViews.toList()) {
             for (i in 0 until recyclerView.childCount) {
                 val child = recyclerView.getChildAt(i)
@@ -358,18 +389,21 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
                 val typedHolder = holder as? VH ?: continue
                 val position = holder.bindingAdapterPosition
                 if (position == RecyclerView.NO_POSITION) continue
-                visiblePositions.add(position)
                 val rowId = dataSetIds().getOrNull(position) ?: continue
                 // -1 marks non-song rows (Search/File): never mass
                 // notify them when the queue empties/refills.
                 if (rowId != -1L && (rowId == oldId || rowId == newId)) {
                     bindIndicator(typedHolder, position)
+                    boundPositions.add(position)
                 }
             }
         }
+        // Every matching row that was not directly bound above
+        // (off-screen, cached, or skipped by a holder check) gets
+        // a payload notify so it cannot keep a stale indicator.
         dataSetIds().forEachIndexed { index, id ->
             if (id != -1L && (id == oldId || id == newId) &&
-                index !in visiblePositions
+                index !in boundPositions
             ) {
                 adapter.notifyItemChanged(index, PAYLOAD_PLAYING_STATE)
             }
