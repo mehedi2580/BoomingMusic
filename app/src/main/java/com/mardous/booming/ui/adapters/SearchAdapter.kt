@@ -49,64 +49,17 @@ import com.mardous.booming.extensions.media.songInfo
 import com.mardous.booming.ui.ISearchCallback
 import com.mardous.booming.ui.component.base.AbsMultiSelectAdapter
 import com.mardous.booming.ui.component.menu.OnClickMenu
-import com.mardous.booming.ui.component.views.PlayingEqBarsView
 import kotlin.properties.Delegates
 import kotlin.reflect.KProperty
 
 class SearchAdapter(
-    private val activity: FragmentActivity,
+    activity: FragmentActivity,
     dataSet: List<Any>,
     private val callback: ISearchCallback? = null
 ) : AbsMultiSelectAdapter<SearchAdapter.ViewHolder, Song>(activity, R.menu.menu_media_selection) {
 
-    private var cachedDataSetIds: List<Long>? = null
-
     var dataSet by Delegates.observable(dataSet) { _: KProperty<*>, _: List<Any>, _: List<Any> ->
-        cachedDataSetIds = null
         notifyDataSetChanged()
-    }
-
-    private fun dataSetIds(): List<Long> = cachedDataSetIds
-        ?: dataSet.map { (it as? Song)?.id ?: -1L }.also { cachedDataSetIds = it }
-
-    private val playingIndicator: PlayingIndicatorController<ViewHolder> =
-        PlayingIndicatorController(
-        activity = activity,
-        adapter = this,
-        dataSetIds = { dataSetIds() },
-        bindIndicator = { holder, position -> bindPlayingIndicator(holder, position) }
-    )
-
-    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
-        super.onAttachedToRecyclerView(recyclerView)
-        playingIndicator.onAttached(recyclerView)
-    }
-
-    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
-        playingIndicator.onDetached(recyclerView)
-        super.onDetachedFromRecyclerView(recyclerView)
-    }
-
-    private fun bindPlayingIndicator(holder: ViewHolder, position: Int) {
-        val song = dataSet.getOrNull(position) as? Song
-        if (song == null) {
-            playingIndicator.bindInactive(
-                holder.title, holder.playingEq, holder.defaultTitleColor
-            )
-        } else {
-            playingIndicator.bind(
-                position, song.id, isChecked(song),
-                holder.title, holder.playingEq, holder.defaultTitleColor
-            )
-        }
-    }
-
-    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
-        if (payloads.contains(PlayingIndicatorController.PAYLOAD_PLAYING_STATE)) {
-            bindPlayingIndicator(holder, position)
-            return
-        }
-        super.onBindViewHolder(holder, position, payloads)
     }
 
     override fun getIdentifier(position: Int): Song? {
@@ -189,10 +142,6 @@ class SearchAdapter(
 
             else -> holder.title?.text = dataSet[position].toString()
         }
-        // Song rows get the playing indicator; every other row
-        // type clears it so a recycled holder cannot keep the
-        // previous song's color/EQ.
-        bindPlayingIndicator(holder, position)
     }
 
     override fun getItemCount(): Int {
@@ -206,8 +155,6 @@ class SearchAdapter(
         val title: TextView? = itemView.findViewById(R.id.title)
         val text: TextView? = itemView.findViewById(R.id.text)
         val menu: View? = itemView.findViewById(R.id.menu)
-        val playingEq: PlayingEqBarsView? = itemView.findViewById(R.id.playing_eq)
-        val defaultTitleColor: Int? = title?.currentTextColor
 
         init {
             itemView.setOnClickListener(this)
