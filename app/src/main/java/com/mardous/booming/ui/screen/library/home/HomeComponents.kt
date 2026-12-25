@@ -182,6 +182,10 @@ private fun HomeActionButton(
 @Composable
 fun SuggestionSection(
     suggestion: Suggestion,
+    currentSongId: Long,
+    currentAlbumId: Long,
+    songTitleColor: Int?,
+    albumTitleColor: Int?,
     onSongItemClick: (List<Song>, Int) -> Unit,
     onItemClick: (Any) -> Unit,
     onPlayAlbumClick: (Album) -> Unit,
@@ -249,6 +253,8 @@ fun SuggestionSection(
             ContentType.RecentAlbums,
             ContentType.TopAlbums -> AlbumCarousel(
                 albums = suggestion.items.filterIsInstance<Album>(),
+                currentAlbumId = currentAlbumId,
+                albumTitleColor = albumTitleColor,
                 onAlbumClick = { onItemClick(it) },
                 onPlayClick = { onPlayAlbumClick(it) }
             )
@@ -267,6 +273,8 @@ fun SuggestionSection(
                 if (isLandscape) {
                     ForYouHorizontalGrid(
                         songs = suggestion.items.filterIsInstance<Song>(),
+                        currentSongId = currentSongId,
+                        songTitleColor = songTitleColor,
                         onItemClick = onSongItemClick,
                         onShuffleClick = onShuffleClick
                     )
@@ -282,6 +290,8 @@ fun SuggestionSection(
             ContentType.NotRecentlyPlayed -> {
                 ForgottenTracksGrid(
                     songs = suggestion.items.filterIsInstance<Song>(),
+                    currentSongId = currentSongId,
+                    songTitleColor = songTitleColor,
                     onItemClick = onSongItemClick
                 )
             }
@@ -294,6 +304,8 @@ fun SuggestionSection(
 @Composable
 private fun AlbumCarousel(
     albums: List<Album>,
+    currentAlbumId: Long,
+    albumTitleColor: Int?,
     onAlbumClick: (Album) -> Unit,
     onPlayClick: (Album) -> Unit
 ) {
@@ -313,6 +325,8 @@ private fun AlbumCarousel(
         AlbumCarouselItem(
             album = album,
             isCurrentItem = index == carouselState.currentItem,
+            isCurrentAlbum = album.id == currentAlbumId,
+            titleColor = albumTitleColor,
             onClick = { onAlbumClick(album) },
             onPlayClick = { onPlayClick(album) },
             modifier = Modifier
@@ -327,6 +341,8 @@ private fun AlbumCarousel(
 private fun AlbumCarouselItem(
     album: Album,
     isCurrentItem: Boolean,
+    isCurrentAlbum: Boolean,
+    titleColor: Int?,
     onClick: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -371,7 +387,18 @@ private fun AlbumCarouselItem(
                                 Text(
                                     text = album.name,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White,
+                                    // Current album's name in the
+                                    // Home title color (theme
+                                    // color, or blue in other
+                                    // modes); artist stays white,
+                                    // like the lists.
+                                    color = if (isCurrentAlbum &&
+                                        titleColor != null
+                                    ) {
+                                        Color(titleColor)
+                                    } else {
+                                        Color.White
+                                    },
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -401,6 +428,8 @@ private fun AlbumCarouselItem(
 @Composable
 private fun ForYouHorizontalGrid(
     songs: List<Song>,
+    currentSongId: Long,
+    songTitleColor: Int?,
     onItemClick: (List<Song>, Int) -> Unit,
     onShuffleClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -424,6 +453,8 @@ private fun ForYouHorizontalGrid(
                     onItemClick(songs, index)
                 },
                 song = song,
+                isCurrentSong = song.id == currentSongId,
+                titleColor = songTitleColor,
                 modifier = Modifier.width(200.dp)
             )
         }
@@ -595,6 +626,8 @@ private fun SongBentoTile(
 @Composable
 private fun ForgottenTracksGrid(
     songs: List<Song>,
+    currentSongId: Long,
+    songTitleColor: Int?,
     onItemClick: (List<Song>, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -609,6 +642,8 @@ private fun ForgottenTracksGrid(
             HorizontalGridItem(
                 onClick = { onItemClick(songs, index) },
                 song = item,
+                isCurrentSong = item.id == currentSongId,
+                titleColor = songTitleColor,
                 modifier = Modifier.width(200.dp)
             )
         }
@@ -619,6 +654,8 @@ private fun ForgottenTracksGrid(
 private fun HorizontalGridItem(
     onClick: () -> Unit,
     song: Song,
+    isCurrentSong: Boolean,
+    titleColor: Int?,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -644,6 +681,16 @@ private fun HorizontalGridItem(
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyMedium,
+                    // Current song's title in the Home title
+                    // color (theme color, or blue in other
+                    // modes); artist keeps the default color,
+                    // like the lists. Unspecified preserves
+                    // the card's own content color exactly.
+                    color = if (isCurrentSong && titleColor != null) {
+                        Color(titleColor)
+                    } else {
+                        Color.Unspecified
+                    },
                     fontWeight = FontWeight.SemiBold,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 1
