@@ -279,9 +279,11 @@ open class SongAdapter(
         // this one.
         if (scheme.mode != preferredMode || scheme.songId != songId) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
-        val color = if (usable) raw else FALLBACK_BLUE
+        // Exact fallback blue, matching the other blue paths;
+        // only real scheme colors go through contrast adjustment.
+        if (!usable) return FALLBACK_BLUE
         val background = activity.surfaceColor()
-        var adjusted = color
+        var adjusted = raw
         var steps = 0
         while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
             adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
@@ -295,8 +297,8 @@ open class SongAdapter(
     }
 
     private companion object {
-        // Vibrant Azure Blue (#0077F5)
-        const val FALLBACK_BLUE = 0xFF0077F5.toInt()
+        // Fallback blue (#55B7FE)
+        const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         const val PAYLOAD_PLAYING_STATE = "playing_state"
         const val FALLBACK_COLOR_DELAY_MS = 1500L
     }

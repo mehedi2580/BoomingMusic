@@ -25,9 +25,9 @@ class PlayingEqBarsView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        // Vibrant Azure Blue (#0077F5); bind overrides this with
+        // Fallback blue (#55B7FE); bind overrides this with
         // the resolved highlight color before the row is drawn.
-        color = 0xFF0077F5.toInt()
+        color = 0xFF55B7FE.toInt()
         style = Paint.Style.FILL
     }
     private val rect = RectF()
