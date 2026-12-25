@@ -54,14 +54,34 @@ class NowPlayingScreenPreferenceDialog : DialogFragment(), ViewPager.OnPageChang
 
     private var viewPagerPosition = 0
 
+    // Picks made in this dialog session, per style. Nothing is
+    // written to preferences until OK: Cancel (or dismissing)
+    // discards every pick, and merely opening/paging the dialog
+    // writes nothing. Previously the spinners saved on selection
+    // (including the programmatic selection on open), so Cancel
+    // did not cancel the color mode or transition at all.
+    private val pendingColorSchemes =
+        mutableMapOf<NowPlayingScreen, PlayerColorSchemeMode>()
+    private val pendingTransitions =
+        mutableMapOf<NowPlayingScreen, PlayerTransition>()
+
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         _binding = PreferenceDialogNowPlayingScreenBinding.inflate(layoutInflater)
+        restorePendingState(savedInstanceState)
 
         viewPagerAdapter = NowPlayingScreenAdapter(requireContext())
         binding.nowPlayingScreenViewPager.adapter = viewPagerAdapter
         binding.nowPlayingScreenViewPager.addOnPageChangeListener(this)
         binding.nowPlayingScreenViewPager.pageMargin = 32.dp(resources)
-        binding.nowPlayingScreenViewPager.currentItem = Preferences.nowPlayingScreen.ordinal
+        // Start on the current style (or the page restored after
+        // rotation). viewPagerPosition must match from the start:
+        // it used to stay 0 until a page change, so OK without
+        // paging silently switched to the first style and the
+        // spinners wrote that style's preferences on open.
+        if (savedInstanceState == null) {
+            viewPagerPosition = Preferences.nowPlayingScreen.ordinal
+        }
+        binding.nowPlayingScreenViewPager.currentItem = viewPagerPosition
 
         colorSchemeAdapter = ColorSchemeAdapter(requireContext(), mutableListOf())
         binding.colorScheme.setAdapter(colorSchemeAdapter)
@@ -74,8 +94,10 @@ class NowPlayingScreenPreferenceDialog : DialogFragment(), ViewPager.OnPageChang
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val currentItem = NowPlayingScreen.entries.getOrNull(viewPagerPosition)
                 val selectedTransition = transitionAdapter?.transitions?.getOrNull(position)
-                if (currentItem != null && selectedTransition != null) {
-                    Preferences.setNowPlayingTransition(currentItem, selectedTransition)
+                if (currentItem != null && selectedTransition != null &&
+                    currentItem.supportedTransitions.contains(selectedTransition)
+                ) {
+                    pendingTransitions[currentItem] = selectedTransition
                 }
             }
 
@@ -88,6 +110,15 @@ class NowPlayingScreenPreferenceDialog : DialogFragment(), ViewPager.OnPageChang
             .setTitle(R.string.now_playing_screen_title)
             .setView(binding.root)
             .setPositiveButton(android.R.string.ok) { _: DialogInterface, _: Int ->
+                // Apply every pick made in this session, then the
+                // style itself, so the player recreates with the
+                // new color mode already in place.
+                pendingColorSchemes.forEach { (screen, scheme) ->
+                    Preferences.setNowPlayingColorSchemeMode(screen, scheme)
+                }
+                pendingTransitions.forEach { (screen, transition) ->
+                    Preferences.setNowPlayingTransition(screen, transition)
+                }
                 Preferences.nowPlayingScreen = NowPlayingScreen.entries[viewPagerPosition]
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -112,19 +143,70 @@ class NowPlayingScreenPreferenceDialog : DialogFragment(), ViewPager.OnPageChang
         val currentItem = NowPlayingScreen.entries.getOrNull(viewPagerPosition)
         if (currentItem != null) {
             val selectedScheme = colorSchemeAdapter?.schemes?.getOrNull(position)
-            if (selectedScheme != null) {
-                Preferences.setNowPlayingColorSchemeMode(currentItem, selectedScheme)
+            if (selectedScheme != null &&
+                currentItem.supportedColorSchemes.contains(selectedScheme)
+            ) {
+                pendingColorSchemes[currentItem] = selectedScheme
             }
         }
     }
 
     override fun onNothingSelected(parent: AdapterView<*>?) {}
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_VIEW_PAGER_POSITION, viewPagerPosition)
+        outState.putStringArray(
+            STATE_PENDING_SCHEMES,
+            pendingColorSchemes.map { (screen, scheme) ->
+                "${screen.name}:${scheme.name}"
+            }.toTypedArray()
+        )
+        outState.putStringArray(
+            STATE_PENDING_TRANSITIONS,
+            pendingTransitions.map { (screen, transition) ->
+                "${screen.name}:${transition.name}"
+            }.toTypedArray()
+        )
+    }
+
+    private fun restorePendingState(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) return
+        viewPagerPosition = savedInstanceState
+            .getInt(STATE_VIEW_PAGER_POSITION, 0)
+            .coerceIn(0, NowPlayingScreen.entries.lastIndex)
+        savedInstanceState.getStringArray(STATE_PENDING_SCHEMES)
+            ?.forEach { entry ->
+                val (screenName, schemeName) = entry.split(":", limit = 2)
+                    .takeIf { it.size == 2 } ?: return@forEach
+                val screen = NowPlayingScreen.entries
+                    .firstOrNull { it.name == screenName } ?: return@forEach
+                val scheme = PlayerColorSchemeMode.entries
+                    .firstOrNull { it.name == schemeName } ?: return@forEach
+                if (screen.supportedColorSchemes.contains(scheme)) {
+                    pendingColorSchemes[screen] = scheme
+                }
+            }
+        savedInstanceState.getStringArray(STATE_PENDING_TRANSITIONS)
+            ?.forEach { entry ->
+                val (screenName, transitionName) = entry.split(":", limit = 2)
+                    .takeIf { it.size == 2 } ?: return@forEach
+                val screen = NowPlayingScreen.entries
+                    .firstOrNull { it.name == screenName } ?: return@forEach
+                val transition = PlayerTransition.entries
+                    .firstOrNull { it.name == transitionName } ?: return@forEach
+                if (screen.supportedTransitions.contains(transition)) {
+                    pendingTransitions[screen] = transition
+                }
+            }
+    }
+
     private fun updateColorScheme() {
         val currentItem = NowPlayingScreen.entries.getOrNull(viewPagerPosition)
         if (currentItem != null) {
             val supportedSchemes = currentItem.supportedColorSchemes
-            val selectedScheme = Preferences.getNowPlayingColorSchemeMode(currentItem)
+            val selectedScheme = pendingColorSchemes[currentItem]
+                ?: Preferences.getNowPlayingColorSchemeMode(currentItem)
             colorSchemeAdapter?.submitList(supportedSchemes)
             binding.colorScheme.isEnabled = supportedSchemes.size > 1
             binding.colorScheme.setSelection(supportedSchemes.indexOf(selectedScheme))
@@ -135,11 +217,18 @@ class NowPlayingScreenPreferenceDialog : DialogFragment(), ViewPager.OnPageChang
         val currentItem = NowPlayingScreen.entries.getOrNull(viewPagerPosition)
         if (currentItem != null) {
             val supportedTransitions = currentItem.supportedTransitions
-            val selectedTransition = Preferences.getNowPlayingTransition(currentItem)
+            val selectedTransition = pendingTransitions[currentItem]
+                ?: Preferences.getNowPlayingTransition(currentItem)
             transitionAdapter?.submitList(supportedTransitions)
             binding.transition.isEnabled = supportedTransitions.size > 1
             binding.transition.setSelection(supportedTransitions.indexOf(selectedTransition))
         }
+    }
+
+    private companion object {
+        const val STATE_VIEW_PAGER_POSITION = "view_pager_position"
+        const val STATE_PENDING_SCHEMES = "pending_color_schemes"
+        const val STATE_PENDING_TRANSITIONS = "pending_transitions"
     }
 
     private class NowPlayingScreenAdapter(private val context: Context) : PagerAdapter() {

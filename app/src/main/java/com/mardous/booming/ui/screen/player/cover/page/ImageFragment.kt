@@ -140,6 +140,27 @@ class ImageFragment : Fragment() {
         }
     }
 
+    /**
+     * Metadata for this page's song changed in place (same id):
+     * reload the cover and palette instead of keeping the old art
+     * until the page is recreated.
+     */
+    fun refreshSong(newSong: Song) {
+        if (!::song.isInitialized) return
+        if (song.id == newSong.id &&
+            song.albumId == newSong.albumId &&
+            song.rawDateModified == newSong.rawDateModified &&
+            song.title == newSong.title
+        ) {
+            return
+        }
+        song = newSong
+        isColorReady = false
+        if (albumCover != null) {
+            loadAlbumCover()
+        }
+    }
+
     fun receivePalette(paletteReceiver: ColorReceiver, request: Int) {
         if (isColorReady) {
             paletteReceiver.onColorReady(color, request)

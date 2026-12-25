@@ -21,6 +21,7 @@ import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -129,6 +130,15 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     // while its data set changes (dataSetChanged/populate) fall in
     // this window and likewise must not seek.
     private var applyingQueueUpdate = false
+    // User is dragging the pager: queue emissions must not yank it
+    // back to the current page mid-swipe.
+    private var pagerScrollState = ViewPager.SCROLL_STATE_IDLE
+    // Lyrics show/hide requested while the previous animation was
+    // still running (e.g. collapse during show): applied when it
+    // ends instead of being dropped, which left lyrics up over the
+    // collapsed player.
+    private var pendingLyricsVisible: Boolean? = null
+    private var pendingLyricsPermanent: Boolean = false
 
     private fun ViewPager.setCurrentItemProgrammatically(item: Int, smoothScroll: Boolean) {
         programmaticSelectionDepth++
@@ -151,6 +161,16 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         Preferences.registerOnSharedPreferenceChangeListener(this)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Rotation without view recreation (configChanges) left the
+        // portrait carousel layout/transformer in landscape and
+        // vice versa.
+        if (_binding != null) {
+            applyCurrentTransition()
+        }
+    }
+
     override fun onDestinationChanged(
         controller: NavController,
         destination: NavDestination,
@@ -168,7 +188,10 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         if (nps.supportsCarouselEffect && Preferences.isCarouselEffect && !resources.isLandscape) {
             val metrics = resources.displayMetrics
             val ratio = metrics.heightPixels.toFloat() / metrics.widthPixels.toFloat()
-            val padding = if (ratio >= 1.777f) 40 else 100
+            // dp, not raw px: 40px was a sliver on high-density
+            // screens and a third of the width on low-density ones.
+            val paddingDp = if (ratio >= 1.777f) 40 else 100
+            val padding = (paddingDp * metrics.density).toInt()
             viewPager.clipToPadding = false
             viewPager.setPadding(padding, 0, padding, 0)
             viewPager.pageMargin = 0
@@ -220,7 +243,17 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
                         pager.adapter =
                             AlbumCoverPagerAdapter(parentFragmentManager, queue)
                         applyCurrentTransition()
-                    } else if (!adapter.hasSameSongs(queue)) {
+                    } else if (adapter.hasSameSongs(queue) &&
+                        adapter.hasSameMetadata(queue)
+                    ) {
+                        // Same queue re-emitted (MediaStore scan, play
+                        // count, favorite toggle): settling the pager
+                        // again yanked it out of an in-progress swipe
+                        // and re-requested the scheme for nothing.
+                        return@let
+                    } else if (!adapter.hasSameSongs(queue) ||
+                        !adapter.hasSameMetadata(queue)
+                    ) {
                         // Reuse the adapter and move the existing page
                         // fragments to their new positions instead of
                         // replacing the adapter: replacing it destroyed
@@ -237,16 +270,23 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
                         // The view may have been destroyed (and a new
                         // pager created) before this pre-draw fires.
                         if (_binding?.viewPager !== pager) return@doOnPreDraw
-                        suppressPositionAnimation = false
-                        applyingQueueUpdate = false
                         val itemCount = pager.adapter?.count ?: 0
                         // Never coerce an invalid current position
                         // (undefined, or past a shrunken queue) into
                         // page 0 and select it: that selection was
                         // read as a swipe and seeked to the first
-                        // song. Wait for a valid position emission.
+                        // song. Wait for a valid position emission,
+                        // keeping the suppress/applying flags set
+                        // until then: clearing them here let the
+                        // later valid position smooth-scroll from
+                        // page 0 across every cover in between.
                         val target = playerViewModel.position.current
-                        if (target in 0 until itemCount) {
+                        if (target !in 0 until itemCount) {
+                            return@doOnPreDraw
+                        }
+                        suppressPositionAnimation = false
+                        applyingQueueUpdate = false
+                        if (pagerScrollState != ViewPager.SCROLL_STATE_DRAGGING) {
                             if (pager.currentItem != target) {
                                 pager.setCurrentItemProgrammatically(target, false)
                             }
@@ -271,6 +311,16 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
                     val itemCount = adapter?.count ?: 0
                     if (adapter != null &&
                         position.current in 0 until itemCount &&
+                        pager.currentItem == position.current &&
+                        adapter.hasSameSongs(playerViewModel.queue)
+                    ) {
+                        // Valid target already showing: release the
+                        // suppress flags kept for it.
+                        suppressPositionAnimation = false
+                        applyingQueueUpdate = false
+                    }
+                    if (adapter != null &&
+                        position.current in 0 until itemCount &&
                         pager.currentItem != position.current
                     ) {
                         // A position change that is not a song change
@@ -289,15 +339,34 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
                         }
                         val sameSong = adapter.songIdAt(pager.currentItem) ==
                             adapter.songIdAt(position.current)
-                        val animate = !suppressPositionAnimation && !sameSong
+                        // Far moves (queue tap, shuffle landing far
+                        // away) jump instead of smooth-scrolling
+                        // through the whole queue: the scroll flashed
+                        // covers and janked on large queues.
+                        val distance = kotlin.math.abs(
+                            position.current - pager.currentItem
+                        )
+                        val animate = !suppressPositionAnimation &&
+                            !sameSong && distance <= 2 &&
+                            pagerScrollState != ViewPager.SCROLL_STATE_DRAGGING
                         pager.setCurrentItemProgrammatically(position.current, animate)
+                        // A valid target has now been applied; the
+                        // suppress flag kept for it (see the queue
+                        // collector) must not eat the next genuine
+                        // swipe animation.
+                        suppressPositionAnimation = false
+                        applyingQueueUpdate = false
                     }
                 }
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
-            playerViewModel.isPlayingFlow.collect {
-                activity?.keepScreenOn(isShowLyricsOnCover && isLyricsViewVisible)
+            playerViewModel.isPlayingFlow.collect { isPlaying ->
+                // Pausing must release the screen-on flag; the old
+                // collector ignored the value and kept it on.
+                activity?.keepScreenOn(
+                    isPlaying && isShowLyricsOnCover && isLyricsViewVisible
+                )
             }
         }
     }
@@ -323,7 +392,9 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {}
-    override fun onPageScrollStateChanged(state: Int) {}
+    override fun onPageScrollStateChanged(state: Int) {
+        pagerScrollState = state
+    }
     override fun onPageSelected(position: Int) {
         currentPosition = position
         val current = playerViewModel.position.current
@@ -374,6 +445,10 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     override fun onDestroyView() {
+        if (isLyricsViewVisible) {
+            activity?.keepScreenOn(false)
+        }
+        pendingLyricsVisible = null
         gesturesController?.release()
         gesturesController = null
         // Invalidate any palette still in flight and drop the
@@ -398,7 +473,13 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     fun toggleLyrics() {
-        if (_binding == null || isAnimatingLyrics) return
+        if (_binding == null) return
+        if (isAnimatingLyrics) {
+            // Queue the toggle instead of dropping it.
+            pendingLyricsVisible = !(pendingLyricsVisible ?: isShowLyricsOnCover)
+            pendingLyricsPermanent = true
+            return
+        }
         if (isShowLyricsOnCover) {
             hideLyrics(true)
         } else {
@@ -406,11 +487,26 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         }
     }
 
+    private fun applyPendingLyrics() {
+        val visible = pendingLyricsVisible ?: return
+        pendingLyricsVisible = null
+        if (visible) {
+            showLyrics(true)
+        } else {
+            hideLyrics(pendingLyricsPermanent)
+        }
+        pendingLyricsPermanent = false
+    }
+
     fun showLyrics(isForced: Boolean = false) {
         if (_binding == null || !isAllowedToLoadLyrics ||
-            (!isShowLyricsOnCover && !isForced) || isAnimatingLyrics
+            (!isShowLyricsOnCover && !isForced)
         )
             return
+        if (isAnimatingLyrics) {
+            pendingLyricsVisible = true
+            return
+        }
 
         isAnimatingLyrics = true
 
@@ -424,6 +520,7 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
             _binding?.viewPager?.isInvisible = true
             isAnimatingLyrics = false
             it.removeAllListeners()
+            applyPendingLyrics()
         }
         animatorSet.doOnStart {
             coverLyricsFragment?.let { fragment ->
@@ -442,7 +539,14 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     fun hideLyrics(isPermanent: Boolean = false) {
-        if (_binding == null || !isShowLyricsOnCover || isAnimatingLyrics) return
+        if (_binding == null || !isShowLyricsOnCover) return
+        if (isAnimatingLyrics) {
+            // Collapse during the show animation dropped this hide
+            // and left lyrics up over the mini player.
+            pendingLyricsVisible = false
+            pendingLyricsPermanent = isPermanent
+            return
+        }
 
         isAnimatingLyrics = true
 
@@ -470,6 +574,7 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
             _binding?.coverLyricsFragment?.isVisible = false
             isAnimatingLyrics = false
             it.removeAllListeners()
+            applyPendingLyrics()
         }
         callbacks?.onLyricsVisibilityChange(animatorSet, false)
         animatorSet.start()
@@ -547,6 +652,23 @@ class AlbumCoverPagerAdapter(fm: FragmentManager, private var dataSet: List<Song
             dataSet.indices.all { dataSet[it].id == songs[it].id }
 
     /**
+     * Same entries with the same displayed metadata. A metadata edit
+     * (title/album/art) keeps the id order, so [hasSameSongs] alone
+     * left the old cover/title up until the next queue change.
+     */
+    fun hasSameMetadata(songs: List<Song>): Boolean =
+        dataSet.size == songs.size &&
+            dataSet.indices.all {
+                val old = dataSet[it]
+                val new = songs[it]
+                old.title == new.title &&
+                    old.albumId == new.albumId &&
+                    old.albumName == new.albumName &&
+                    old.artistName == new.artistName &&
+                    old.rawDateModified == new.rawDateModified
+            }
+
+    /**
      * Applies a reordered/replaced queue in place, moving existing
      * page fragments to their songs' new positions so the visible
      * cover is never destroyed and recreated (the shuffle-toggle
@@ -555,21 +677,32 @@ class AlbumCoverPagerAdapter(fm: FragmentManager, private var dataSet: List<Song
      * to the exact current position afterwards.
      */
     fun updateData(newDataSet: List<Song>) {
-        val unusedNewPositions = newDataSet.indices.toMutableSet()
-        val oldToNew = mutableMapOf<Int, Int>()
+        // Map-based matching: scanning the unused set per old entry
+        // was O(n^2) on the main thread and froze shuffle/reorder
+        // with a 5-10k queue. Duplicates still match by occurrence
+        // order via a per-id queue of new positions.
+        val newPositionsById = HashMap<Long, ArrayDeque<Int>>()
+        newDataSet.forEachIndexed { newPosition, song ->
+            newPositionsById.getOrPut(song.id) { ArrayDeque() }
+                .addLast(newPosition)
+        }
+        val oldToNew = HashMap<Int, Int>()
         dataSet.forEachIndexed { oldPosition, song ->
-            val newPosition = unusedNewPositions.firstOrNull {
-                newDataSet[it].id == song.id
-            }
-            if (newPosition != null) {
-                unusedNewPositions.remove(newPosition)
-                oldToNew[oldPosition] = newPosition
+            val candidates = newPositionsById[song.id]
+            if (!candidates.isNullOrEmpty()) {
+                oldToNew[oldPosition] = candidates.removeFirst()
             }
         }
         // A pending palette receiver was registered for a position
         // in the old order; it no longer means that song.
         currentPaletteReceiver = null
         currentColorReceiverPosition = -1
+        // Existing pages keep their fragment (and its loaded cover);
+        // refresh any whose song metadata changed in place.
+        oldToNew.forEach { (oldPosition, newPosition) ->
+            (getFragment(oldPosition) as? ImageFragment)
+                ?.refreshSong(newDataSet[newPosition])
+        }
         remappedPositions = remapFragments(oldToNew, newDataSet.size)
         dataSet = newDataSet
         isRemapping = true

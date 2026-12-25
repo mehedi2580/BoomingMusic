@@ -806,6 +806,7 @@
     <string name="squiggly_seek_bar_title">Squiggly seek bar</string>
     <string name="squiggly_seek_bar_summary">Enable a wavy seek bar instead of the default slider.</string>
     <string name="progress_bar_style_title">Progress bar style</string>
+    <string name="playback_progress">Playback progress</string>
     <string name="progress_bar_style_default">Default</string>
     <string name="progress_bar_style_flat">Flat</string>
     <string name="progress_bar_style_squiggly">Squiggly</string>
@@ -1069,9 +1070,9 @@
     <string name="player_color_mode_vibrant_color_description">Tint background, text, and controls with the album color</string>
     <string name="player_color_mode_material_you_title">Material You</string>
     <string name="player_color_mode_material_you_description">Use Material You tones based on the album color</string>
-    <string name="player_color_mode_vibrant_color_enhanced_title">Vibrant Color Enhanced</string>
+    <string name="player_color_mode_vibrant_color_enhanced_title">Vibrant color enhanced</string>
     <string name="player_color_mode_vibrant_color_enhanced_description">Vibrant color with a circular reveal animation when the song changes</string>
-    <string name="player_color_mode_material_you_enhanced_title">Material You Enhanced</string>
+    <string name="player_color_mode_material_you_enhanced_title">Material You enhanced</string>
     <string name="player_color_mode_material_you_enhanced_description">Material You tones with a circular reveal animation when the song changes</string>
     <string name="player_color_mode_blur_title">Blur</string>
     <string name="player_color_mode_blur_description">Blurred background with Material You colors</string>

@@ -62,7 +62,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -84,6 +86,8 @@ class PlayerViewModel(
 
     val queueFlow = queueStateHolder.queue
     val queue get() = queueFlow.value
+    /** Queue + position as one atomic value (no stale-index window). */
+    val queueStateFlow = queueStateHolder.state
     val positionFlow = queueStateHolder.position
     val position get() = positionFlow.value
     val shuffleModeFlow = queueStateHolder.shuffleMode
@@ -108,6 +112,13 @@ class PlayerViewModel(
     private val _isPlayingFlow = MutableStateFlow(false)
     val isPlayingFlow = _isPlayingFlow.asStateFlow()
     val isPlaying get() = _isPlayingFlow.value
+
+    // Intent to play, separate from actually rendering audio: while
+    // buffering playWhenReady is true but isPlaying is false, and
+    // the play/pause button must pause (not call play() again).
+    private val _playWhenReadyFlow = MutableStateFlow(false)
+    val playWhenReadyFlow = _playWhenReadyFlow.asStateFlow()
+    val playWhenReady get() = _playWhenReadyFlow.value
 
     private val _progressFlow = MutableStateFlow(C.TIME_UNSET)
     val progressFlow = _progressFlow.asStateFlow()
@@ -233,25 +244,82 @@ class PlayerViewModel(
     var playlistChangeTransitionCount: Long = -1L
         private set
 
+    // Latest open-queue request wins: rapid album taps launched
+    // overlapping IO conversions and whichever finished last (not
+    // the last tapped) replaced the queue. A request made before
+    // the controller connected is kept and replayed on connect
+    // instead of being silently dropped.
+    private data class PendingOpenQueue(
+        val queue: List<Song>,
+        val position: Int,
+        val startPlaying: Boolean,
+        val shuffleMode: OpenShuffleMode
+    )
+    private var pendingOpenQueue: PendingOpenQueue? = null
+    private var openQueueJob: Job? = null
+    private val openQueueGeneration = AtomicLong(0L)
+
     private val _shuffleOperationState = MutableStateFlow(ShuffleOperationState())
     val shuffleOperationState = _shuffleOperationState.asStateFlow()
 
     private val _stopAfterPosition = Channel<Pair<String?, Boolean>>(Channel.BUFFERED)
     val stopAfterPosition = _stopAfterPosition.receiveAsFlow()
 
+    init {
+        viewModelScope.launch {
+            queueFlow.collect { queue ->
+                if (queue.isEmpty()) {
+                    // Last song removed / queue cleared: drop the old
+                    // scheme, progress and play state instead of
+                    // leaving the removed song's colors and position
+                    // up as a ghost until the next queue arrives.
+                    synchronized(schemeLock) {
+                        schemeGeneration.incrementAndGet()
+                        schemeJob?.cancel()
+                        schemeJob = null
+                        pendingSchemeMode = null
+                        lastSchemeRequestKey = null
+                        lastSchemeRequestPublished = false
+                        _colorScheme.value = PlayerColorScheme.Unspecified
+                    }
+                    _progressFlow.value = C.TIME_UNSET
+                    _durationFlow.value = C.TIME_UNSET
+                    _playWhenReadyFlow.value = false
+                    setIsPlaying(false)
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
         progressObserver.stop()
+        schemeJob?.cancel()
+        schemeJob = null
     }
 
     fun setMediaController(mediaController: MediaController?) {
         if (this.mediaController == mediaController) return
         this.mediaController = mediaController
         if (mediaController != null) {
+            // Always re-sync from the new controller: keeping the old
+            // controller's progress/duration/play state across a
+            // reconnect showed a stale position until the next event.
+            _playWhenReadyFlow.value = mediaController.playWhenReady
             setIsPlaying(mediaController.isPlaying)
-            if (progress == C.TIME_UNSET || duration == C.TIME_UNSET) {
-                _progressFlow.value = mediaController.contentPosition
-                _durationFlow.value = mediaController.contentDuration
+            _progressFlow.value = mediaController.contentPosition
+            _durationFlow.value = mediaController.contentDuration
+            // A queue tapped before the controller connected was
+            // silently dropped; replay the latest such request.
+            pendingOpenQueue?.let { pending ->
+                pendingOpenQueue = null
+                openQueue(
+                    pending.queue, pending.position,
+                    pending.startPlaying, pending.shuffleMode
+                )
             }
+        } else {
+            _playWhenReadyFlow.value = false
+            setIsPlaying(false)
         }
     }
 
@@ -288,6 +356,7 @@ class PlayerViewModel(
             Player.EVENT_PLAY_WHEN_READY_CHANGED
         )
         if (isPlayStateEvent) {
+            _playWhenReadyFlow.value = player.playWhenReady
             setIsPlaying(player.playWhenReady && player.isPlaying)
             if (player.playbackState == Player.STATE_READY) {
                 _progressFlow.value = player.contentPosition
@@ -454,10 +523,27 @@ class PlayerViewModel(
     }
 
     fun togglePlayPause() {
-        if (isPlaying) {
-            mediaController?.pause()
-        } else {
-            mediaController?.play()
+        val controller = mediaController ?: return
+        when {
+            // Ended: play() alone does not restart; seek back to the
+            // start of the current entry first.
+            controller.playbackState == Player.STATE_ENDED -> {
+                if (controller.mediaItemCount > 0) {
+                    controller.seekToDefaultPosition(
+                        controller.currentMediaItemIndex.coerceAtLeast(0)
+                    )
+                }
+                controller.play()
+            }
+            controller.playbackState == Player.STATE_IDLE &&
+                controller.mediaItemCount > 0 -> {
+                controller.prepare()
+                controller.play()
+            }
+            // Buffering included: playWhenReady is the intent, so a
+            // tap pauses instead of calling play() again.
+            controller.playWhenReady -> controller.pause()
+            else -> controller.play()
         }
     }
 
@@ -486,6 +572,27 @@ class PlayerViewModel(
     }
 
     /**
+     * Whether the published queue/position mapping still matches the
+     * controller's timeline. Queue edits reach the UI through a
+     * ~150ms debounce, so for a short window the mapping describes
+     * the previous order: acting on it (tap/swipe/remove/move) hit
+     * the wrong entry. Size must match and, when both ids are
+     * numeric song ids, the entry at the mapped index must be the
+     * song the UI shows at [visualPosition].
+     */
+    private fun isMappingFresh(
+        controller: MediaController,
+        visualPosition: Int
+    ): Boolean {
+        if (queue.size != controller.mediaItemCount) return false
+        val song = queue.getOrNull(visualPosition) ?: return false
+        val index = position.getIndexForPosition(visualPosition)
+        if (index !in 0 until controller.mediaItemCount) return false
+        val mediaId = controller.getMediaItemAt(index).mediaId.toLongOrNull()
+        return mediaId == null || mediaId == song.id
+    }
+
+    /**
      * Seeks to the queue entry at visual [newPosition]. Returns
      * false when no seek was issued (no controller, idle with no
      * timeline to seek in, or the position maps outside the
@@ -500,6 +607,7 @@ class PlayerViewModel(
         if (controller.currentTimeline.isEmpty) return false
         val index = position.getIndexForPosition(newPosition)
         if (index !in 0 until controller.mediaItemCount) return false
+        if (!isMappingFresh(controller, newPosition)) return false
         // Already on this entry: seekToDefaultPosition would
         // restart the song from 0. A cover re-selection after a
         // shuffle toggle / queue reorder must leave playback
@@ -532,13 +640,23 @@ class PlayerViewModel(
         position: Int = 0,
         startPlaying: Boolean = true,
         shuffleMode: OpenShuffleMode = OpenShuffleMode.Remember
-    ) = viewModelScope.launch {
-        mediaController?.let { controller ->
+    ): Job {
+        val generation = openQueueGeneration.incrementAndGet()
+        openQueueJob?.cancel()
+        if (mediaController == null) {
+            pendingOpenQueue =
+                PendingOpenQueue(queue, position, startPlaying, shuffleMode)
+        }
+        return viewModelScope.launch {
+            val controller = mediaController ?: return@launch
             var shuffleModeEnabled = controller.shuffleModeEnabled
-            if (!preferences.getBoolean(REMEMBER_SHUFFLE_MODE, true)) {
+            if (!runCatching { preferences.getBoolean(REMEMBER_SHUFFLE_MODE, true) }.getOrDefault(true)) {
                 shuffleModeEnabled = false
             }
             val mediaItems = withContext(IO) { queue.toMediaItems() }
+            // A newer tap superseded this request while converting.
+            if (generation != openQueueGeneration.get()) return@launch
+            if (mediaController !== controller) return@launch
             val shuffleMode = when (shuffleMode) {
                 OpenShuffleMode.On -> true
                 OpenShuffleMode.Off -> false
@@ -546,16 +664,24 @@ class PlayerViewModel(
             }
             if (mediaItems.isNotEmpty()) {
                 controller.shuffleModeEnabled = shuffleMode
-                controller.setMediaItems(mediaItems, position, C.TIME_UNSET)
+                controller.setMediaItems(
+                    mediaItems,
+                    position.coerceIn(0, mediaItems.lastIndex),
+                    C.TIME_UNSET
+                )
                 controller.playWhenReady = startPlaying
                 controller.prepare()
             }
-        }
+        }.also { openQueueJob = it }
     }
 
-    fun openAndShuffleQueue(queue: List<Song>) = viewModelScope.launch {
+    fun openAndShuffleQueue(queue: List<Song>): Job {
+        val generation = openQueueGeneration.incrementAndGet()
+        openQueueJob?.cancel()
+        return viewModelScope.launch {
         mediaController?.let { controller ->
             val mediaItems = withContext(IO) { queue.toMediaItems() }
+            if (generation != openQueueGeneration.get()) return@launch
             if (mediaItems.isNotEmpty()) {
                 controller.shuffleModeEnabled = true
                 controller.setMediaItems(mediaItems, true)
@@ -563,6 +689,7 @@ class PlayerViewModel(
                 controller.play()
             }
         }
+        }.also { openQueueJob = it }
     }
 
     fun openShuffle(
@@ -573,22 +700,25 @@ class PlayerViewModel(
         val mediaItems = withContext(IO) {
             shuffleManager.shuffleByProvider(providers, mode, sortMode).toMediaItems()
         }
-        if (mediaItems.isNotEmpty()) {
-            mediaController?.let { controller ->
-                controller.shuffleModeEnabled = true
-                val resultFuture = controller.sendCustomCommand(
-                    SessionCommand(Playback.SET_UNSHUFFLED_ORDER, Bundle.EMPTY),
-                    Bundle.EMPTY
-                )
-                val result = runCatching { resultFuture.await() }
-                    .getOrDefault(SessionResult(SessionError.ERROR_UNKNOWN))
-                if (result.resultCode == SessionResult.RESULT_SUCCESS) {
-                    controller.setMediaItems(mediaItems)
-                    controller.prepare()
-                    controller.play()
-                }
+        val controller = mediaController
+        if (mediaItems.isNotEmpty() && controller != null) {
+            controller.shuffleModeEnabled = true
+            val resultFuture = controller.sendCustomCommand(
+                SessionCommand(Playback.SET_UNSHUFFLED_ORDER, Bundle.EMPTY),
+                Bundle.EMPTY
+            )
+            val result = runCatching { resultFuture.await() }
+                .getOrDefault(SessionResult(SessionError.ERROR_UNKNOWN))
+            if (result.resultCode == SessionResult.RESULT_SUCCESS &&
+                mediaController === controller
+            ) {
+                controller.setMediaItems(mediaItems)
+                controller.prepare()
+                controller.play()
+                emit(true)
+            } else {
+                emit(false)
             }
-            emit(true)
         } else {
             emit(false)
         }
@@ -598,6 +728,7 @@ class PlayerViewModel(
     fun openSpecialShuffle(songs: List<Song>, mode: SpecialShuffleMode) = viewModelScope.launch {
         if (shuffleOperationState.value.isIdle) {
             _shuffleOperationState.value = ShuffleOperationState(mode, ShuffleOperationState.Status.InProgress)
+            try {
             val mediaItems = withContext(IO) {
                 shuffleManager.applySmartShuffle(songs, mode).toMediaItems()
             }
@@ -617,7 +748,11 @@ class PlayerViewModel(
                     }
                 }
             }
-            _shuffleOperationState.value = ShuffleOperationState()
+            } finally {
+                // Also on cancellation/failure: a stuck InProgress
+                // state blocked every later special shuffle.
+                _shuffleOperationState.value = ShuffleOperationState()
+            }
         }
     }
 
@@ -669,7 +804,7 @@ class PlayerViewModel(
                 openQueue(listOf(song), startPlaying = false)
             } else {
                 var nextIndex = position.getIndexForPosition(position.next)
-                if (nextIndex == C.INDEX_UNSET) {
+                if (nextIndex !in 0..controller.mediaItemCount) {
                     nextIndex = controller.mediaItemCount
                 }
                 controller.addMediaItem(nextIndex, song.toMediaItem())
@@ -683,7 +818,7 @@ class PlayerViewModel(
                 openQueue(songs, startPlaying = false)
             } else {
                 var nextIndex = position.getIndexForPosition(position.next)
-                if (nextIndex == C.INDEX_UNSET) {
+                if (nextIndex !in 0..controller.mediaItemCount) {
                     nextIndex = controller.mediaItemCount
                 }
                 controller.addMediaItems(nextIndex, songs.toMediaItems())
@@ -697,7 +832,9 @@ class PlayerViewModel(
                 openQueue(listOf(song), startPlaying = false)
             } else {
                 val toIndex = position.getIndexForPosition(toPosition)
-                if (toPosition >= 0 && toIndex >= 0) {
+                if (toPosition >= 0 &&
+                    toIndex in 0..controller.mediaItemCount
+                ) {
                     controller.addMediaItem(toIndex, song.toMediaItem())
                 } else {
                     controller.addMediaItem(song.toMediaItem())
@@ -744,8 +881,13 @@ class PlayerViewModel(
     @androidx.annotation.OptIn(UnstableApi::class)
     fun stopAt(stopPosition: Int) = viewModelScope.launch {
         mediaController?.let { controller ->
-            if (stopPosition >= 0 && stopPosition < controller.mediaItemCount) {
+            if (stopPosition in queue.indices &&
+                isMappingFresh(controller, stopPosition)
+            ) {
                 val stopIndex = position.getIndexForPosition(stopPosition)
+                if (stopIndex !in 0 until controller.mediaItemCount) {
+                    return@let
+                }
                 val mediaItem = controller.getMediaItemAt(stopIndex)
                 val resultFuture = controller.sendCustomCommand(
                     SessionCommand(
@@ -769,10 +911,15 @@ class PlayerViewModel(
     }
 
     fun moveSong(fromPosition: Int, toPosition: Int) {
-        mediaController?.moveMediaItem(
-            position.getIndexForPosition(fromPosition),
-            position.getIndexForPosition(toPosition)
-        )
+        val controller = mediaController ?: return
+        if (fromPosition !in queue.indices || toPosition !in queue.indices) return
+        if (!isMappingFresh(controller, fromPosition)) return
+        val fromIndex = position.getIndexForPosition(fromPosition)
+        val toIndex = position.getIndexForPosition(toPosition)
+        if (fromIndex !in 0 until controller.mediaItemCount ||
+            toIndex !in 0 until controller.mediaItemCount
+        ) return
+        controller.moveMediaItem(fromIndex, toIndex)
     }
 
     fun moveToNextPosition(fromPosition: Int) {
@@ -780,7 +927,12 @@ class PlayerViewModel(
     }
 
     fun removePosition(positionToRemove: Int) {
-        mediaController?.removeMediaItem(position.getIndexForPosition(positionToRemove))
+        val controller = mediaController ?: return
+        if (positionToRemove !in queue.indices) return
+        if (!isMappingFresh(controller, positionToRemove)) return
+        val index = position.getIndexForPosition(positionToRemove)
+        if (index !in 0 until controller.mediaItemCount) return
+        controller.removeMediaItem(index)
     }
 
     fun restorePlayback() = viewModelScope.launch {
@@ -846,7 +998,7 @@ class PlayerViewModel(
                 0
             },
             systemContrast = context.systemContrast,
-            blurRadius = preferences.getInt(PLAYER_BLUR_RADIUS, -1)
+            blurRadius = runCatching { preferences.getInt(PLAYER_BLUR_RADIUS, -1) }.getOrDefault(-1)
         )
         // Generation increment, pending state, dedupe check and the
         // job cancel/assign all happen under the lock, so concurrent
@@ -926,9 +1078,19 @@ class PlayerViewModel(
             val generation = schemeGeneration.incrementAndGet()
             schemeJob?.cancel()
             schemeJob = viewModelScope.launch(Dispatchers.Default) {
-                generateScheme(
-                    context, mode, color, taggedSongId, taggedQueueIndex, generation
-                )
+                try {
+                    generateScheme(
+                        context, mode, color, taggedSongId, taggedQueueIndex, generation
+                    )
+                } finally {
+                    // A completed job retained the captured Activity
+                    // context for as long as the ViewModel lived.
+                    synchronized(schemeLock) {
+                        if (schemeJob === currentCoroutineContext()[Job]) {
+                            schemeJob = null
+                        }
+                    }
+                }
             }
         }
     }
@@ -983,7 +1145,15 @@ class PlayerViewModel(
         if (handledByFastPath) return
 
         val scheme = try {
-            PlayerColorScheme.autoColorScheme(context, color, mode)
+            // A hung generation (palette extraction can block on a
+            // bad bitmap) otherwise left the previous song's colors
+            // up forever with no retry: time it out and fall into
+            // the same one-retry path as a failure. The blocked
+            // thread itself cannot be interrupted, but its result
+            // is dropped by the generation check.
+            withTimeoutOrNull(SCHEME_GENERATION_TIMEOUT_MS) {
+                PlayerColorScheme.autoColorScheme(context, color, mode)
+            } ?: throw IllegalStateException("Color scheme generation timed out")
         } catch (e: CancellationException) {
             // Superseded by a newer request (or the scope is
             // clearing): not a generation failure, and the newer
@@ -994,7 +1164,18 @@ class PlayerViewModel(
                 }
             }
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Errors (e.g. OOM in palette extraction) escaped the old
+            // Exception catch and left pendingSchemeMode set, which
+            // deduped away every later identical request.
+            if (e is VirtualMachineError || e is ThreadDeath) {
+                synchronized(schemeLock) {
+                    if (generation == schemeGeneration.get()) {
+                        pendingSchemeMode = null
+                    }
+                }
+                throw e
+            }
             Log.e(TAG, "Failed to load color scheme", e)
             // One delayed retry while this request is still the
             // latest: a transient generation failure otherwise
@@ -1063,5 +1244,6 @@ class PlayerViewModel(
         private const val RESTART_SEEK_FROM_MS = 3000L
         private const val RESTART_SEEK_TO_MS = 1000L
         private const val SCHEME_RETRY_DELAY_MS = 600L
+        private const val SCHEME_GENERATION_TIMEOUT_MS = 10_000L
     }
 }

@@ -30,8 +30,8 @@ class ExpressivePlayerControlsFragment : AbsPlayerControlsFragment(R.layout.frag
     private var _binding: FragmentExpressivePlayerPlaybackControlsBinding? = null
     private val binding get() = _binding!!
 
-    override val musicSlider: MusicSlider
-        get() = binding.progressSlider
+    override val musicSlider: MusicSlider?
+        get() = _binding?.progressSlider
 
     override val songCurrentProgress: TextView
         get() = binding.songCurrentProgress
@@ -78,14 +78,21 @@ class ExpressivePlayerControlsFragment : AbsPlayerControlsFragment(R.layout.frag
     override fun getTintTargets(scheme: PlayerColorScheme): List<PlayerTintTarget> {
         val oldSliderColor = binding.progressSlider.currentColor
         val oldOnSurfaceVariantColor = binding.songCurrentProgress.currentTextColor
+        // Each button's own displayed color, not the play button's:
+        // they can differ mid-animation and sharing one start color
+        // snapped next/previous before tinting.
         val oldButtonColor = binding.playPauseButton.backgroundTintList.defaultColor
+        val oldNextColor = binding.nextButton.backgroundTintList?.defaultColor
+            ?: oldButtonColor
+        val oldPreviousColor = binding.previousButton.backgroundTintList?.defaultColor
+            ?: oldButtonColor
         return listOfNotNull(
             binding.progressSlider.tintTarget(oldSliderColor, scheme.primaryColor),
             binding.songCurrentProgress.tintTarget(oldOnSurfaceVariantColor, scheme.onSurfaceVariantColor),
             binding.songTotalTime.tintTarget(oldOnSurfaceVariantColor, scheme.onSurfaceVariantColor),
             binding.playPauseButton.tintTarget(oldButtonColor, scheme.primaryColor),
-            binding.nextButton.tintTarget(oldButtonColor, scheme.primaryColor),
-            binding.previousButton.tintTarget(oldButtonColor, scheme.primaryColor)
+            binding.nextButton.tintTarget(oldNextColor, scheme.primaryColor),
+            binding.previousButton.tintTarget(oldPreviousColor, scheme.primaryColor)
         )
     }
 

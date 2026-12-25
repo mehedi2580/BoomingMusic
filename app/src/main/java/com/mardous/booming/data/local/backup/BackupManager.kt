@@ -52,6 +52,7 @@ import com.mardous.booming.util.FileTypeVerifier
 import com.mardous.booming.util.FileUtil
 import com.mardous.booming.util.m3u.M3UWriter
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.koin.core.component.get
@@ -527,21 +528,45 @@ class BackupManager(
         entry: ZipEntry,
         metadata: BackupMetadata,
         packageInfo: PackageInfo? = null
-    ) = withContext(IO) {
-        try {
-            val preferenceBackup = zipFile.getInputStream(entry).use { stream ->
-                json.decodeFromString<PreferenceBackup>(stream.bufferedReader().use { it.readText() })
+    ): Boolean {
+        // Parse on IO, but apply the preferences on the main thread:
+        // applying fires OnSharedPreferenceChangeListeners
+        // synchronously, and those touch views (e.g. swapping the
+        // progress bar style), which must not happen off-main.
+        val preferenceBackup = try {
+            withContext(IO) {
+                zipFile.getInputStream(entry).use { stream ->
+                    json.decodeFromString<PreferenceBackup>(
+                        stream.bufferedReader().use { it.readText() }
+                    )
+                }
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error restoring settings", e)
+            return false
+        }
+        return withContext(Main) {
+        try {
             if (preferenceBackup.prefs.isNotEmpty()) {
-                for ((preferenceName, contents) in preferenceBackup.prefs) {
-                    val appPackageName = packageInfo?.packageName
-                    val preferenceName =
-                        if (appPackageName != null && metadata.appName != null &&
-                            appPackageName != metadata.appName) {
-                            if (preferenceName == "${metadata.appName}_preferences") null else preferenceName
-                        } else preferenceName
-
-                    if (preferenceName == null) continue
+                var appliedAny = false
+                var appliedMainSettings = false
+                for ((storedPreferenceName, contents) in preferenceBackup.prefs) {
+                    // The main preferences file is named after the
+                    // package that created the backup. Restoring
+                    // into a different package (fork / renamed
+                    // build) used to silently skip the whole main
+                    // settings file and still report success. Remap
+                    // it onto this package's main preferences
+                    // instead; the other files (playback state,
+                    // widget config, artist images) have fixed
+                    // names and restore as-is.
+                    val isMainSettings = packageInfo != null &&
+                        storedPreferenceName.endsWith("_preferences")
+                    val preferenceName = if (isMainSettings) {
+                        "${context.packageName}_preferences"
+                    } else {
+                        storedPreferenceName
+                    }
 
                     val sharedPrefs = context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
                     val modifiedKeys = mutableSetOf<String>()
@@ -552,14 +577,52 @@ class BackupManager(
                             if (prefKey == LyricsViewSettings.Key.SELECTED_CUSTOM_FONT) {
                                 if (!isValidFontPath(prefValue)) continue
                             }
-                            when (prefType) {
-                                PreferenceContent.Type.String -> putString(prefKey, prefValue)
-                                PreferenceContent.Type.Integer -> putInt(prefKey, prefValue.toInt())
-                                PreferenceContent.Type.Long -> putLong(prefKey, prefValue.toLong())
-                                PreferenceContent.Type.Float -> putFloat(prefKey, prefValue.toFloat())
-                                PreferenceContent.Type.Boolean -> putBoolean(prefKey, prefValue.toBoolean())
-                                PreferenceContent.Type.Set -> putStringSet(prefKey, prefValue.split(",").toSet())
+                            // A malformed value (hand-edited
+                            // backup) is skipped and the current
+                            // value kept, instead of aborting the
+                            // restore halfway through the file.
+                            val applied = when (prefType) {
+                                PreferenceContent.Type.String -> {
+                                    putString(prefKey, prefValue)
+                                    true
+                                }
+                                PreferenceContent.Type.Integer ->
+                                    prefValue.toIntOrNull()?.let {
+                                        putInt(prefKey, it)
+                                        true
+                                    } ?: false
+                                PreferenceContent.Type.Long ->
+                                    prefValue.toLongOrNull()?.let {
+                                        putLong(prefKey, it)
+                                        true
+                                    } ?: false
+                                PreferenceContent.Type.Float ->
+                                    prefValue.toFloatOrNull()
+                                        ?.takeIf { it.isFinite() }?.let {
+                                            putFloat(prefKey, it)
+                                            true
+                                        } ?: false
+                                PreferenceContent.Type.Boolean ->
+                                    prefValue.toBooleanStrictOrNull()?.let {
+                                        putBoolean(prefKey, it)
+                                        true
+                                    } ?: false
+                                PreferenceContent.Type.Set -> {
+                                    putStringSet(
+                                        prefKey, prefValue.split(",").toSet()
+                                    )
+                                    true
+                                }
                             }
+                            if (applied) {
+                                appliedAny = true
+                                if (isMainSettings) {
+                                    appliedMainSettings = true
+                                }
+                            }
+                            // Mark even skipped keys as modified so
+                            // the cleanup below does not delete the
+                            // current value for a malformed entry.
                             modifiedKeys.add(prefKey)
                         }
                         if (currentKeys.isNotEmpty() && modifiedKeys.isNotEmpty()) {
@@ -573,11 +636,15 @@ class BackupManager(
                         }
                     }
                 }
-                true
+                // Report failure instead of silent success when
+                // nothing (or, for the main settings entry, no main
+                // setting) could actually be applied.
+                appliedAny && (packageInfo == null || appliedMainSettings)
             } else false
         } catch (e: Exception) {
             Log.e(TAG, "Error restoring settings", e)
             false
+        }
         }
     }
 

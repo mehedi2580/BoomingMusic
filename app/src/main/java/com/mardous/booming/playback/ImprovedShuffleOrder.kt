@@ -14,9 +14,17 @@ import kotlin.random.Random
 @UnstableApi
 @OptIn(ExperimentalAtomicApi::class)
 class ImprovedShuffleOrder private constructor(
-    private val shuffled: IntArray,
+    shuffledInput: IntArray,
     private val random: Random
 ) : ShuffleOrder {
+
+    // A restored order can be corrupt (duplicates, out-of-range
+    // values, a length from an older queue): indexing
+    // indexInShuffled with such a value crashed in init. Anything
+    // that is not an exact permutation of 0 until size falls back
+    // to the identity order of the same length; the length check
+    // against the timeline still happens when it is applied.
+    private val shuffled: IntArray = sanitize(shuffledInput)
 
     private val indexInShuffled = IntArray(shuffled.size)
 
@@ -48,11 +56,13 @@ class ImprovedShuffleOrder private constructor(
     }
 
     override fun getNextIndex(index: Int): Int {
+        if (index !in shuffled.indices) return C.INDEX_UNSET
         val shuffledIndex = indexInShuffled[index] + 1
         return if (shuffledIndex < shuffled.size) shuffled[shuffledIndex] else C.INDEX_UNSET
     }
 
     override fun getPreviousIndex(index: Int): Int {
+        if (index !in shuffled.indices) return C.INDEX_UNSET
         val shuffledIndex = indexInShuffled[index] - 1
         return if (shuffledIndex >= 0) shuffled[shuffledIndex] else C.INDEX_UNSET
     }
@@ -66,6 +76,10 @@ class ImprovedShuffleOrder private constructor(
     }
 
     override fun cloneAndInsert(insertionIndex: Int, insertionCount: Int): ShuffleOrder {
+        if (insertionCount <= 0) return this
+        // Clamp instead of indexing indexInShuffled out of range
+        // when the caller's index is past the end of this order.
+        val insertionIndex = insertionIndex.coerceIn(0, shuffled.size)
         if (length == 0 && insertionCount > 0) {
             var startIndex = _playerIndex.exchange(C.INDEX_UNSET)
             if (startIndex == C.INDEX_UNSET) {
@@ -105,7 +119,10 @@ class ImprovedShuffleOrder private constructor(
     }
 
     override fun cloneAndRemove(indexFrom: Int, indexToExclusive: Int): ShuffleOrder {
+        val indexFrom = indexFrom.coerceIn(0, shuffled.size)
+        val indexToExclusive = indexToExclusive.coerceIn(indexFrom, shuffled.size)
         val numberOfElementsToRemove = indexToExclusive - indexFrom
+        if (numberOfElementsToRemove <= 0) return this
         if (numberOfElementsToRemove == shuffled.size) {
             return ImprovedShuffleOrder(playerIndex, 0, 0, Random(random.nextLong()))
         }
@@ -124,7 +141,9 @@ class ImprovedShuffleOrder private constructor(
     }
 
     override fun cloneAndMove(indexFrom: Int, indexToExclusive: Int, newIndexFrom: Int): ShuffleOrder {
-        if (length == 0 || (indexToExclusive - indexFrom) <= 0)
+        if (length == 0 || (indexToExclusive - indexFrom) <= 0 ||
+            indexFrom !in shuffled.indices || newIndexFrom !in shuffled.indices
+        )
             return this
 
         // TODO could this logic be improved?
@@ -161,6 +180,16 @@ class ImprovedShuffleOrder private constructor(
                     throw IllegalArgumentException("Missing required firstIndex and/or length param")
                 }
                 return ImprovedShuffleOrder(firstIndex, length, Random(seed))
+            } else if (length != C.LENGTH_UNSET && data.size != length) {
+                // Saved order from a different-sized queue: applying
+                // it would be rejected (or crash) at the player.
+                // Rebuild a fresh order of the right length instead.
+                Log.w(TAG, "Discarding shuffle order length=${data.size}, expected=$length")
+                ImprovedShuffleOrder(
+                    firstIndex.coerceIn(0, maxOf(length - 1, 0)),
+                    length,
+                    Random(seed)
+                )
             } else {
                 return ImprovedShuffleOrder(data, seed)
             }
@@ -179,6 +208,18 @@ class ImprovedShuffleOrder private constructor(
 
     companion object {
         private const val TAG = "ImprovedShuffleOrder"
+
+        private fun sanitize(shuffled: IntArray): IntArray {
+            val seen = BooleanArray(shuffled.size)
+            for (value in shuffled) {
+                if (value !in shuffled.indices || seen[value]) {
+                    Log.w(TAG, "Discarding invalid shuffle order of length=${shuffled.size}")
+                    return IntArray(shuffled.size) { it }
+                }
+                seen[value] = true
+            }
+            return shuffled.copyOf()
+        }
 
         private fun calculateShuffledList(offset: Int, length: Int, random: Random): IntArray {
             val shuffled = IntArray(length)

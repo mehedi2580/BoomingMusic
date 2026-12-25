@@ -43,6 +43,7 @@ import com.mardous.booming.util.PLAYER_BLUR_RADIUS
 import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.google.android.material.R as M3R
 
 typealias PlayerColorSchemeMode = PlayerColorScheme.Mode
@@ -93,6 +94,12 @@ data class PlayerColorScheme(
     val primary = androidx.compose.ui.graphics.Color(primaryColor)
     val onPrimary = androidx.compose.ui.graphics.Color(primaryColor).onThis()
     val surface = androidx.compose.ui.graphics.Color(surfaceColor)
+    val surfaceContainer =
+        androidx.compose.ui.graphics.Color(surfaceContainerColor)
+    val secondaryContainer =
+        androidx.compose.ui.graphics.Color(secondaryContainerColor)
+    val onSecondaryContainer =
+        androidx.compose.ui.graphics.Color(secondaryContainerColor).onThis()
     val onSurface = androidx.compose.ui.graphics.Color(onSurfaceColor)
     val onSurfaceVariant = androidx.compose.ui.graphics.Color(onSurfaceVariantColor)
 
@@ -209,6 +216,8 @@ data class PlayerColorScheme(
     }
 
     companion object {
+
+        private const val GENERATION_TIMEOUT_MS = 5000L
 
         val Unspecified = PlayerColorScheme(
             mode = Mode.SimpleColor,
@@ -329,9 +338,18 @@ data class PlayerColorScheme(
             context: Context,
             color: PaletteColor
         ) : PlayerColorScheme {
-            val blurRadius = PreferenceManager.getDefaultSharedPreferences(context)
-                .getInt(PLAYER_BLUR_RADIUS, context.resources.getInteger(R.integer.max_player_blur))
-                .toFloat()
+            // Type-checked read: a wrong-typed stored value (hand-
+            // edited backup) must not crash scheme generation on
+            // every song, and an out-of-range radius is clamped to
+            // the slider's range instead of reaching the blur.
+            val maxBlur = context.resources.getInteger(R.integer.max_player_blur)
+            val storedBlur = PreferenceManager
+                .getDefaultSharedPreferences(context)
+                .all[PLAYER_BLUR_RADIUS]
+            val blurRadius = (storedBlur as? Number)?.toInt()
+                ?.coerceIn(0, maxBlur)
+                ?.toFloat()
+                ?: maxBlur.toFloat()
             return dynamicColorScheme(context, color.backgroundColor).copy(
                 mode = PlayerColorSchemeMode.Blur,
                 blurToken = BlurToken(
@@ -342,6 +360,26 @@ data class PlayerColorScheme(
         }
 
         suspend fun autoColorScheme(
+            context: Context,
+            color: PaletteColor,
+            mode: PlayerColorSchemeMode
+        ): PlayerColorScheme {
+            // Bounded generation: a hung palette/Monet computation
+            // must surface as a failure the caller can retry/report
+            // instead of leaving the previous song's colors up
+            // forever with the request still pending. The CPU work
+            // itself may run to completion on its thread; the
+            // caller is released either way.
+            val colorScheme = withTimeoutOrNull(GENERATION_TIMEOUT_MS) {
+                generateColorScheme(context, color, mode)
+            } ?: throw IllegalStateException(
+                "Player color scheme generation timed out"
+            )
+            check(mode == colorScheme.mode)
+            return colorScheme
+        }
+
+        private suspend fun generateColorScheme(
             context: Context,
             color: PaletteColor,
             mode: PlayerColorSchemeMode

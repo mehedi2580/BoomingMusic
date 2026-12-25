@@ -52,6 +52,26 @@ suspend fun Player.captureQueueSnapshot(
     timeline: Timeline = this.currentTimeline,
     currentMediaItemIndex: Int = this.currentMediaItemIndex,
     shuffleMode: Boolean = this.shuffleModeEnabled
+): QueueSnapshot = try {
+    captureQueueSnapshotInternal(timeline, currentMediaItemIndex, shuffleMode)
+} catch (e: Exception) {
+    Log.e(TAG, "Queue snapshot capture failed", e)
+    if (shuffleMode) {
+        try {
+            captureQueueSnapshotInternal(timeline, currentMediaItemIndex, false)
+        } catch (e2: Exception) {
+            Log.e(TAG, "Unshuffled queue snapshot capture failed", e2)
+            QueueSnapshot.Empty
+        }
+    } else {
+        QueueSnapshot.Empty
+    }
+}
+
+private suspend fun Player.captureQueueSnapshotInternal(
+    timeline: Timeline,
+    currentMediaItemIndex: Int,
+    shuffleMode: Boolean
 ): QueueSnapshot = withContext(Dispatchers.Default) {
     if (timeline.isEmpty) {
         QueueSnapshot.Empty
@@ -87,7 +107,7 @@ suspend fun Player.captureQueueSnapshot(
 
         if (pos != windowCount || queuePosition == -1) {
             if (shuffleMode) {
-                return@withContext captureQueueSnapshot(
+                return@withContext captureQueueSnapshotInternal(
                     timeline = timeline,
                     currentMediaItemIndex = currentMediaItemIndex,
                     shuffleMode = false

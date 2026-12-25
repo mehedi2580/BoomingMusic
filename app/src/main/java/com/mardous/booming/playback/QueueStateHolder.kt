@@ -23,7 +23,8 @@ import com.mardous.booming.data.model.QueueSong
 import com.mardous.booming.data.model.Song
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -54,13 +55,33 @@ class QueueStateHolder {
     private val _position = MutableStateFlow(QueuePosition.Undefined)
     val position = _position.asStateFlow()
 
-    val currentSong = combine(queue, position) { queue, position ->
-        queue.getOrElse(position.current) { Song.emptySong }
-    }
+    // Queue and position as one atomic value. Publishing them as two
+    // StateFlows let collectors observe the new queue with the old
+    // position (or vice versa) between the two writes: after a
+    // same-size reorder/move the mini player and cover briefly showed
+    // the song now sitting at the old index. current/next song and
+    // the queue screen read this combined state instead; the separate
+    // flows above stay for existing collectors and are written after.
+    data class QueueState(
+        val queue: List<QueueSong> = emptyList(),
+        val position: QueuePosition = QueuePosition.Undefined
+    )
 
-    val nextSong = combine(queue, position) { queue, position ->
+    private val _state = MutableStateFlow(QueueState())
+    val state = _state.asStateFlow()
+
+    // distinctUntilChanged: every queue emission rebuilt equal
+    // QueueSong instances, and re-emitting the same current song made
+    // the mini player reload its cover (placeholder flash) on edits
+    // that did not change the song. Song.equals covers the metadata
+    // fields, so a real metadata edit still emits.
+    val currentSong = _state.map { (queue, position) ->
+        queue.getOrElse(position.current) { Song.emptySong }
+    }.distinctUntilChanged()
+
+    val nextSong = _state.map { (queue, position) ->
         queue.getOrElse(position.next) { Song.emptySong }
-    }
+    }.distinctUntilChanged()
 
     /** The total number of items currently in the playback queue. */
     val queueSize: Int
@@ -79,8 +100,16 @@ class QueueStateHolder {
      * @param position The initial [QueuePosition] mapping for this queue.
      */
     fun submitQueue(queue: List<QueueSong>, position: QueuePosition) {
+        // An empty queue has no current position; never publish a
+        // stale index alongside it (ghost current song/highlight).
+        val safePosition = if (queue.isEmpty()) {
+            QueuePosition.Undefined
+        } else {
+            position
+        }
+        _state.value = QueueState(queue, safePosition)
         _queue.value = queue
-        _position.value = position
+        _position.value = safePosition
     }
 
     /**
@@ -91,6 +120,7 @@ class QueueStateHolder {
      * @param index The structural timeline index of the item now playing.
      */
     fun setPlayerIndex(index: Int) {
-        _position.update { it.setCurrentIndex(index) }
+        _state.update { it.copy(position = it.position.setCurrentIndex(index)) }
+        _position.value = _state.value.position
     }
 }
