@@ -28,6 +28,7 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
+import androidx.recyclerview.widget.RecyclerView
 import coil3.load
 import com.mardous.booming.R
 import com.mardous.booming.coil.DEFAULT_SONG_IMAGE
@@ -51,7 +52,7 @@ import com.mardous.booming.ui.component.base.MediaEntryViewHolder
 import com.mardous.booming.ui.component.menu.OnClickMenu
 
 class FileAdapter(
-    activity: FragmentActivity,
+    private val activity: FragmentActivity,
     files: List<FileSystemItem>,
     private val itemLayoutRes: Int,
     private var sortMode: FileSortMode,
@@ -62,6 +63,50 @@ class FileAdapter(
 
     var files: List<FileSystemItem> = files
         private set
+
+    private var cachedDataSetIds: List<Long>? = null
+
+    private fun dataSetIds(): List<Long> = cachedDataSetIds
+        ?: files.map { (it as? Song)?.id ?: -1L }.also { cachedDataSetIds = it }
+
+    private val playingIndicator = PlayingIndicatorController(
+        activity = activity,
+        adapter = this,
+        dataSetIds = { dataSetIds() },
+        bindIndicator = { holder, position -> bindPlayingIndicator(holder, position) }
+    )
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        playingIndicator.onAttached(recyclerView)
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        playingIndicator.onDetached(recyclerView)
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+
+    private fun bindPlayingIndicator(holder: ViewHolder, position: Int) {
+        val file = files.getOrNull(position)
+        if (file is Song) {
+            playingIndicator.bind(
+                position, file.id, isChecked(file),
+                holder.title, holder.playingEq, holder.defaultTitleColor
+            )
+        } else {
+            playingIndicator.bindInactive(
+                holder.title, holder.playingEq, holder.defaultTitleColor
+            )
+        }
+    }
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains(PlayingIndicatorController.PAYLOAD_PLAYING_STATE)) {
+            bindPlayingIndicator(holder, position)
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
 
     init {
         setHasStableIds(true)
@@ -83,6 +128,7 @@ class FileAdapter(
         holder.menu?.isGone = isChecked || getItemViewType(position) == VIEW_TYPE_OTHER
         holder.title?.text = getFileTitle(file)
         holder.text?.text = getFileText(holder, file)
+        bindPlayingIndicator(holder, position)
         if (getItemViewType(position) == VIEW_TYPE_SONG) {
             holder.image?.load(file) {
                 placeholderDrawableRes(holder.itemView.context, DEFAULT_SONG_IMAGE)
@@ -162,6 +208,7 @@ class FileAdapter(
     @SuppressLint("NotifyDataSetChanged")
     fun submitList(files: List<FileSystemItem>, sortMode: FileSortMode) {
         this.files = files
+        cachedDataSetIds = null
         this.sortMode = sortMode
         notifyDataSetChanged()
     }

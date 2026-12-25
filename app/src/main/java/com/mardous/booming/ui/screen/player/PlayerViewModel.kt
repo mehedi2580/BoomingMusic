@@ -120,6 +120,13 @@ class PlayerViewModel(
     val playWhenReadyFlow = _playWhenReadyFlow.asStateFlow()
     val playWhenReady get() = _playWhenReadyFlow.value
 
+    // Raw playback state so list indicators can tell buffering
+    // (playWhenReady, not yet playing) and ended (no longer the
+    // active song) apart from a plain pause.
+    private val _playbackStateFlow = MutableStateFlow(Player.STATE_IDLE)
+    val playbackStateFlow = _playbackStateFlow.asStateFlow()
+    val playbackState get() = _playbackStateFlow.value
+
     private val _progressFlow = MutableStateFlow(C.TIME_UNSET)
     val progressFlow = _progressFlow.asStateFlow()
     val progress get() = progressFlow.value
@@ -285,6 +292,7 @@ class PlayerViewModel(
                     _progressFlow.value = C.TIME_UNSET
                     _durationFlow.value = C.TIME_UNSET
                     _playWhenReadyFlow.value = false
+                    _playbackStateFlow.value = Player.STATE_IDLE
                     setIsPlaying(false)
                 }
             }
@@ -305,6 +313,7 @@ class PlayerViewModel(
             // controller's progress/duration/play state across a
             // reconnect showed a stale position until the next event.
             _playWhenReadyFlow.value = mediaController.playWhenReady
+            _playbackStateFlow.value = mediaController.playbackState
             setIsPlaying(mediaController.isPlaying)
             _progressFlow.value = mediaController.contentPosition
             _durationFlow.value = mediaController.contentDuration
@@ -319,6 +328,7 @@ class PlayerViewModel(
             }
         } else {
             _playWhenReadyFlow.value = false
+            _playbackStateFlow.value = Player.STATE_IDLE
             setIsPlaying(false)
         }
     }
@@ -357,6 +367,7 @@ class PlayerViewModel(
         )
         if (isPlayStateEvent) {
             _playWhenReadyFlow.value = player.playWhenReady
+            _playbackStateFlow.value = player.playbackState
             setIsPlaying(player.playWhenReady && player.isPlaying)
             if (player.playbackState == Player.STATE_READY) {
                 _progressFlow.value = player.contentPosition

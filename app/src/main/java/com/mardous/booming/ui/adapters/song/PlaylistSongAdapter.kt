@@ -83,6 +83,7 @@ class PlaylistSongAdapter(
 
     override fun onMoveItem(fromPosition: Int, toPosition: Int) {
         mutableDataSet.add(toPosition, mutableDataSet.removeAt(fromPosition))
+        invalidateDataSetIds()
     }
 
     override fun onCheckCanDrop(draggingPosition: Int, dropPosition: Int): Boolean {

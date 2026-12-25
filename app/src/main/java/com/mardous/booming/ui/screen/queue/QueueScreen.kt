@@ -65,6 +65,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -90,6 +92,10 @@ import com.mardous.booming.extensions.observeKeyAsState
 import com.mardous.booming.extensions.showToast
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.playback.QUEUE_DEBOUNCE
+import com.mardous.booming.ui.adapters.PlayingIndicatorState
+import com.mardous.booming.ui.adapters.playingFallbackBlue
+import com.mardous.booming.ui.adapters.playingIndicatorState
+import com.mardous.booming.ui.adapters.resolvePlayingHighlightColor
 import com.mardous.booming.ui.component.compose.AnimatedEqBars
 import com.mardous.booming.ui.component.compose.BottomSheetDialogSurface
 import com.mardous.booming.ui.component.compose.MediaImage
@@ -128,7 +134,36 @@ fun QueueScreen(
     val themeColors = MaterialTheme.colorScheme
 
     val isPlaying by playerViewModel.isPlayingFlow.collectAsStateWithLifecycle()
+    val playWhenReady by playerViewModel.playWhenReadyFlow.collectAsStateWithLifecycle()
+    val playbackState by playerViewModel.playbackStateFlow.collectAsStateWithLifecycle()
+    val colorScheme by playerViewModel.colorSchemeFlow.collectAsStateWithLifecycle()
     val currentSong by playerViewModel.currentSongFlow.collectAsStateWithLifecycle()
+
+    // Same indicator rules as the song lists: buffering animates,
+    // paused freezes, ended/idle removes the highlight entirely.
+    val indicatorState = playingIndicatorState(playbackState, isPlaying, playWhenReady)
+    val indicatorActive = indicatorState != PlayingIndicatorState.NONE
+    val indicatorBackground = themeColors.primaryContainer.toArgb()
+    var fallbackSongId by remember { mutableStateOf(-1L) }
+    val resolvedHighlightColor = if (indicatorActive) {
+        resolvePlayingHighlightColor(colorScheme, currentSong.id, indicatorBackground)
+    } else {
+        null
+    }
+    LaunchedEffect(currentSong.id, resolvedHighlightColor) {
+        if (indicatorActive && resolvedHighlightColor == null &&
+            fallbackSongId != currentSong.id
+        ) {
+            delay(1500.milliseconds)
+            fallbackSongId = currentSong.id
+        }
+    }
+    val highlightColor = resolvedHighlightColor
+        ?: if (indicatorActive && fallbackSongId == currentSong.id) {
+            playingFallbackBlue(indicatorBackground)
+        } else {
+            null
+        }
     // Atomic queue+position: collecting them separately recomposed
     // with the new queue at the old index after a reorder, moving
     // the current highlight to the wrong song for a frame.
@@ -394,12 +429,13 @@ fun QueueScreen(
                             val isCurrentSong = remember(position, index) {
                                 index == position.current
                             }
+                            val isActiveCurrentSong = isCurrentSong && indicatorActive
 
                             val alpha by animateFloatAsState(
                                 targetValue = if (isCurrentSong || index >= position.current) 1f else .5f
                             )
                             val color by animateColorAsState(
-                                targetValue = if (isCurrentSong) {
+                                targetValue = if (isActiveCurrentSong) {
                                     themeColors.primaryContainer
                                 } else {
                                     themeColors.surfaceContainer
@@ -407,7 +443,7 @@ fun QueueScreen(
                                 animationSpec = tween(400)
                             )
                             val contentColor by animateColorAsState(
-                                targetValue = if (isCurrentSong) {
+                                targetValue = if (isActiveCurrentSong) {
                                     themeColors.onPrimaryContainer
                                 } else {
                                     themeColors.onSurfaceVariant
@@ -415,18 +451,22 @@ fun QueueScreen(
                                 animationSpec = tween(400)
                             )
                             val cornerRadius by animateDpAsState(
-                                targetValue = if (isPlaying && isCurrentSong) 50.dp else 12.dp,
+                                targetValue = if (isPlaying && isActiveCurrentSong) 50.dp else 12.dp,
                                 animationSpec = tween(400)
                             )
                             val imageCornerRadius by animateDpAsState(
-                                targetValue = if (isPlaying && isCurrentSong) 50.dp else 8.dp,
+                                targetValue = if (isPlaying && isActiveCurrentSong) 50.dp else 8.dp,
                                 animationSpec = tween(400)
                             )
 
-                            val nowPlayingDescription =
-                                stringResource(R.string.now_playing)
+                            val nowPlayingDescription = when (indicatorState) {
+                                PlayingIndicatorState.PLAYING ->
+                                    stringResource(R.string.now_playing)
+                                PlayingIndicatorState.BUFFERING -> "Buffering"
+                                else -> "Paused"
+                            }
                             Surface(
-                                modifier = if (isCurrentSong) {
+                                modifier = if (isActiveCurrentSong) {
                                     Modifier.semantics {
                                         stateDescription = nowPlayingDescription
                                     }
@@ -451,7 +491,8 @@ fun QueueScreen(
                                         .padding(horizontal = 8.dp, vertical = 8.dp)
                                 ) {
                                     Crossfade(
-                                        targetState = isPlaying && isCurrentSong,
+                                        targetState = isActiveCurrentSong &&
+                                            indicatorState != PlayingIndicatorState.PAUSED,
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(RoundedCornerShape(imageCornerRadius))
@@ -465,7 +506,7 @@ fun QueueScreen(
                                             ) {
                                                 AnimatedEqBars(
                                                     color = themeColors.onPrimary,
-                                                    isPlaying = isPlaying,
+                                                    isPlaying = true,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -485,6 +526,13 @@ fun QueueScreen(
                                         Text(
                                             text = song.title,
                                             style = MaterialTheme.typography.titleMedium,
+                                            color = if (isActiveCurrentSong &&
+                                                highlightColor != null
+                                            ) {
+                                                Color(highlightColor)
+                                            } else {
+                                                contentColor
+                                            },
                                             overflow = TextOverflow.Ellipsis,
                                             maxLines = 1
                                         )
@@ -495,6 +543,22 @@ fun QueueScreen(
                                             color = contentColor.copy(alpha = 0.8f),
                                             overflow = TextOverflow.Ellipsis,
                                             maxLines = 1
+                                        )
+                                    }
+
+                                    if (isActiveCurrentSong) {
+                                        Spacer(Modifier.width(8.dp))
+                                        AnimatedEqBars(
+                                            color = highlightColor?.let { Color(it) }
+                                                ?: contentColor,
+                                            isPlaying = indicatorState !=
+                                                PlayingIndicatorState.PAUSED,
+                                            barCount = 4,
+                                            barWidth = 3.dp,
+                                            gap = 2.dp,
+                                            modifier = Modifier.size(
+                                                width = 18.dp, height = 16.dp
+                                            )
                                         )
                                     }
 
