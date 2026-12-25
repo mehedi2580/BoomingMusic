@@ -19,20 +19,32 @@ package com.mardous.booming.ui.screen.other
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.os.Bundle
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import coil3.SingletonImageLoader
 import coil3.request.Disposable
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.toBitmap
 import com.mardous.booming.R
 import com.mardous.booming.coil.songImage
+import com.mardous.booming.core.model.PaletteColor
+import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.core.model.player.ProgressBarStyle
 import com.mardous.booming.core.model.player.ProgressState
 import com.mardous.booming.core.model.theme.NowPlayingButtonStyle
+import com.mardous.booming.core.palette.PaletteProcessor
+import com.mardous.booming.data.model.Song
 import com.mardous.booming.databinding.FragmentMiniPlayerBinding
+import com.mardous.booming.extensions.isNightMode
 import com.mardous.booming.extensions.isTablet
 import com.mardous.booming.extensions.launchAndRepeatWithViewLifecycle
 import com.mardous.booming.extensions.media.displayArtistName
@@ -41,12 +53,19 @@ import com.mardous.booming.ui.component.base.SkipButtonTouchHandler
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_NEXT
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_PREVIOUS
 import com.mardous.booming.ui.screen.player.PlayerViewModel
+import com.mardous.booming.util.NOW_PLAYING_SCREEN
 import com.mardous.booming.util.PROGRESS_BAR_STYLE
 import com.mardous.booming.util.Preferences
 import com.mardous.booming.util.SQUIGGLY_SEEK_BAR
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import kotlin.math.abs
 
@@ -71,16 +90,91 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
 
     private var disposable: Disposable? = null
 
+    // Mini player title color, this fragment's own code (separate
+    // from the song lists / Search / Files / Queue on purpose, so
+    // a change here cannot break their indicator and vice versa).
+    // Same rule as the lists: Material You (and Enhanced) uses
+    // the Material You primary color, Vibrant (and Enhanced) uses
+    // the player title color, every other mode uses blue.
+    private var defaultTitleColor: Int? = null
+    private var lastCoverSongId: Long = Long.MIN_VALUE
+    private var lastCoverDateModified: Long = Long.MIN_VALUE
+    private var lastCoverAlbumId: Long = Long.MIN_VALUE
+    // Real title colors by song+mode+background, so replaying a
+    // song (or skipping to a precomputed neighbour) paints its
+    // actual color immediately instead of waiting for scheme
+    // generation again.
+    private val titleColorCache = mutableMapOf<TitleColorCacheKey, Int>()
+    private val precomputingKeys = mutableSetOf<TitleColorCacheKey>()
+    private val precomputeJobs =
+        mutableMapOf<TitleColorCacheKey, Job>()
+    // Palette extraction is CPU work; cap it so neighbour
+    // precompute does not compete with the player's own scheme
+    // generation.
+    private val precomputeSemaphore = Semaphore(3)
+
+    private data class TitleColorCacheKey(
+        val songId: Long,
+        val mode: PlayerColorScheme.Mode,
+        val background: Int,
+        val rawDateModified: Long,
+        val isNightMode: Boolean
+    )
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentMiniPlayerBinding.bind(view)
         binding.progressBar.installWavyAnimatorCleanup()
+        // Captured before any title color is applied, so an empty
+        // queue can restore the layout's own title color.
+        defaultTitleColor = binding.songTitle.currentTextColor
+        lastCoverSongId = Long.MIN_VALUE
+        lastCoverDateModified = Long.MIN_VALUE
+        lastCoverAlbumId = Long.MIN_VALUE
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
-            playerViewModel.currentSongFlow.collect { currentSong ->
-                disposable = binding.image.songImage(currentSong)
-                binding.songTitle.setMarqueeText(currentSong.title)
-                binding.songArtist.setMarqueeText(currentSong.displayArtistName())
+            // Song and scheme in one collector: the new title and
+            // its color are applied together, so the new title is
+            // never drawn for a frame in the previous song's color
+            // (or the default/white color) while the scheme for
+            // this song is still being generated.
+            combine(
+                playerViewModel.currentSongFlow,
+                playerViewModel.colorSchemeFlow
+            ) { currentSong, scheme -> currentSong to scheme }
+                .collect { (currentSong, scheme) ->
+                    val currentBinding = _binding ?: return@collect
+                    // Scheme-only emissions (reveal nonce, retag)
+                    // must not reload the cover; a real song or
+                    // cover change still does.
+                    if (currentSong.id != lastCoverSongId ||
+                        currentSong.rawDateModified != lastCoverDateModified ||
+                        currentSong.albumId != lastCoverAlbumId
+                    ) {
+                        lastCoverSongId = currentSong.id
+                        lastCoverDateModified = currentSong.rawDateModified
+                        lastCoverAlbumId = currentSong.albumId
+                        disposable = currentBinding.image.songImage(currentSong)
+                    }
+                    currentBinding.songTitle.setMarqueeText(currentSong.title)
+                    currentBinding.songArtist.setMarqueeText(
+                        currentSong.displayArtistName()
+                    )
+                    applyTitleColor(currentSong, scheme)
+                }
+        }
+        viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
+            // Precompute title colors for the current song and its
+            // queue neighbours, so next/previous/auto-advance
+            // paints the real color directly. Without this a
+            // first-time song would paint fallback blue while its
+            // scheme generates and then jump to the real color —
+            // the blue blink. Dedupe inside makes repeat queue
+            // emissions cheap.
+            playerViewModel.queueStateFlow.collect { queueState ->
+                precomputeNeighbourTitleColors(
+                    queueState.queue, queueState.position.current
+                )
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
@@ -124,6 +218,10 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // play/pause change.
         if (_binding != null) {
             setUpProgressStyle()
+            // The color mode may have changed in Settings while
+            // paused; re-apply instead of keeping the old mode's
+            // title color until the next song change.
+            applyTitleColor(playerViewModel.currentSong, playerViewModel.colorScheme)
         }
     }
 
@@ -154,6 +252,20 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     ) {
         if (key == PROGRESS_BAR_STYLE || key == SQUIGGLY_SEEK_BAR) {
             setUpProgressStyle()
+        }
+        // Color mode (per now-playing style) or the style itself
+        // changed: repaint the title for the new mode right away
+        // instead of waiting for the regenerated scheme, and
+        // precompute the current song in the new mode so the
+        // interim blue is as short as possible.
+        if (key == NOW_PLAYING_SCREEN ||
+            key == Preferences.getNowPlayingColorSchemeKey(Preferences.nowPlayingScreen)
+        ) {
+            if (_binding != null) {
+                val currentSong = playerViewModel.currentSong
+                applyTitleColor(currentSong, playerViewModel.colorScheme)
+                precomputeTitleColor(currentSong)
+            }
         }
     }
 
@@ -201,6 +313,277 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         _binding = null
     }
 
+    /**
+     * Paint the mini player title in the same color the song
+     * lists use for the current song. While this song's scheme
+     * is still being generated the title shows its cached/
+     * precomputed real color, or fallback blue if that is not
+     * ready yet — never the default/white color (the white
+     * flash) and never the previous song's color (the overlap).
+     * The real color replaces it as soon as the scheme arrives.
+     */
+    private fun applyTitleColor(song: Song, scheme: PlayerColorScheme) {
+        val currentBinding = _binding ?: return
+        // A preference change can arrive while detached (view
+        // still exists); surfaceColor()/requireContext() below
+        // would crash without an attached context.
+        if (context == null) return
+        if (song.id == -1L) {
+            defaultTitleColor?.let { currentBinding.songTitle.setTextColor(it) }
+            return
+        }
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        val background = surfaceColor()
+        val cacheKey = TitleColorCacheKey(
+            song.id, preferredMode, background,
+            song.rawDateModified, requireContext().isNightMode
+        )
+        val resolvedColor = resolveTitleColor(
+            scheme, song.id, preferredMode, background
+        )
+        if (resolvedColor != null &&
+            scheme.mode == preferredMode && scheme.songId == song.id
+        ) {
+            if (titleColorCache.size >= TITLE_COLOR_CACHE_MAX &&
+                cacheKey !in titleColorCache
+            ) {
+                // Evict the oldest entries instead of clearing
+                // all: clear-all dropped precomputed neighbour
+                // colors and made them recompute next emission.
+                repeat(TITLE_COLOR_CACHE_MAX / 4) {
+                    titleColorCache.keys.firstOrNull()?.let {
+                        titleColorCache.remove(it)
+                    }
+                }
+            }
+            titleColorCache[cacheKey] = resolvedColor
+        }
+        val color = resolvedColor
+            ?: titleColorCache[cacheKey]
+            ?: FALLBACK_BLUE
+        if (currentBinding.songTitle.currentTextColor != color) {
+            currentBinding.songTitle.setTextColor(color)
+        }
+        if (resolvedColor == null && color == FALLBACK_BLUE) {
+            // First-time song with no cached color yet: compute
+            // it now (in parallel with scheme generation) so the
+            // blue interim ends as soon as either is ready.
+            precomputeTitleColor(song)
+        }
+    }
+
+    /**
+     * Null means "scheme for this song not ready yet": the
+     * caller shows the cached color or fallback blue until it
+     * arrives. Preferred mode comes from preferences, not the
+     * published scheme: right after a mode switch the scheme
+     * still carries the old mode and trusting it would flash
+     * the old mode's color.
+     */
+    private fun resolveTitleColor(
+        scheme: PlayerColorScheme,
+        songId: Long,
+        preferredMode: PlayerColorScheme.Mode,
+        background: Int
+    ): Int? {
+        val raw = when (preferredMode) {
+            PlayerColorScheme.Mode.MaterialYou,
+            PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+            PlayerColorScheme.Mode.VibrantColor,
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+            else -> return FALLBACK_BLUE
+        }
+        if (scheme.mode != preferredMode || scheme.songId != songId) return null
+        val usable = raw != 0 && Color.alpha(raw) != 0
+        // Exact fallback blue, matching the other blue paths;
+        // only real scheme colors go through contrast adjustment.
+        if (!usable) return FALLBACK_BLUE
+        return adjustTitleContrast(raw, background)
+    }
+
+    private fun adjustTitleContrast(raw: Int, background: Int): Int {
+        var adjusted = raw
+        var steps = 0
+        while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
+            adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
+                ColorUtils.blendARGB(adjusted, Color.BLACK, 0.25f)
+            } else {
+                ColorUtils.blendARGB(adjusted, Color.WHITE, 0.25f)
+            }
+            steps++
+        }
+        return adjusted
+    }
+
+    private fun precomputeNeighbourTitleColors(queue: List<Song>, current: Int) {
+        if (queue.isEmpty() || current !in queue.indices) return
+        val from = (current - 2).coerceAtLeast(0)
+        val to = (current + 3).coerceAtMost(queue.size - 1)
+        val seenIds = mutableSetOf<Long>()
+        for (index in from..to) {
+            seenIds.add(queue[index].id)
+        }
+        // Cancel precompute jobs for songs that are no longer
+        // neighbours (rapid skipping): stale jobs queued in the
+        // semaphore would delay the current song's color and
+        // prolong the blue interim. Removing the dedupe key
+        // here lets the song recompute if it becomes a
+        // neighbour again; the job's finally is identity-checked
+        // so it cannot remove a newer job's entry.
+        val obsoleteKeys = precomputeJobs.keys.filter {
+            it.songId !in seenIds
+        }
+        for (key in obsoleteKeys) {
+            precomputeJobs.remove(key)?.cancel()
+            precomputingKeys.remove(key)
+        }
+        // Current song first, so it wins the semaphore queue.
+        precomputeTitleColor(queue[current])
+        val startedIds = mutableSetOf(queue[current].id)
+        for (index in from..to) {
+            val song = queue[index]
+            if (startedIds.add(song.id)) {
+                precomputeTitleColor(song)
+            }
+        }
+    }
+
+    private fun precomputeTitleColor(song: Song) {
+        if (song.id == -1L || _binding == null || context == null) return
+        val mode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        // Other modes paint exact blue as their final color, so
+        // there is nothing to precompute for them.
+        if (mode != PlayerColorScheme.Mode.MaterialYou &&
+            mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
+            mode != PlayerColorScheme.Mode.VibrantColor &&
+            mode != PlayerColorScheme.Mode.VibrantColorEnhanced
+        ) {
+            return
+        }
+        val background = surfaceColor()
+        val cacheKey = TitleColorCacheKey(
+            song.id, mode, background,
+            song.rawDateModified, requireContext().isNightMode
+        )
+        if (cacheKey in titleColorCache || !precomputingKeys.add(cacheKey)) {
+            return
+        }
+        if (titleColorCache.size >= TITLE_COLOR_CACHE_MAX &&
+            song.id != playerViewModel.currentSong.id
+        ) {
+            // Cache full: a neighbour color would not be stored,
+            // so computing it would repeat on every queue
+            // emission. The current song still computes, for the
+            // immediate repaint.
+            precomputingKeys.remove(cacheKey)
+            return
+        }
+        // Activity context, not application: scheme generation
+        // reads the activity theme (Material You), and the
+        // precomputed color must match the player's exactly.
+        // The job is in the view lifecycle scope, so it does not
+        // outlive the view.
+        val activityContext = requireContext()
+        // LAZY + assign-then-start: with Main.immediate the body
+        // could otherwise run (and finish) before the job is in
+        // the map, and its identity-checked finally would leave
+        // the dedupe key behind forever.
+        val job = viewLifecycleOwner.lifecycleScope.launch(
+            start = CoroutineStart.LAZY
+        ) {
+            try {
+                val color = precomputeSemaphore.withPermit {
+                    computeTitleColor(activityContext, song, mode, background)
+                }
+                if (color != null) {
+                    // No clear-all eviction from precompute: it
+                    // would drop neighbour colors about to be used.
+                    if (titleColorCache.size < TITLE_COLOR_CACHE_MAX ||
+                        cacheKey in titleColorCache
+                    ) {
+                        titleColorCache[cacheKey] = color
+                    }
+                    // The song became current before its color was
+                    // ready and the title is showing fallback blue:
+                    // repaint with the real color right away
+                    // instead of waiting for the scheme. Mode and
+                    // background are re-checked so a stale-mode
+                    // color never paints after a switch.
+                    val currentBinding = _binding
+                    if (currentBinding != null &&
+                        context != null &&
+                        song.id == playerViewModel.currentSong.id &&
+                        song.rawDateModified ==
+                        playerViewModel.currentSong.rawDateModified &&
+                        Preferences.getNowPlayingColorSchemeMode(
+                            Preferences.nowPlayingScreen
+                        ) == mode &&
+                        surfaceColor() == background &&
+                        currentBinding.songTitle.currentTextColor == FALLBACK_BLUE
+                    ) {
+                        currentBinding.songTitle.setTextColor(color)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Precompute is best-effort: the blue fallback and
+                // the scheme color still apply as before.
+            } finally {
+                // Identity-checked: an obsolete job cancelled by
+                // a newer neighbour set must not remove the
+                // dedupe entry of a job started after it.
+                if (precomputeJobs[cacheKey] ===
+                    currentCoroutineContext()[Job]
+                ) {
+                    precomputeJobs.remove(cacheKey)
+                    precomputingKeys.remove(cacheKey)
+                }
+            }
+        }
+        precomputeJobs[cacheKey] = job
+        job.start()
+    }
+
+    /**
+     * The same title color [resolveTitleColor] derives from a
+     * generated scheme, computed directly from the cover so it
+     * is ready before the song is played. A cover that fails to
+     * load uses the error palette, matching the scheme the
+     * player generates for a song without art.
+     */
+    private suspend fun computeTitleColor(
+        context: android.content.Context,
+        song: Song,
+        mode: PlayerColorScheme.Mode,
+        background: Int
+    ): Int? {
+        val result = SingletonImageLoader.get(context).execute(
+            ImageRequest.Builder(context)
+                .data(song)
+                .size(PRECOMPUTE_COVER_SIZE)
+                .build()
+        )
+        val palette = if (result is SuccessResult) {
+            val bitmap = result.image.toBitmap()
+            if (bitmap.isRecycled) return null
+            PaletteProcessor.getPaletteColor(context, bitmap)
+        } else {
+            PaletteColor.errorColor(context)
+        }
+        // Generate the exact scheme the player would generate
+        // for this palette and resolve through the same path, so
+        // the precomputed color is identical to the scheme color
+        // that replaces it (no subtle shift on scheme arrival).
+        val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
+            .copy(songId = song.id)
+        return resolveTitleColor(scheme, song.id, mode, background)
+    }
+
     private fun updatePlayPause(isPlaying: Boolean, buttonStyle: NowPlayingButtonStyle) {
         val currentBinding = _binding ?: return
         if (isPlaying) {
@@ -225,4 +608,11 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 return false
             }
         })
+
+    private companion object {
+        // Fallback blue (#55B7FE), same as the song lists.
+        const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
+        const val TITLE_COLOR_CACHE_MAX = 128
+        const val PRECOMPUTE_COVER_SIZE = 256
+    }
 }
