@@ -351,7 +351,14 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     override fun onRestoreInstanceState(savedInstanceState: Bundle) {
         super.onRestoreInstanceState(savedInstanceState)
-        if (playerViewModel.queue.isEmpty() || savedInstanceState.getBoolean(BOTTOM_SHEET_HIDDEN)) {
+        // Saved-hidden alone must not re-hide the sheet when the
+        // restored destination is not holding it down (rotation in
+        // the first frame of the About -> Settings return): that
+        // cancelled the restore and left the mini player down
+        // until the next queue emission.
+        if (playerViewModel.queue.isEmpty() ||
+            (savedInstanceState.getBoolean(BOTTOM_SHEET_HIDDEN) && isHiddenByDestination)
+        ) {
             hideBottomSheet(true)
         }
     }
@@ -630,6 +637,15 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             bottomSheetBehavior.cancelPeekHeightAnimation()
             bottomSheetBehavior.peekHeight = (-bottomInsets).coerceAtLeast(0)
             panelState = STATE_COLLAPSED
+            // Already collapsed means no state callback fires, so
+            // take the mini player out of the touch/accessibility
+            // trees here instead of leaving it live off-screen
+            // (About/Queue destinations). While still settling from
+            // expanded (Queue opened from the player), onSlide and
+            // onPanelCollapsed own the fades instead.
+            if (panelState == STATE_COLLAPSED) {
+                setMiniPlayerAlphaProgress(0f)
+            }
             libraryViewModel.setLibraryMargins(
                 fabBottomMargin = LibraryMargin(
                     margin = if (isBottomNavVisible) bottomNavHeight else 0,
@@ -648,6 +664,17 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 if (isBottomNavVisible) {
                     if (animate) {
                         bottomSheetBehavior.peekHeightAnimate(heightOfBarWithTabs)
+                            .doOnEnd {
+                                // Re-assert once the sheet is up: the
+                                // restore below runs while peekHeight
+                                // is still animating from 0.
+                                if (!isHiddenByDestination &&
+                                    panelState == STATE_COLLAPSED &&
+                                    bottomSheetBehavior.peekHeight == heightOfBarWithTabs
+                                ) {
+                                    setMiniPlayerAlphaProgress(0f)
+                                }
+                            }
                     } else {
                         bottomSheetBehavior.cancelPeekHeightAnimation()
                         bottomSheetBehavior.peekHeight = heightOfBarWithTabs
@@ -667,6 +694,14 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                     if (animate) {
                         bottomSheetBehavior.peekHeightAnimate(heightOfBar).doOnEnd {
                             slidingPanel.bringToFront()
+                            // Same re-assert as the tab branch: the
+                            // restore below runs mid-animation.
+                            if (!isHiddenByDestination &&
+                                panelState == STATE_COLLAPSED &&
+                                bottomSheetBehavior.peekHeight == heightOfBar
+                            ) {
+                                setMiniPlayerAlphaProgress(0f)
+                            }
                         }
                     } else {
                         bottomSheetBehavior.cancelPeekHeightAnimation()
@@ -966,13 +1001,19 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
         lastSlideOffset = progress
         val progress = progress.coerceAtLeast(0f)
         val alpha = (1 - progress).coerceIn(0f, 1f)
-        // Sheet hidden (queue empty / dismissed): the mini player
-        // is off-screen but was still VISIBLE, focusable and in the
-        // accessibility tree.
+        // Sheet hidden (queue empty / dismissed / a destination
+        // holding it down): the mini player is off-screen but was
+        // still VISIBLE, focusable and in the accessibility tree.
+        // peekHeight == 0 alone is not hidden: returning from such
+        // a destination animates peekHeight up from 0, and reading
+        // that first frame as hidden set the mini player GONE for
+        // good — the sheet rose empty and nothing showed it again
+        // until an unrelated queue emission (Settings after About).
         val sheetHidden = ::bottomSheetBehavior.isInitialized &&
             (bottomSheetBehavior.state == STATE_HIDDEN ||
                 (bottomSheetBehavior.state == STATE_COLLAPSED &&
-                    bottomSheetBehavior.peekHeight == 0))
+                    bottomSheetBehavior.peekHeight == 0 &&
+                    (isHiddenByDestination || playerViewModel.queue.isEmpty())))
         // The mini player has fully faded by a slide offset of 0.2;
         // take it out of the touch and accessibility trees then, not
         // only once the panel is fully expanded. An invisible but
