@@ -18,7 +18,6 @@
 package com.mardous.booming.ui.screen.queue
 
 import android.annotation.SuppressLint
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -577,11 +575,6 @@ fun QueueScreen(
                                 targetValue = if (isPlaying && isActiveCurrentSong) 50.dp else 12.dp,
                                 animationSpec = tween(400)
                             )
-                            val imageCornerRadius by animateDpAsState(
-                                targetValue = if (isPlaying && isActiveCurrentSong) 50.dp else 8.dp,
-                                animationSpec = tween(400)
-                            )
-
                             val nowPlayingDescription = when (indicatorState) {
                                 PlayingIndicatorState.PLAYING ->
                                     stringResource(R.string.now_playing)
@@ -613,41 +606,18 @@ fun QueueScreen(
                                         .fillMaxWidth()
                                         .padding(horizontal = 8.dp, vertical = 8.dp)
                                 ) {
-                                    Crossfade(
-                                        targetState = isActiveCurrentSong &&
-                                            indicatorState != PlayingIndicatorState.PAUSED,
+                                    // Queue own code: the cover
+                                    // always stays visible, playing
+                                    // or not — no EQ over/replacing
+                                    // it. The playing indicator is
+                                    // the title color + the EQ bars
+                                    // beside the drag handle below.
+                                    MediaImage(
+                                        model = song,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .clip(RoundedCornerShape(imageCornerRadius))
-                                    ) { isPlayingSong ->
-                                        if (isPlayingSong) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(themeColors.primary)
-                                            ) {
-                                                // Queue own code: cover
-                                                // EQ animates only
-                                                // while audio actually
-                                                // plays; buffering /
-                                                // song-change settles
-                                                // to all-small bars,
-                                                // then grows on play.
-                                                AnimatedEqBars(
-                                                    color = themeColors.onPrimary,
-                                                    isPlaying = indicatorState ==
-                                                        PlayingIndicatorState.PLAYING,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        } else {
-                                            MediaImage(
-                                                model = song,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                    }
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
 
                                     Spacer(Modifier.width(16.dp))
 
