@@ -65,11 +65,24 @@ data class QueueSnapshot(
     fun createPosition() = QueuePosition(positionInMediaItems, indicesInTimeline)
 
     fun deriveQueueSongs(songs: List<Song>): List<QueueSong> {
+        // Key each entry by its structural timeline index, not by
+        // occurrence order in the visual queue: occurrence keys swap
+        // identities between duplicate entries on reorder/shuffle, so
+        // the queue list (and its item state) jumped between the two
+        // copies. The timeline index is stable for an entry across
+        // visual reordering. Fall back to occurrence order only when
+        // the snapshot carries no index for a position.
         val occurrences = mutableMapOf<Long, Int>()
-        return songs.map { song ->
-            val count = occurrences.getOrDefault(song.id, 0)
-            occurrences[song.id] = count + 1
-            QueueSong(key = song.id to count, song)
+        return songs.mapIndexed { position, song ->
+            val timelineIndex = indicesInTimeline.getOrElse(position) { -1 }
+            val keyPart = if (timelineIndex >= 0) {
+                timelineIndex
+            } else {
+                val count = occurrences.getOrDefault(song.id, 0)
+                occurrences[song.id] = count + 1
+                count
+            }
+            QueueSong(key = song.id to keyPart, song)
         }
     }
 

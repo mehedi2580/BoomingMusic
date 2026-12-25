@@ -31,6 +31,8 @@ import androidx.lifecycle.Lifecycle;
 import androidx.viewpager.widget.PagerAdapter;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Implementation of {@link androidx.viewpager.widget.PagerAdapter} that
@@ -141,9 +143,17 @@ public abstract class CustomFragmentStatePagerAdapter extends PagerAdapter {
         while (mSavedState.size() <= position) {
             mSavedState.add(null);
         }
-        mSavedState.set(position, fragment.isAdded()
-                ? mFragmentManager.saveFragmentInstanceState(fragment) : null);
-        mFragments.set(position, null);
+        // Only clear the slot if it still holds this fragment: after
+        // a remapFragments reorder the lists are indexed by new
+        // position, while the ViewPager destroys dropped pages by
+        // their old position — clearing blindly nulled an unrelated
+        // retained page's slot (and saved the dropped fragment's
+        // state over that page's), corrupting the pager.
+        if (position < mFragments.size() && mFragments.get(position) == fragment) {
+            mSavedState.set(position, fragment.isAdded()
+                    ? mFragmentManager.saveFragmentInstanceState(fragment) : null);
+            mFragments.set(position, null);
+        }
 
         mCurTransaction.remove(fragment);
         if (fragment == mCurrentPrimaryItem) {
@@ -239,6 +249,53 @@ public abstract class CustomFragmentStatePagerAdapter extends PagerAdapter {
                 }
             }
         }
+    }
+
+    /**
+     * Reorders the instantiated fragments (and their saved states) to
+     * match a reordered data set, e.g. after toggling shuffle. Without
+     * this, the position-indexed lists no longer line up with the pages
+     * the ViewPager moved via {@link PagerAdapter#getItemPosition}, and
+     * the only alternative — a brand new adapter — destroys and
+     * recreates the visible page, which makes the cover blink.
+     *
+     * @param oldToNewPosition mapping from each old position to its new
+     *                         position; positions absent from the map are
+     *                         dropped (their fragments are destroyed by
+     *                         the ViewPager via POSITION_NONE)
+     * @return the new position of each retained fragment, for use from
+     *         {@link PagerAdapter#getItemPosition}
+     */
+    @NonNull
+    protected Map<Fragment, Integer> remapFragments(
+            @NonNull Map<Integer, Integer> oldToNewPosition, int newCount) {
+        ArrayList<Fragment> newFragments = new ArrayList<>();
+        ArrayList<Fragment.SavedState> newSavedState = new ArrayList<>();
+        while (newFragments.size() < newCount) {
+            newFragments.add(null);
+            newSavedState.add(null);
+        }
+        Map<Fragment, Integer> fragmentPositions = new HashMap<>();
+        for (Map.Entry<Integer, Integer> entry : oldToNewPosition.entrySet()) {
+            int oldPosition = entry.getKey();
+            int newPosition = entry.getValue();
+            if (newPosition < 0 || newPosition >= newCount) continue;
+            if (oldPosition >= 0 && oldPosition < mFragments.size()) {
+                Fragment fragment = mFragments.get(oldPosition);
+                if (fragment != null) {
+                    newFragments.set(newPosition, fragment);
+                    fragmentPositions.put(fragment, newPosition);
+                }
+            }
+            if (oldPosition >= 0 && oldPosition < mSavedState.size()) {
+                newSavedState.set(newPosition, mSavedState.get(oldPosition));
+            }
+        }
+        mFragments.clear();
+        mFragments.addAll(newFragments);
+        mSavedState.clear();
+        mSavedState.addAll(newSavedState);
+        return fragmentPositions;
     }
 
     @Nullable

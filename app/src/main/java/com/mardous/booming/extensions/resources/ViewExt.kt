@@ -443,9 +443,28 @@ fun ViewGroup.createFastScroller(disablePopup: Boolean = false): FastScroller {
  * Instead, take a snapshot of the view, and animate this in, only changing the visibility (and
  * thus layout) when the animation completes.
  */
-fun NavigationBarView.show() {
-    if (this is NavigationRailView) return
-    if (isVisible) return
+// Latest bottom-nav snapshot animator per view: a rapid show/hide
+// toggle started a second animator without cancelling the first,
+// and the stale end action then flipped visibility (and left its
+// snapshot overlay behind) after the newer animation had settled.
+private val navigationBarAnimators =
+    java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<NavigationBarView, Pair<Animator, android.graphics.drawable.Drawable>>()
+    )
+
+private fun NavigationBarView.cancelNavigationBarAnimation() {
+    navigationBarAnimators.remove(this)?.let { (animator, drawable) ->
+        (animator as? ValueAnimator)?.removeAllUpdateListeners()
+        animator.removeAllListeners()
+        animator.cancel()
+        (parent as? ViewGroup)?.overlay?.remove(drawable)
+    }
+}
+
+fun NavigationBarView.show(onCompleted: AnimationCompleted? = null) {
+    if (this is NavigationRailView) { onCompleted?.invoke(); return }
+    cancelNavigationBarAnimation()
+    if (isVisible) { onCompleted?.invoke(); return }
 
     val parent = parent as ViewGroup
     // View needs to be laid out to create a snapshot & know position to animate. If view isn't
@@ -461,7 +480,7 @@ fun NavigationBarView.show() {
     val drawable = drawToBitmap().toDrawable(context.resources)
     drawable.setBounds(left, parent.height, right, parent.height + height)
     parent.overlay.add(drawable)
-    ValueAnimator.ofInt(parent.height, top).apply {
+    val animator = ValueAnimator.ofInt(parent.height, top).apply {
         duration = BOOMING_ANIM_TIME
         interpolator = AnimationUtils.loadInterpolator(context, android.R.interpolator.accelerate_decelerate)
         addUpdateListener {
@@ -470,10 +489,15 @@ fun NavigationBarView.show() {
         }
         doOnEnd {
             parent.overlay.remove(drawable)
-            isVisible = true
+            if (navigationBarAnimators[this@show]?.first === this) {
+                navigationBarAnimators.remove(this@show)
+                isVisible = true
+                onCompleted?.invoke()
+            }
         }
-        start()
     }
+    navigationBarAnimators[this] = animator to drawable
+    animator.start()
 }
 
 /**
@@ -485,12 +509,14 @@ fun NavigationBarView.show() {
  * Instead, take a snapshot, instantly hide the view (so content lays out to fill), then animate
  * out the snapshot.
  */
-fun NavigationBarView.hide() {
-    if (this is NavigationRailView) return
-    if (isGone) return
+fun NavigationBarView.hide(onCompleted: AnimationCompleted? = null) {
+    if (this is NavigationRailView) { onCompleted?.invoke(); return }
+    cancelNavigationBarAnimation()
+    if (isGone) { onCompleted?.invoke(); return }
 
     if (!isLaidOut) {
         isGone = true
+        onCompleted?.invoke()
         return
     }
 
@@ -499,7 +525,7 @@ fun NavigationBarView.hide() {
     drawable.setBounds(left, top, right, bottom)
     parent.overlay.add(drawable)
     isGone = true
-    ValueAnimator.ofInt(top, parent.height).apply {
+    val animator = ValueAnimator.ofInt(top, parent.height).apply {
         duration = BOOMING_ANIM_TIME
         interpolator = AnimationUtils.loadInterpolator(context, android.R.interpolator.accelerate_decelerate)
         addUpdateListener {
@@ -508,9 +534,14 @@ fun NavigationBarView.hide() {
         }
         doOnEnd {
             parent.overlay.remove(drawable)
+            if (navigationBarAnimators[this@hide]?.first === this) {
+                navigationBarAnimators.remove(this@hide)
+                onCompleted?.invoke()
+            }
         }
-        start()
     }
+    navigationBarAnimators[this] = animator to drawable
+    animator.start()
 }
 
 fun BaseProgressIndicator<*>.setWavy(isWavy: Boolean) {
@@ -614,11 +645,36 @@ inline fun Context.createBoomingMusicBalloon(
     }
 }
 
-fun BottomSheetBehavior<*>.peekHeightAnimate(value: Int): Animator {
-    return ObjectAnimator.ofInt(this, "peekHeight", value).apply {
-        duration = BOOMING_ANIM_TIME
-        start()
+// Latest peek-height animator per behavior: rapid destination
+// changes started a second animator without cancelling the first,
+// and the two fought over peekHeight, leaving the mini sheet at a
+// wrong height.
+private val peekHeightAnimators =
+    java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<BottomSheetBehavior<*>, Animator>()
+    )
+
+fun BottomSheetBehavior<*>.cancelPeekHeightAnimation() {
+    peekHeightAnimators.remove(this)?.apply {
+        (this as? ValueAnimator)?.removeAllUpdateListeners()
+        removeAllListeners()
+        cancel()
     }
+}
+
+fun BottomSheetBehavior<*>.peekHeightAnimate(value: Int): Animator {
+    peekHeightAnimators.remove(this)?.cancel()
+    val animator = ObjectAnimator.ofInt(this, "peekHeight", value).apply {
+        duration = BOOMING_ANIM_TIME
+    }
+    peekHeightAnimators[this] = animator
+    animator.doOnEnd {
+        if (peekHeightAnimators[this] === animator) {
+            peekHeightAnimators.remove(this)
+        }
+    }
+    animator.start()
+    return animator
 }
 
 fun AppBarLayout.setupStatusBarForeground() {

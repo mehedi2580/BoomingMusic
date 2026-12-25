@@ -124,7 +124,9 @@ enum class NowPlayingScreen(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.SimpleColor,
                 PlayerColorSchemeMode.MaterialYou,
+                PlayerColorSchemeMode.MaterialYouEnhanced,
                 PlayerColorSchemeMode.VibrantColor,
+                PlayerColorSchemeMode.VibrantColorEnhanced,
                 PlayerColorSchemeMode.Blur
             )
             FullCover,
@@ -139,11 +141,13 @@ enum class NowPlayingScreen(
             M3 -> listOf(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.MaterialYou,
+                PlayerColorSchemeMode.MaterialYouEnhanced,
                 PlayerColorSchemeMode.Blur
             )
             Expressive -> listOf(
                 PlayerColorSchemeMode.AppTheme,
                 PlayerColorSchemeMode.MaterialYou,
+                PlayerColorSchemeMode.MaterialYouEnhanced,
                 PlayerColorSchemeMode.Blur
             )
         }

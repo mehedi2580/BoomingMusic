@@ -211,7 +211,9 @@ fun LyricsScreen(
                 )
             }
         },
-        modifier = Modifier.keepScreenOn()
+        // Only while playing: pausing on the lyrics screen kept the
+        // display on indefinitely.
+        modifier = if (isPlaying) Modifier.keepScreenOn() else Modifier
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(

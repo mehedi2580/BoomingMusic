@@ -52,6 +52,26 @@ suspend fun Player.captureQueueSnapshot(
     timeline: Timeline = this.currentTimeline,
     currentMediaItemIndex: Int = this.currentMediaItemIndex,
     shuffleMode: Boolean = this.shuffleModeEnabled
+): QueueSnapshot = try {
+    captureQueueSnapshotInternal(timeline, currentMediaItemIndex, shuffleMode)
+} catch (e: Exception) {
+    Log.e(TAG, "Queue snapshot capture failed", e)
+    if (shuffleMode) {
+        try {
+            captureQueueSnapshotInternal(timeline, currentMediaItemIndex, false)
+        } catch (e2: Exception) {
+            Log.e(TAG, "Unshuffled queue snapshot capture failed", e2)
+            QueueSnapshot.Empty
+        }
+    } else {
+        QueueSnapshot.Empty
+    }
+}
+
+private suspend fun Player.captureQueueSnapshotInternal(
+    timeline: Timeline,
+    currentMediaItemIndex: Int,
+    shuffleMode: Boolean
 ): QueueSnapshot = withContext(Dispatchers.Default) {
     if (timeline.isEmpty) {
         QueueSnapshot.Empty
@@ -65,8 +85,17 @@ suspend fun Player.captureQueueSnapshot(
         var pos = 0
         var windowIndex = timeline.getFirstWindowIndex(shuffleMode)
         val window = Timeline.Window()
+        val visited = BooleanArray(windowCount)
 
         while (windowIndex != C.INDEX_UNSET && pos < windowCount) {
+            // A shuffle order that does not visit every window
+            // exactly once (stale length after a queue edit, a
+            // cycle) would otherwise produce a truncated/duplicated
+            // queue with queuePosition -1, and the cover pager read
+            // that as "select page 0" and seeked to another song on
+            // shuffle toggle. Bail out to the unshuffled snapshot.
+            if (windowIndex !in 0 until windowCount || visited[windowIndex]) break
+            visited[windowIndex] = true
             if (currentMediaItemIndex == windowIndex) queuePosition = pos
 
             mediaItems.add(timeline.getWindow(windowIndex, window).mediaItem)
@@ -76,7 +105,25 @@ suspend fun Player.captureQueueSnapshot(
             windowIndex = timeline.getNextWindowIndex(windowIndex, Player.REPEAT_MODE_OFF, shuffleMode)
         }
 
-        QueueSnapshot(mediaItems, indicesInTimeline, queuePosition)
+        if (pos != windowCount || queuePosition == -1) {
+            if (shuffleMode) {
+                return@withContext captureQueueSnapshotInternal(
+                    timeline = timeline,
+                    currentMediaItemIndex = currentMediaItemIndex,
+                    shuffleMode = false
+                )
+            }
+            // Unshuffled walk still incomplete (current index out
+            // of range): report the items found with no current
+            // position rather than a wrong one.
+            QueueSnapshot(
+                mediaItems,
+                indicesInTimeline.copyOf(pos),
+                queuePosition
+            )
+        } else {
+            QueueSnapshot(mediaItems, indicesInTimeline, queuePosition)
+        }
     }
 }
 

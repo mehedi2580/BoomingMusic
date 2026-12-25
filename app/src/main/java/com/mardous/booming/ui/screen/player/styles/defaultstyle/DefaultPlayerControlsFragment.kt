@@ -34,7 +34,6 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.mardous.booming.R
 import com.mardous.booming.core.model.action.NowPlayingAction
 import com.mardous.booming.core.model.player.PlayerColorScheme
-import com.mardous.booming.core.model.player.PlayerColorSchemeMode
 import com.mardous.booming.core.model.player.PlayerTintTarget
 import com.mardous.booming.core.model.player.iconButtonTintTarget
 import com.mardous.booming.core.model.player.tintTarget
@@ -178,7 +177,7 @@ class DefaultPlayerControlsFragment : AbsPlayerControlsFragment(R.layout.fragmen
         val oldPrimaryTextColor = binding.title.currentTextColor
         val oldSecondaryTextColor = binding.text.currentTextColor
 
-        val newEmphasisColor = if (scheme.mode == PlayerColorSchemeMode.VibrantColor) {
+        val newEmphasisColor = if (scheme.mode.isVibrant) {
             scheme.onSurfaceColor
         } else {
             scheme.primaryColor

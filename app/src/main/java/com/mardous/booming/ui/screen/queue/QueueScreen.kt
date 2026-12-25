@@ -70,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -127,8 +129,12 @@ fun QueueScreen(
 
     val isPlaying by playerViewModel.isPlayingFlow.collectAsStateWithLifecycle()
     val currentSong by playerViewModel.currentSongFlow.collectAsStateWithLifecycle()
-    val position by playerViewModel.positionFlow.collectAsStateWithLifecycle()
-    val playQueue by playerViewModel.queueFlow.collectAsStateWithLifecycle()
+    // Atomic queue+position: collecting them separately recomposed
+    // with the new queue at the old index after a reorder, moving
+    // the current highlight to the wrong song for a frame.
+    val queueState by playerViewModel.queueStateFlow.collectAsStateWithLifecycle()
+    val position = queueState.position
+    val playQueue = queueState.queue
     val repeatMode by playerViewModel.repeatModeFlow.collectAsStateWithLifecycle()
     val shuffleMode by playerViewModel.shuffleModeFlow.collectAsStateWithLifecycle()
 
@@ -145,14 +151,20 @@ fun QueueScreen(
         animationSpec = tween(200)
     )
 
-    val listState = rememberLazyListState(position.current)
+    val listState = rememberLazyListState(position.current.coerceAtLeast(0))
     val reorderableListState = rememberReorderableLazyListState(listState) { from, to ->
         hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
 
+        val localQueue = reorderingQueue ?: return@rememberReorderableLazyListState
+        if (from.index !in localQueue.indices ||
+            to.index !in localQueue.indices
+        ) {
+            return@rememberReorderableLazyListState
+        }
         reorderInfo = if (reorderInfo == null)
             Pair(from.index, to.index) else reorderInfo!!.first to to.index
 
-        reorderingQueue = reorderingQueue?.toMutableList()?.apply {
+        reorderingQueue = localQueue.toMutableList().apply {
             add(to.index, removeAt(from.index))
         }
     }
@@ -176,15 +188,43 @@ fun QueueScreen(
     }
 
     LaunchedEffect(playQueue) {
-        delay(QUEUE_DEBOUNCE.milliseconds)
-        reorderingQueue = null
+        // Only drop the locally dragged order once the published
+        // queue actually matches it. Clearing on any emission after
+        // a fixed delay snapped the list back to the old order when
+        // an unrelated emission (or the debounce itself) landed
+        // before the move was published.
+        val local = reorderingQueue
+        if (local != null &&
+            local.map { it.key } == playQueue.map { it.key }
+        ) {
+            reorderingQueue = null
+            reorderInfo = null
+        } else if (local != null) {
+            // Safety net: if the move never publishes (rejected as
+            // stale), do not keep the local order forever.
+            delay((QUEUE_DEBOUNCE * 4).milliseconds)
+            if (reorderingQueue === local) {
+                reorderingQueue = null
+                reorderInfo = null
+            }
+        }
     }
 
     LaunchedEffect(position, playQueue) {
         delay(QUEUE_DEBOUNCE.milliseconds)
-        if (shouldLocateCurrentTrackOnUpdate ||
-            listState.firstVisibleItemIndex == position.previous) {
-            listState.animateScrollToItem(position.current)
+        val target = position.current
+        if (target in playQueue.indices &&
+            (shouldLocateCurrentTrackOnUpdate ||
+                listState.firstVisibleItemIndex == position.previous)
+        ) {
+            // Far targets jump; animating across a large queue is
+            // slow and janky. animateScrollToItem(-1) also crashed
+            // when the queue emptied under an open queue screen.
+            if (kotlin.math.abs(target - listState.firstVisibleItemIndex) > 20) {
+                listState.scrollToItem(target)
+            } else {
+                listState.animateScrollToItem(target)
+            }
             if (shouldLocateCurrentTrackOnUpdate) {
                 shouldLocateCurrentTrackOnUpdate = false
             }
@@ -348,7 +388,12 @@ fun QueueScreen(
                         key = { _, item -> item.key }
                     ) { index, song ->
                         ReorderableItem(reorderableListState, key = song.key) {
-                            val isCurrentSong = remember(position) { index == position.current }
+                            // Keyed by index too: after a reorder the same
+                            // item composition kept the old index's
+                            // highlight until position changed again.
+                            val isCurrentSong = remember(position, index) {
+                                index == position.current
+                            }
 
                             val alpha by animateFloatAsState(
                                 targetValue = if (isCurrentSong || index >= position.current) 1f else .5f
@@ -378,7 +423,16 @@ fun QueueScreen(
                                 animationSpec = tween(400)
                             )
 
+                            val nowPlayingDescription =
+                                stringResource(R.string.now_playing)
                             Surface(
+                                modifier = if (isCurrentSong) {
+                                    Modifier.semantics {
+                                        stateDescription = nowPlayingDescription
+                                    }
+                                } else {
+                                    Modifier
+                                },
                                 onClick = {
                                     if (isCurrentSong) {
                                         playerViewModel.togglePlayPause()
@@ -514,8 +568,18 @@ fun QueueScreen(
             ) {
                 Button(
                     onClick = {
-                        coroutineScope.launch {
-                            listState.animateScrollToItem(position.current)
+                        val target = position.current
+                        if (target in playQueue.indices) {
+                            coroutineScope.launch {
+                                if (kotlin.math.abs(
+                                        target - listState.firstVisibleItemIndex
+                                    ) > 20
+                                ) {
+                                    listState.scrollToItem(target)
+                                } else {
+                                    listState.animateScrollToItem(target)
+                                }
+                            }
                         }
                     },
                     contentPadding = ButtonDefaults.MediumContentPadding

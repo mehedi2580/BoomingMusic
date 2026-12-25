@@ -134,12 +134,21 @@ fun PlayerTheme(
 ) {
     val base = MaterialTheme.colorScheme
 
-    val scheme = remember(playerColorScheme) {
+    // Keyed on the base scheme too: remembering only the player
+    // scheme kept a stale base (old dark/black/wallpaper colors)
+    // for every role the player scheme does not override. The
+    // container roles are overridden as well so lyrics/queue
+    // surfaces follow the player colors instead of the app theme.
+    val scheme = remember(playerColorScheme, base) {
         if (playerColorScheme.mode == PlayerColorScheme.Mode.AppTheme) {
             base
         } else {
             base.copy(
                 surface = playerColorScheme.surface,
+                surfaceContainer = playerColorScheme.surfaceContainer,
+                surfaceContainerHigh = playerColorScheme.surfaceContainer,
+                secondaryContainer = playerColorScheme.secondaryContainer,
+                onSecondaryContainer = playerColorScheme.onSecondaryContainer,
                 primary = playerColorScheme.primary,
                 onPrimary = playerColorScheme.onPrimary,
                 onSurface = playerColorScheme.onSurface,

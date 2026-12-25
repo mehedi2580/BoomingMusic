@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -69,6 +70,8 @@ import com.mardous.booming.MainActivity
 import com.mardous.booming.MediaControllerOwner
 import com.mardous.booming.R
 import com.mardous.booming.core.model.player.ProgressState
+import com.mardous.booming.util.GeneralTheme
+import com.mardous.booming.util.Preferences
 import com.mardous.booming.core.model.shuffle.OpenShuffleMode
 import com.mardous.booming.data.model.QueueSong
 import com.mardous.booming.data.model.Song
@@ -103,7 +106,15 @@ class AudioPreviewActivity : ComponentActivity(), MediaController.Listener {
         )
         super.onCreate(savedInstanceState)
         setContent {
-            BoomingMusicTheme {
+            // Respect the forced light/dark theme like the rest of
+            // the app instead of always following the system.
+            BoomingMusicTheme(
+                darkTheme = when (Preferences.generalTheme) {
+                    GeneralTheme.LIGHT -> false
+                    GeneralTheme.DARK, GeneralTheme.BLACK -> true
+                    else -> isSystemInDarkTheme()
+                }
+            ) {
                 PlayerContent(
                     onDismiss = { dismiss() },
                     onOpenFullPlayer = { startActivity(Intent(this, MainActivity::class.java)) },

@@ -79,10 +79,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             playerViewModel.currentSongFlow.collect { currentSong ->
                 disposable = binding.image.songImage(currentSong)
-                binding.songTitle.isSelected = true
-                binding.songTitle.text = currentSong.title
-                binding.songArtist.isSelected = true
-                binding.songArtist.text = currentSong.displayArtistName()
+                binding.songTitle.setMarqueeText(currentSong.title)
+                binding.songArtist.setMarqueeText(currentSong.displayArtistName())
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {

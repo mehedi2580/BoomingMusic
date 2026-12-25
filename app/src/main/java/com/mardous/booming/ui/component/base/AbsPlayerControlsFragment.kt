@@ -235,7 +235,14 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
     override fun onSkipButtonHold(direction: Int) {
         when (direction) {
             SkipButtonTouchHandler.DIRECTION_NEXT -> playerViewModel.seekForward()
-            SkipButtonTouchHandler.DIRECTION_PREVIOUS -> playerViewModel.seekBack()
+            SkipButtonTouchHandler.DIRECTION_PREVIOUS -> {
+                // Seek-back landing at the start is positioning,
+                // not a song change: no restart reveal.
+                if (playerViewModel.progress > 3000L) {
+                    playerFragment?.suppressNextRestartReveal()
+                }
+                playerViewModel.seekBack()
+            }
         }
     }
 
@@ -269,6 +276,14 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
                 // Keyboard/TalkBack commits have no drag start and
                 // always apply to the current song.
                 if (startedOn == null || startedOn == playerViewModel.currentSong.id) {
+                    // Scrubbing to the start is positioning within
+                    // the same song, not a song change: suppress
+                    // the restart reveal it would trigger from
+                    // past the restart threshold, so scrub-to-0
+                    // behaves the same from any position.
+                    if (slider.value < 1000 && playerViewModel.progress > 3000L) {
+                        playerFragment?.suppressNextRestartReveal()
+                    }
                     playerViewModel.seekTo(slider.value.toLong())
                 }
             }
@@ -304,18 +319,29 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
         }
         repeatButton?.let {
             it.setIconResource(iconResource)
-            it.applyColor(
-                getPlaybackControlsColor(repeatMode != Player.REPEAT_MODE_OFF),
-                isIconButton = true
-            )
+            // Mid-reveal/tint toggle: the running tint animator
+            // retargets to the new toggle state every frame.
+            // Applying the final color here would snap the icon
+            // and then be overwritten by the animator, which used
+            // to land on the pre-toggle color.
+            if (playerFragment?.isTintAnimationRunningFor(it) != true) {
+                it.applyColor(
+                    getPlaybackControlsColor(repeatMode != Player.REPEAT_MODE_OFF),
+                    isIconButton = true
+                )
+            }
         }
     }
 
     open fun onUpdateShuffleMode(shuffleModeEnabled: Boolean) {
-        shuffleButton?.applyColor(
-            getPlaybackControlsColor(shuffleModeEnabled),
-            isIconButton = true
-        )
+        shuffleButton?.let {
+            if (playerFragment?.isTintAnimationRunningFor(it) != true) {
+                it.applyColor(
+                    getPlaybackControlsColor(shuffleModeEnabled),
+                    isIconButton = true
+                )
+            }
+        }
     }
 
     fun setMarquee(vararg textView: TextView?, marquee: Boolean) {

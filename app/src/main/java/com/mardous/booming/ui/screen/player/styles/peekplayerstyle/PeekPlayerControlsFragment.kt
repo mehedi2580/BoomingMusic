@@ -26,7 +26,6 @@ import android.widget.TextView
 import com.google.android.material.button.MaterialButton
 import com.mardous.booming.R
 import com.mardous.booming.core.model.player.PlayerColorScheme
-import com.mardous.booming.core.model.player.PlayerColorSchemeMode
 import com.mardous.booming.core.model.player.PlayerTintTarget
 import com.mardous.booming.core.model.player.iconButtonTintTarget
 import com.mardous.booming.core.model.player.tintTarget
@@ -89,7 +88,7 @@ class PeekPlayerControlsFragment : AbsPlayerControlsFragment(R.layout.fragment_p
             scheme.onSurfaceColor,
             scheme.onSurfaceVariantColor
         )
-        val newSliderColor = if (scheme.mode == PlayerColorSchemeMode.VibrantColor) {
+        val newSliderColor = if (scheme.mode.isVibrant) {
             scheme.onSurfaceColor
         } else {
             scheme.primaryColor

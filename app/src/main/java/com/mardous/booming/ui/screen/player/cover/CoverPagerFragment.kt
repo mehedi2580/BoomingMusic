@@ -21,10 +21,10 @@ import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
-import androidx.annotation.ColorInt
 import androidx.core.animation.doOnEnd
 import androidx.core.animation.doOnStart
 import androidx.core.view.doOnPreDraw
@@ -54,6 +54,7 @@ import com.mardous.booming.ui.screen.player.PlayerGesturesController.GestureType
 import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.ui.screen.player.cover.page.ImageFragment
 import com.mardous.booming.ui.screen.player.cover.page.ImageFragment.ColorReceiver
+import com.mardous.booming.util.CAROUSEL_EFFECT
 import com.mardous.booming.util.Preferences
 import com.mardous.booming.util.SWIPE_ON_COVER
 import kotlinx.coroutines.FlowPreview
@@ -75,9 +76,12 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
 
     private var navController: NavController? = null
     private var coverLyricsFragment: CoverLyricsFragment? = null
-    private val nps: NowPlayingScreen by lazy {
-        Preferences.nowPlayingScreen
-    }
+    // Read fresh, not cached: the now-playing style can change while
+    // this fragment instance lives (settings), and a cached value
+    // made the preference listener watch the wrong style's color
+    // scheme key and apply the wrong style's transition/lyrics rules.
+    private val nps: NowPlayingScreen
+        get() = Preferences.nowPlayingScreen
 
     private var isAnimatingLyrics: Boolean = false
     private val isLyricsViewVisible: Boolean
@@ -91,7 +95,59 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
 
     private var callbacks: Callbacks? = null
 
-    private var currentPosition = 0
+    // Visual pager position, -1 until the pager first selects a page
+    // for this view. Reset on view destruction so a preference
+    // callback or stale receiver cannot request a color for a
+    // position from a previous queue/view.
+    private var currentPosition = -1
+    // Monotonic token identifying the latest color request. A
+    // palette that arrives for a superseded request (queue replaced
+    // at the same position, page changed, view destroyed) is
+    // dropped instead of being tagged as the new song.
+    private var colorRequestToken = 0L
+    // Set while a queue change (shuffle toggle, reorder, new queue)
+    // is being applied to the pager: the position emission that
+    // accompanies it must jump straight to the current page instead
+    // of smooth-scrolling across covers, which flashed other covers
+    // (and, with the old adapter replacement, blinked the current
+    // cover out and back in) on every shuffle toggle.
+    private var suppressPositionAnimation = false
+    // Depth of programmatic setCurrentItem calls currently on the
+    // stack. ViewPager dispatches onPageSelected synchronously from
+    // setCurrentItem, and that dispatch must never be mistaken for
+    // a user swipe: during a shuffle toggle / queue reorder the
+    // pager is moved to the current song's new visual position,
+    // and treating that move as a swipe seeked playback to
+    // whatever song sat at the selected position in the new order
+    // (the song changed / restarted on every shuffle toggle).
+    // Only a selection that arrives outside a programmatic move,
+    // outside a queue update, and against an up-to-date adapter
+    // may seek.
+    private var programmaticSelectionDepth = 0
+    // True from applying a reordered/replaced queue to the adapter
+    // until the following pre-draw settles the pager on the
+    // current page. Selections dispatched by the ViewPager itself
+    // while its data set changes (dataSetChanged/populate) fall in
+    // this window and likewise must not seek.
+    private var applyingQueueUpdate = false
+    // User is dragging the pager: queue emissions must not yank it
+    // back to the current page mid-swipe.
+    private var pagerScrollState = ViewPager.SCROLL_STATE_IDLE
+    // Lyrics show/hide requested while the previous animation was
+    // still running (e.g. collapse during show): applied when it
+    // ends instead of being dropped, which left lyrics up over the
+    // collapsed player.
+    private var pendingLyricsVisible: Boolean? = null
+    private var pendingLyricsPermanent: Boolean = false
+
+    private fun ViewPager.setCurrentItemProgrammatically(item: Int, smoothScroll: Boolean) {
+        programmaticSelectionDepth++
+        try {
+            setCurrentItem(item, smoothScroll)
+        } finally {
+            programmaticSelectionDepth--
+        }
+    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -103,6 +159,16 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         setupPageTransformer()
         setupEventObserver()
         Preferences.registerOnSharedPreferenceChangeListener(this)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Rotation without view recreation (configChanges) left the
+        // portrait carousel layout/transformer in landscape and
+        // vice versa.
+        if (_binding != null) {
+            applyCurrentTransition()
+        }
     }
 
     override fun onDestinationChanged(
@@ -118,18 +184,27 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     private fun applyCurrentTransition() {
+        if (_binding == null || context == null) return
         if (nps.supportsCarouselEffect && Preferences.isCarouselEffect && !resources.isLandscape) {
             val metrics = resources.displayMetrics
             val ratio = metrics.heightPixels.toFloat() / metrics.widthPixels.toFloat()
-            val padding = if (ratio >= 1.777f) 40 else 100
+            // dp, not raw px: 40px was a sliver on high-density
+            // screens and a third of the width on low-density ones.
+            val paddingDp = if (ratio >= 1.777f) 40 else 100
+            val padding = (paddingDp * metrics.density).toInt()
             viewPager.clipToPadding = false
             viewPager.setPadding(padding, 0, padding, 0)
             viewPager.pageMargin = 0
             viewPager.offscreenPageLimit = 1 // Only adjacent pages are visible in carousel
-            viewPager.setPageTransformer(false, CarouselPagerTransformer(requireContext()))
+            viewPager.setPageTransformer(false, CarouselPagerTransformer(viewPager.context))
         } else {
             val (transformer, reverse) = Preferences.getNowPlayingTransition(nps)
                 .transformerFactory(R.id.player_image)
+            // Undo the carousel layout, or toggling it off left the
+            // pager padded/clipped for the rest of the view's life.
+            viewPager.clipToPadding = true
+            viewPager.setPadding(0, 0, 0, 0)
+            viewPager.pageMargin = 0
             viewPager.offscreenPageLimit = 2 // Parallax and other transitions need more pages
             viewPager.setPageTransformer(reverse, transformer)
         }
@@ -159,17 +234,71 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             playerViewModel.queueFlow.collect { queue ->
                 _binding?.viewPager?.let { pager ->
-                    pager.adapter = AlbumCoverPagerAdapter(parentFragmentManager, queue)
-                    applyCurrentTransition()
+                    val adapter = pager.adapter as? AlbumCoverPagerAdapter
+                    if (adapter == null) {
+                        // First load also jumps: animating from page 0
+                        // to the current song flashed covers on open.
+                        suppressPositionAnimation = true
+                        applyingQueueUpdate = true
+                        pager.adapter =
+                            AlbumCoverPagerAdapter(parentFragmentManager, queue)
+                        applyCurrentTransition()
+                    } else if (adapter.hasSameSongs(queue) &&
+                        adapter.hasSameMetadata(queue)
+                    ) {
+                        // Same queue re-emitted (MediaStore scan, play
+                        // count, favorite toggle): settling the pager
+                        // again yanked it out of an in-progress swipe
+                        // and re-requested the scheme for nothing.
+                        return@let
+                    } else if (!adapter.hasSameSongs(queue) ||
+                        !adapter.hasSameMetadata(queue)
+                    ) {
+                        // Reuse the adapter and move the existing page
+                        // fragments to their new positions instead of
+                        // replacing the adapter: replacing it destroyed
+                        // the visible cover fragment and recreated it,
+                        // so the cover blinked on every shuffle toggle
+                        // / queue reorder even though the song did not
+                        // change. The transformer is left as-is for the
+                        // same reason (re-applying it relayouts pages).
+                        suppressPositionAnimation = true
+                        applyingQueueUpdate = true
+                        adapter.updateData(queue)
+                    }
                     pager.doOnPreDraw {
+                        // The view may have been destroyed (and a new
+                        // pager created) before this pre-draw fires.
+                        if (_binding?.viewPager !== pager) return@doOnPreDraw
                         val itemCount = pager.adapter?.count ?: 0
-                        val lastIndex = (itemCount - 1).coerceAtLeast(0)
-                        val target = playerViewModel.position.current.coerceIn(0, lastIndex)
-                        if (itemCount > 0) {
+                        // Never coerce an invalid current position
+                        // (undefined, or past a shrunken queue) into
+                        // page 0 and select it: that selection was
+                        // read as a swipe and seeked to the first
+                        // song. Wait for a valid position emission,
+                        // keeping the suppress/applying flags set
+                        // until then: clearing them here let the
+                        // later valid position smooth-scroll from
+                        // page 0 across every cover in between.
+                        val target = playerViewModel.position.current
+                        if (target !in 0 until itemCount) {
+                            return@doOnPreDraw
+                        }
+                        suppressPositionAnimation = false
+                        applyingQueueUpdate = false
+                        if (pagerScrollState != ViewPager.SCROLL_STATE_DRAGGING) {
                             if (pager.currentItem != target) {
-                                pager.setCurrentItem(target, false)
+                                pager.setCurrentItemProgrammatically(target, false)
                             }
-                            onPageSelected(target)
+                            // Re-request the current page's scheme
+                            // without any chance of seeking: this is
+                            // a programmatic re-selection, not a swipe.
+                            programmaticSelectionDepth++
+                            try {
+                                onPageSelected(target)
+                            } finally {
+                                programmaticSelectionDepth--
+                            }
                         }
                     }
                 }
@@ -178,49 +307,164 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             playerViewModel.positionFlow.collect { position ->
                 _binding?.viewPager?.let { pager ->
-                    if (pager.currentItem != position.current) {
-                        pager.setCurrentItem(position.current, true)
+                    val adapter = pager.adapter as? AlbumCoverPagerAdapter
+                    val itemCount = adapter?.count ?: 0
+                    if (adapter != null &&
+                        position.current in 0 until itemCount &&
+                        pager.currentItem == position.current &&
+                        adapter.hasSameSongs(playerViewModel.queue)
+                    ) {
+                        // Valid target already showing: release the
+                        // suppress flags kept for it.
+                        suppressPositionAnimation = false
+                        applyingQueueUpdate = false
+                    }
+                    if (adapter != null &&
+                        position.current in 0 until itemCount &&
+                        pager.currentItem != position.current
+                    ) {
+                        // A position change that is not a song change
+                        // (shuffle toggle / reorder moving the current
+                        // song, or next/previous onto a duplicate of
+                        // the same song) must not smooth-scroll: the
+                        // cover is the same, and scrolling flashed the
+                        // covers in between.
+                        if (!adapter.hasSameSongs(playerViewModel.queue)) {
+                            // Stale adapter: the queue emission that
+                            // goes with this position has not been
+                            // applied yet. Moving now would land on
+                            // the wrong cover for a frame; the queue
+                            // collector jumps to the right page.
+                            return@let
+                        }
+                        val sameSong = adapter.songIdAt(pager.currentItem) ==
+                            adapter.songIdAt(position.current)
+                        // Far moves (queue tap, shuffle landing far
+                        // away) jump instead of smooth-scrolling
+                        // through the whole queue: the scroll flashed
+                        // covers and janked on large queues.
+                        val distance = kotlin.math.abs(
+                            position.current - pager.currentItem
+                        )
+                        val animate = !suppressPositionAnimation &&
+                            !sameSong && distance <= 2 &&
+                            pagerScrollState != ViewPager.SCROLL_STATE_DRAGGING
+                        pager.setCurrentItemProgrammatically(position.current, animate)
+                        // A valid target has now been applied; the
+                        // suppress flag kept for it (see the queue
+                        // collector) must not eat the next genuine
+                        // swipe animation.
+                        suppressPositionAnimation = false
+                        applyingQueueUpdate = false
                     }
                 }
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
-            playerViewModel.isPlayingFlow.collect {
-                activity?.keepScreenOn(isShowLyricsOnCover && isLyricsViewVisible)
+            playerViewModel.isPlayingFlow.collect { isPlaying ->
+                // Pausing must release the screen-on flag; the old
+                // collector ignored the value and kept it on.
+                activity?.keepScreenOn(
+                    isPlaying && isShowLyricsOnCover && isLyricsViewVisible
+                )
             }
         }
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
+        // Preference callbacks can arrive after the view is gone
+        // (unregister races a commit on another thread): never touch
+        // binding!! or a stale currentPosition from here.
+        if (_binding == null) return
         if (Preferences.getNowPlayingColorSchemeKey(nps) == key) {
-            requestColor(currentPosition)
+            if (currentPosition >= 0) {
+                requestColor(currentPosition)
+            }
         } else when (key) {
             SWIPE_ON_COVER -> {
                 viewPager.setAllowSwiping(Preferences.swipeOnCover)
             }
 
-            Preferences.getNowPlayingTransitionKey(nps) -> {
+            Preferences.getNowPlayingTransitionKey(nps), CAROUSEL_EFFECT -> {
                 applyCurrentTransition()
             }
         }
     }
 
     override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {}
-    override fun onPageScrollStateChanged(state: Int) {}
+    override fun onPageScrollStateChanged(state: Int) {
+        pagerScrollState = state
+    }
     override fun onPageSelected(position: Int) {
         currentPosition = position
-        requestColor(position)
-        if (position != playerViewModel.position.current) {
-            playerViewModel.playSongAt(position)
+        val current = playerViewModel.position.current
+        if (position == current) {
+            requestColor(position)
+            return
         }
+        // Not the current page. Seek only for a genuine user swipe:
+        // a programmatic move (queue reorder / shuffle toggle
+        // settling the pager on the current song's new position,
+        // position emission, snap-back), a selection dispatched
+        // while a queue update is being applied, an invalid current
+        // position, or a stale adapter that still holds the
+        // previous queue order must never seek — each of those
+        // changed or restarted the song on shuffle toggle. The
+        // queue/position collectors settle the pager on the
+        // current page; just drop the selection here.
+        val adapter = _binding?.viewPager?.adapter as? AlbumCoverPagerAdapter
+        if (programmaticSelectionDepth > 0 || applyingQueueUpdate ||
+            current < 0 || adapter == null ||
+            !adapter.hasSameSongs(playerViewModel.queue)
+        ) {
+            return
+        }
+        if (!playerViewModel.playSongAt(position)) {
+            // Swipe to another cover while buffering/idle/ended (or
+            // with no controller): playback stays on the current
+            // song, so the target song's scheme must not apply —
+            // and the pager must snap back now instead of sitting
+            // on the wrong cover until a later position emission
+            // snaps it back and reveals the current song again.
+            // The snap-back re-selects the current page, which
+            // re-requests its (already applied) scheme: deduped,
+            // no reveal.
+            val pager = _binding?.viewPager
+            if (pager != null && current < (pager.adapter?.count ?: 0)) {
+                pager.post {
+                    if (_binding?.viewPager === pager &&
+                        pager.currentItem == position
+                    ) {
+                        pager.setCurrentItemProgrammatically(current, true)
+                    }
+                }
+            }
+            return
+        }
+        requestColor(position)
     }
 
     override fun onDestroyView() {
+        if (isLyricsViewVisible) {
+            activity?.keepScreenOn(false)
+        }
+        pendingLyricsVisible = null
         gesturesController?.release()
         gesturesController = null
-        viewPager.adapter = null
-        viewPager.setOnTouchListener(null)
-        viewPager.removeOnPageChangeListener(this)
+        // Invalidate any palette still in flight and drop the
+        // callback: a late color must not reach a detached parent
+        // fragment (requireContext crash) or tag a stale song.
+        colorRequestToken++
+        callbacks = null
+        currentPosition = -1
+        suppressPositionAnimation = false
+        programmaticSelectionDepth = 0
+        applyingQueueUpdate = false
+        _binding?.viewPager?.let { pager ->
+            pager.adapter = null
+            pager.setOnTouchListener(null)
+            pager.removeOnPageChangeListener(this)
+        }
         navController?.removeOnDestinationChangedListener(this)
         navController = null
         Preferences.unregisterOnSharedPreferenceChangeListener(this)
@@ -229,7 +473,13 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     fun toggleLyrics() {
-        if (isAnimatingLyrics) return
+        if (_binding == null) return
+        if (isAnimatingLyrics) {
+            // Queue the toggle instead of dropping it.
+            pendingLyricsVisible = !(pendingLyricsVisible ?: isShowLyricsOnCover)
+            pendingLyricsPermanent = true
+            return
+        }
         if (isShowLyricsOnCover) {
             hideLyrics(true)
         } else {
@@ -237,9 +487,26 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
         }
     }
 
+    private fun applyPendingLyrics() {
+        val visible = pendingLyricsVisible ?: return
+        pendingLyricsVisible = null
+        if (visible) {
+            showLyrics(true)
+        } else {
+            hideLyrics(pendingLyricsPermanent)
+        }
+        pendingLyricsPermanent = false
+    }
+
     fun showLyrics(isForced: Boolean = false) {
-        if (!isAllowedToLoadLyrics || (!isShowLyricsOnCover && !isForced) || isAnimatingLyrics)
+        if (_binding == null || !isAllowedToLoadLyrics ||
+            (!isShowLyricsOnCover && !isForced)
+        )
             return
+        if (isAnimatingLyrics) {
+            pendingLyricsVisible = true
+            return
+        }
 
         isAnimatingLyrics = true
 
@@ -253,6 +520,7 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
             _binding?.viewPager?.isInvisible = true
             isAnimatingLyrics = false
             it.removeAllListeners()
+            applyPendingLyrics()
         }
         animatorSet.doOnStart {
             coverLyricsFragment?.let { fragment ->
@@ -271,7 +539,14 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     fun hideLyrics(isPermanent: Boolean = false) {
-        if (!isShowLyricsOnCover || isAnimatingLyrics) return
+        if (_binding == null || !isShowLyricsOnCover) return
+        if (isAnimatingLyrics) {
+            // Collapse during the show animation dropped this hide
+            // and left lyrics up over the mini player.
+            pendingLyricsVisible = false
+            pendingLyricsPermanent = isPermanent
+            return
+        }
 
         isAnimatingLyrics = true
 
@@ -299,24 +574,51 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
             _binding?.coverLyricsFragment?.isVisible = false
             isAnimatingLyrics = false
             it.removeAllListeners()
+            applyPendingLyrics()
         }
         callbacks?.onLyricsVisibilityChange(animatorSet, false)
         animatorSet.start()
     }
 
     private fun requestColor(position: Int) {
-        if (playerViewModel.queue.isNotEmpty()) {
-            (viewPager.adapter as? AlbumCoverPagerAdapter)
-                ?.receiveColor(colorReceiver, position)
-        }
-    }
-
-    private val colorReceiver = object : ColorReceiver {
-        override fun onColorReady(color: PaletteColor, request: Int) {
-            if (currentPosition == request) {
-                callbacks?.onColorChanged(color)
+        val pager = _binding?.viewPager ?: return
+        val adapter = pager.adapter as? AlbumCoverPagerAdapter ?: return
+        // Bounds-validate against both the queue and the adapter:
+        // they can briefly disagree while a queue replace is in
+        // flight, and an out-of-range request must not reach the
+        // adapter or be tagged with whatever song lands there.
+        val song = playerViewModel.queue.getOrNull(position) ?: return
+        if (position !in 0 until adapter.count) return
+        // The adapter can still hold the previous queue (song
+        // changed in the background, style/color-mode switch
+        // re-requests before the queue collector rebuilds it):
+        // its page palette belongs to the old song, and tagging it
+        // with the new song's id published the wrong colors as
+        // the new song's scheme. Wait for the adapter rebuild,
+        // which re-requests through onPageSelected.
+        if (adapter.songIdAt(position) != song.id) return
+        // Capture the song identity and a request token now. The
+        // palette arrives asynchronously; checking only the
+        // position then would tag the old song's palette as the
+        // new song after a queue replace at the same position.
+        val token = ++colorRequestToken
+        val songId = song.id
+        val receiver = object : ColorReceiver {
+            override fun onColorReady(color: PaletteColor, request: Int) {
+                if (token != colorRequestToken || currentPosition != request) return
+                if (playerViewModel.queue.getOrNull(request)?.id != songId) return
+                val currentAdapter =
+                    _binding?.viewPager?.adapter as? AlbumCoverPagerAdapter
+                if (currentAdapter?.songIdAt(request) != songId) return
+                // Tag the scheme with the structural timeline index, not
+                // the visual position: toggling shuffle moves the current
+                // song's visual position but keeps its index, and the
+                // enhanced reveal must not run for a shuffle toggle.
+                val queueIndex = playerViewModel.position.getIndexForPosition(request)
+                callbacks?.onColorChanged(color, songId, queueIndex)
             }
         }
+        adapter.receiveColor(receiver, position)
     }
 
     internal fun setCallbacks(callbacks: Callbacks?) {
@@ -324,7 +626,7 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 
     interface Callbacks {
-        fun onColorChanged(color: PaletteColor)
+        fun onColorChanged(color: PaletteColor, songId: Long, queueIndex: Int)
         fun onLyricsVisibilityChange(animatorSet: AnimatorSet, lyricsVisible: Boolean)
     }
 
@@ -333,19 +635,108 @@ class CoverPagerFragment : Fragment(R.layout.fragment_player_album_cover),
     }
 }
 
-class AlbumCoverPagerAdapter(fm: FragmentManager, private val dataSet: List<Song>) :
+class AlbumCoverPagerAdapter(fm: FragmentManager, private var dataSet: List<Song>) :
     CustomFragmentStatePagerAdapter(fm) {
 
     private var currentPaletteReceiver: ColorReceiver? = null
     private var currentColorReceiverPosition = -1
 
+    // Fragment -> new position, only populated while updateData's
+    // notifyDataSetChanged is running (ViewPager queries
+    // getItemPosition synchronously from there).
+    private var remappedPositions: Map<Fragment, Int> = emptyMap()
+    private var isRemapping = false
+
+    fun hasSameSongs(songs: List<Song>): Boolean =
+        dataSet.size == songs.size &&
+            dataSet.indices.all { dataSet[it].id == songs[it].id }
+
+    /**
+     * Same entries with the same displayed metadata. A metadata edit
+     * (title/album/art) keeps the id order, so [hasSameSongs] alone
+     * left the old cover/title up until the next queue change.
+     */
+    fun hasSameMetadata(songs: List<Song>): Boolean =
+        dataSet.size == songs.size &&
+            dataSet.indices.all {
+                val old = dataSet[it]
+                val new = songs[it]
+                old.title == new.title &&
+                    old.albumId == new.albumId &&
+                    old.albumName == new.albumName &&
+                    old.artistName == new.artistName &&
+                    old.rawDateModified == new.rawDateModified
+            }
+
+    /**
+     * Applies a reordered/replaced queue in place, moving existing
+     * page fragments to their songs' new positions so the visible
+     * cover is never destroyed and recreated (the shuffle-toggle
+     * blink). Songs are matched by id, duplicates by occurrence
+     * order — duplicate covers are identical, and the caller jumps
+     * to the exact current position afterwards.
+     */
+    fun updateData(newDataSet: List<Song>) {
+        // Map-based matching: scanning the unused set per old entry
+        // was O(n^2) on the main thread and froze shuffle/reorder
+        // with a 5-10k queue. Duplicates still match by occurrence
+        // order via a per-id queue of new positions.
+        val newPositionsById = HashMap<Long, ArrayDeque<Int>>()
+        newDataSet.forEachIndexed { newPosition, song ->
+            newPositionsById.getOrPut(song.id) { ArrayDeque() }
+                .addLast(newPosition)
+        }
+        val oldToNew = HashMap<Int, Int>()
+        dataSet.forEachIndexed { oldPosition, song ->
+            val candidates = newPositionsById[song.id]
+            if (!candidates.isNullOrEmpty()) {
+                oldToNew[oldPosition] = candidates.removeFirst()
+            }
+        }
+        // A pending palette receiver was registered for a position
+        // in the old order; it no longer means that song.
+        currentPaletteReceiver = null
+        currentColorReceiverPosition = -1
+        // Existing pages keep their fragment (and its loaded cover);
+        // refresh any whose song metadata changed in place.
+        oldToNew.forEach { (oldPosition, newPosition) ->
+            (getFragment(oldPosition) as? ImageFragment)
+                ?.refreshSong(newDataSet[newPosition])
+        }
+        remappedPositions = remapFragments(oldToNew, newDataSet.size)
+        dataSet = newDataSet
+        isRemapping = true
+        try {
+            notifyDataSetChanged()
+        } finally {
+            isRemapping = false
+            remappedPositions = emptyMap()
+        }
+    }
+
+    override fun getItemPosition(`object`: Any): Int {
+        // Outside an updateData remap there is no position mapping
+        // to report: answering POSITION_NONE for every page (the
+        // old behaviour once the map was cleared) made any stray
+        // notifyDataSetChanged destroy every cover page.
+        if (!isRemapping) return POSITION_UNCHANGED
+        val fragment = `object` as? Fragment ?: return POSITION_NONE
+        return remappedPositions[fragment] ?: POSITION_NONE
+    }
+
     override fun getItem(position: Int): Fragment {
-        return ImageFragment.newInstance(dataSet[position])
+        // The pager can ask for a page past the end while a queue
+        // shrink/replace is settling; never index blindly.
+        return ImageFragment.newInstance(
+            dataSet.getOrNull(position) ?: Song.emptySong
+        )
     }
 
     override fun getCount(): Int {
         return dataSet.size
     }
+
+    fun songIdAt(position: Int): Long? = dataSet.getOrNull(position)?.id
 
     override fun instantiateItem(container: ViewGroup, position: Int): Any {
         val o = super.instantiateItem(container, position)
@@ -358,8 +749,9 @@ class AlbumCoverPagerAdapter(fm: FragmentManager, private val dataSet: List<Song
     /**
      * Only the latest passed [ImageFragment.ColorReceiver] is guaranteed to receive a response
      */
-    fun receiveColor(paletteReceiver: ColorReceiver, @ColorInt position: Int) {
-        val fragment = getFragment(position) as ImageFragment?
+    fun receiveColor(paletteReceiver: ColorReceiver, position: Int) {
+        if (position !in dataSet.indices) return
+        val fragment = getFragment(position) as? ImageFragment
         if (fragment != null) {
             currentPaletteReceiver = null
             currentColorReceiverPosition = -1

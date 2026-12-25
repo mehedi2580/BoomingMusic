@@ -1,0 +1,352 @@
+/*
+ * Copyright (c) 2024 Christians Martínez Alvarado
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.mardous.booming.ui.component.views
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.AttributeSet
+import android.view.Choreographer
+import android.view.View
+import com.google.android.material.textview.MaterialTextView
+import kotlin.math.roundToInt
+
+/**
+ * A marquee [MaterialTextView] that does not restart its scroll on
+ * every relayout.
+ *
+ * Android's built-in marquee is stopped inside TextView's private
+ * `makeNewLayout()` (which runs on any relayout) and restarted when
+ * the view is framed again; `startMarquee()`/`stopMarquee()` are
+ * private, so that restart cannot be intercepted by overriding.
+ * In the mini player a relayout lands shortly after almost every
+ * song change (cover image, progress indicator, button container),
+ * so the new title started scrolling, then jumped back to the
+ * beginning and scrolled again -- the visible "dhakka"/blink, with
+ * the marquee ghost copy overlapping the tail.
+ *
+ * This view therefore drives the scroll itself: ellipsize is off,
+ * the text is scrolled with [scrollTo] from a [Choreographer]
+ * callback that advances the offset incrementally by frame time,
+ * and a ghost copy is drawn one cycle after the text so the loop
+ * is seamless. Relayouts and resizes never touch the offset or
+ * the clock, so they cannot restart the scroll. [setMarqueeText]
+ * always starts the new text fresh from the beginning,
+ * synchronously, so no intermediate ellipsized frame is drawn and
+ * the previous song's scroll offset is never carried over.
+ *
+ * In RTL the platform marquee is used instead (the custom scroll
+ * assumes start == left); the relayout restart can still occur
+ * there.
+ */
+class MarqueeTextView : MaterialTextView {
+
+    // Delegate to MaterialTextView's own constructors so its
+    // default style attribute is used; that attribute is not
+    // exposed in the Material library's public R class.
+    constructor(context: Context) : super(context)
+
+    constructor(context: Context, attrs: AttributeSet?) : super(context, attrs)
+
+    constructor(
+        context: Context,
+        attrs: AttributeSet?,
+        defStyleAttr: Int
+    ) : super(context, attrs, defStyleAttr)
+
+    /** False until [init] has run; guards virtual calls from super. */
+    private var initialized: Boolean = false
+
+    /** True while the frame callback is scheduled. */
+    private var running: Boolean = false
+
+    /** True when the text is wider than the view (LTR only). */
+    private var needsMarquee: Boolean = false
+
+    /** Scroll distance of one full loop: text width + ghost gap. */
+    private var cycleDistancePx: Float = 0f
+
+    /** Current scroll offset within the cycle. */
+    private var offsetPx: Float = 0f
+
+    /** Remaining hold-at-the-start time before scrolling resumes. */
+    private var holdRemainingMs: Float = INITIAL_DELAY_MS
+
+    /** Timestamp of the previous frame, 0 when (re)starting. */
+    private var lastFrameNanos: Long = 0L
+
+    /** Cached animator duration scale; refreshed in [updateRunning]. */
+    private var cachedAnimatorScale: Float = 1f
+
+    /**
+     * Last aggregated visibility reported by the framework.
+     * Tracked here because View's getter for it is not public API.
+     */
+    private var aggregatedVisible: Boolean = false
+
+    private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        doFrame(frameTimeNanos)
+    }
+
+    init {
+        // The platform marquee must not run alongside the custom
+        // scroll; single line + horizontal scrolling lets the
+        // full text be drawn and revealed via scrollTo().
+        setSingleLine(true)
+        setHorizontallyScrolling(true)
+        applyEllipsizeMode()
+        initialized = true
+    }
+
+    /**
+     * Sets [newText] and starts its marquee from the beginning,
+     * synchronously, so no intermediate frame is drawn. Unchanged
+     * text is left alone so a re-emission of the same song (e.g.
+     * a shuffle toggle or queue submit) does not restart the
+     * scroll.
+     */
+    fun setMarqueeText(newText: CharSequence) {
+        if (text?.toString() == newText.toString()) {
+            if (!isSelected) isSelected = true
+            updateRunning()
+            return
+        }
+        // onTextChanged resets the offset/phase for the new text.
+        text = newText
+        scrollTo(0, 0)
+        if (!isSelected) isSelected = true
+        updateMetrics()
+        updateRunning()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!needsMarquee || cycleDistancePx <= 0f) return
+        val currentText = text ?: return
+        if (currentText.isEmpty()) return
+        // Ghost copy one cycle after the text. The canvas is
+        // already translated by the scroll offset, so at the end
+        // of a cycle this copy sits exactly where the text
+        // started and the wrap back to offset 0 is seamless.
+        paint.color = currentTextColor
+        canvas.drawText(
+            currentText.toString(),
+            compoundPaddingLeft + cycleDistancePx,
+            baseline.toFloat(),
+            paint
+        )
+    }
+
+    override fun onTextChanged(
+        text: CharSequence?,
+        start: Int,
+        lengthBefore: Int,
+        lengthAfter: Int
+    ) {
+        super.onTextChanged(text, start, lengthBefore, lengthAfter)
+        if (!initialized) return
+        resetScroll()
+        updateMetrics()
+        updateRunning()
+    }
+
+    override fun setSelected(selected: Boolean) {
+        super.setSelected(selected)
+        if (!initialized) return
+        if (!selected) resetScroll()
+        updateRunning()
+    }
+
+    override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(focused, direction, previouslyFocusedRect)
+        if (initialized) updateRunning()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (initialized) updateRunning()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        aggregatedVisible = isVisible
+        if (initialized) updateRunning()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!initialized) return
+        applyEllipsizeMode()
+        updateMetrics()
+        updateRunning()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopFrames()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!initialized) return
+        // Deliberately no offset/clock reset here: a resize (the
+        // usual song-change relayout) must not restart the scroll.
+        updateMetrics()
+        if (!needsMarquee) resetScroll()
+        updateRunning()
+    }
+
+    override fun onRtlPropertiesChanged(layoutDirection: Int) {
+        super.onRtlPropertiesChanged(layoutDirection)
+        if (!initialized) return
+        applyEllipsizeMode()
+        resetScroll()
+        updateMetrics()
+        updateRunning()
+    }
+
+    private fun applyEllipsizeMode() {
+        val target = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            TextUtils.TruncateAt.MARQUEE
+        } else {
+            null
+        }
+        if (ellipsize != target) ellipsize = target
+    }
+
+    private fun updateMetrics() {
+        val availableWidth = width - compoundPaddingLeft - compoundPaddingRight
+        val currentText = text?.toString().orEmpty()
+        if (layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            availableWidth <= 0 || currentText.isEmpty()
+        ) {
+            needsMarquee = false
+            cycleDistancePx = 0f
+            return
+        }
+        val textWidth = paint.measureText(currentText)
+        needsMarquee = textWidth > availableWidth + 1f
+        cycleDistancePx = if (needsMarquee) {
+            // Ghost gap of a third of the view width, like the
+            // platform marquee, so the copies never overlap.
+            textWidth + availableWidth / 3f
+        } else {
+            0f
+        }
+        if (cycleDistancePx > 0f && offsetPx >= cycleDistancePx) {
+            offsetPx %= cycleDistancePx
+        }
+    }
+
+    private fun resetScroll() {
+        offsetPx = 0f
+        holdRemainingMs = INITIAL_DELAY_MS
+        lastFrameNanos = 0L
+        if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
+    }
+
+    private fun updateRunning() {
+        cachedAnimatorScale = animatorDurationScale()
+        val shouldRun = initialized && needsMarquee &&
+            isAttachedToWindow && aggregatedVisible && hasWindowFocus() &&
+            (isSelected || isFocused) && cachedAnimatorScale != 0f
+        if (shouldRun && !running) {
+            running = true
+            lastFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        } else if (!shouldRun) {
+            stopFrames()
+        }
+    }
+
+    private fun stopFrames() {
+        if (!running) return
+        running = false
+        lastFrameNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+    }
+
+    private fun doFrame(frameTimeNanos: Long) {
+        if (!running) return
+        if (!needsMarquee || cycleDistancePx <= 0f) {
+            stopFrames()
+            return
+        }
+        if (lastFrameNanos != 0L) {
+            // Clamp long gaps (backgrounding, jank) so the title
+            // never jumps forward by more than a frame or two.
+            var dtMs = ((frameTimeNanos - lastFrameNanos) / 1_000_000f)
+                .coerceIn(0f, MAX_FRAME_DT_MS)
+            val speedPxPerMs = scrollSpeedPxPerSecond() / 1000f
+            while (dtMs > 0f) {
+                if (holdRemainingMs > 0f) {
+                    val consumed = minOf(holdRemainingMs, dtMs)
+                    holdRemainingMs -= consumed
+                    dtMs -= consumed
+                } else {
+                    val remainingPx = cycleDistancePx - offsetPx
+                    val advancePx = speedPxPerMs * dtMs
+                    if (advancePx < remainingPx) {
+                        offsetPx += advancePx
+                        dtMs = 0f
+                    } else {
+                        // Wrap: the ghost copy is now exactly at
+                        // the start position, so resetting the
+                        // offset is invisible; hold, then scroll.
+                        dtMs -= remainingPx / speedPxPerMs
+                        offsetPx = 0f
+                        holdRemainingMs = INITIAL_DELAY_MS
+                    }
+                }
+            }
+            scrollTo(offsetPx.roundToInt(), 0)
+            invalidate()
+        }
+        lastFrameNanos = frameTimeNanos
+        if (running) {
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
+    private fun scrollSpeedPxPerSecond(): Float {
+        val base = SPEED_DP_PER_SECOND * resources.displayMetrics.density
+        return if (cachedAnimatorScale > 0f) base / cachedAnimatorScale else base
+    }
+
+    private fun animatorDurationScale(): Float = try {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        )
+    } catch (e: Exception) {
+        1f
+    }
+
+    private companion object {
+        /** Hold at the start of each cycle, like the platform. */
+        const val INITIAL_DELAY_MS = 1200f
+
+        /** Platform marquee speed is ~30dp per second. */
+        const val SPEED_DP_PER_SECOND = 30f
+
+        const val MAX_FRAME_DT_MS = 50f
+    }
+}
