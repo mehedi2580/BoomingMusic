@@ -69,6 +69,10 @@ open class SongAdapter(
             field = value
             cachedDataSetIds = null
             notifyDataSetChanged()
+            // Re-apply the playing indicator after a reload: rows
+            // rebound above already paint from the snapshot, this
+            // covers rows bound before the snapshot was seeded.
+            playingIndicator.refresh()
         }
 
     private var cachedDataSetIds: List<Long>? = null

@@ -1,6 +1,7 @@
 package com.mardous.booming.ui.adapters
 
 import android.graphics.Color
+import android.util.Log
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
@@ -10,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.extensions.resources.surfaceColor
+import com.mardous.booming.playback.QueueStateHolder
 import com.mardous.booming.ui.component.views.PlayingEqBarsView
 import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.Preferences
@@ -149,13 +151,72 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
     private var cachedFirstOccurrence: Map<Long, Int> = emptyMap()
     private var cachedCounts: Map<Long, Int> = emptyMap()
 
+    private fun snapshotFrom(
+        queueState: QueueStateHolder.QueueState,
+        isPlaying: Boolean,
+        playWhenReady: Boolean,
+        playbackState: Int,
+        scheme: PlayerColorScheme
+    ): PlayingIndicatorSnapshot {
+        val song = queueState.queue.getOrNull(queueState.position.current)
+        val songId = song?.id ?: -1L
+        val state = if (song == null) {
+            PlayingIndicatorState.NONE
+        } else {
+            playingIndicatorState(playbackState, isPlaying, playWhenReady)
+        }
+        var color = if (state == PlayingIndicatorState.NONE) {
+            null
+        } else {
+            resolvePlayingHighlightColor(scheme, songId, activity.surfaceColor())
+        }
+        if (color == null && state != PlayingIndicatorState.NONE &&
+            fallbackAppliedSongId == songId
+        ) {
+            color = playingFallbackBlue(activity.surfaceColor())
+        }
+        return PlayingIndicatorSnapshot(
+            songId = songId,
+            state = state,
+            color = color,
+            queuePosition = queueState.position.current,
+            queueTimelineIndex = queueState.position.getIndexForPosition(
+                queueState.position.current
+            ),
+            queueSongIds = queueState.queue.map { it.id }
+        )
+    }
+
+    /** Re-apply the current snapshot, e.g. after a data reload. */
+    fun refresh() {
+        scheduleFallbackColor()
+        updateRows(snapshot.songId, snapshot.songId)
+    }
+
     fun onAttached(recyclerView: RecyclerView) {
         attachedRecyclerViews.add(recyclerView)
-        if (stateJob?.isActive == true) {
-            scheduleFallbackColor()
-            updateRows(snapshot.songId, snapshot.songId)
-            return
-        }
+        val playerViewModel = activity.getViewModel<PlayerViewModel>()
+        // Seed the snapshot synchronously from the flows' current
+        // values, before any row binds. The indicator must not
+        // depend on the collector below starting (or restarting
+        // after a detach) in time: rows bound from a NONE snapshot
+        // stayed unpainted when the first emission was missed.
+        val oldId = snapshot.songId
+        snapshot = snapshotFrom(
+            playerViewModel.queueStateFlow.value,
+            playerViewModel.isPlayingFlow.value,
+            playerViewModel.playWhenReadyFlow.value,
+            playerViewModel.playbackStateFlow.value,
+            playerViewModel.colorSchemeFlow.value
+        )
+        Log.d(TAG, "attach seed song=${snapshot.songId} state=${snapshot.state}")
+        scheduleFallbackColor()
+        // Post: notifyItemChanged during setAdapter/onAttached is
+        // fragile; rows binding after attach already read the
+        // seeded snapshot, this only repaints already-bound rows.
+        val seededId = snapshot.songId
+        recyclerView.post { updateRows(oldId, seededId) }
+        if (stateJob?.isActive == true) return
         // Activity scope, not the RecyclerView's view-tree owner:
         // onAttachedToRecyclerView runs before the fragment view
         // is attached to the window, where findViewTreeLifecycleOwner
@@ -166,7 +227,6 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
         // past the adapter's attachment.
         val lifecycleScope = activity.lifecycleScope
         scope = lifecycleScope
-        val playerViewModel = activity.getViewModel<PlayerViewModel>()
         stateJob = lifecycleScope.launch {
             combine(
                 playerViewModel.queueStateFlow,
@@ -175,35 +235,7 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
                 playerViewModel.playbackStateFlow,
                 playerViewModel.colorSchemeFlow
             ) { queueState, isPlaying, playWhenReady, playbackState, scheme ->
-                val song = queueState.queue.getOrNull(queueState.position.current)
-                val songId = song?.id ?: -1L
-                val state = if (song == null) {
-                    PlayingIndicatorState.NONE
-                } else {
-                    playingIndicatorState(playbackState, isPlaying, playWhenReady)
-                }
-                var color = if (state == PlayingIndicatorState.NONE) {
-                    null
-                } else {
-                    resolvePlayingHighlightColor(
-                        scheme, songId, activity.surfaceColor()
-                    )
-                }
-                if (color == null && state != PlayingIndicatorState.NONE &&
-                    fallbackAppliedSongId == songId
-                ) {
-                    color = playingFallbackBlue(activity.surfaceColor())
-                }
-                PlayingIndicatorSnapshot(
-                    songId = songId,
-                    state = state,
-                    color = color,
-                    queuePosition = queueState.position.current,
-                    queueTimelineIndex = queueState.position.getIndexForPosition(
-                        queueState.position.current
-                    ),
-                    queueSongIds = queueState.queue.map { it.id }
-                )
+                snapshotFrom(queueState, isPlaying, playWhenReady, playbackState, scheme)
             }.collect { newSnapshot ->
                 if (newSnapshot == snapshot) {
                     scheduleFallbackColor()
@@ -218,6 +250,11 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
                 val oldId = snapshot.songId
                 if (newSnapshot.songId != oldId) fallbackAppliedSongId = -1L
                 snapshot = newSnapshot
+                Log.d(
+                    TAG,
+                    "collect song=${newSnapshot.songId} state=${newSnapshot.state} " +
+                        "color=${newSnapshot.color != null}"
+                )
                 if (newSnapshot.color != null &&
                     newSnapshot.color != playingFallbackBlue(activity.surfaceColor())
                 ) {
@@ -237,12 +274,13 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
             fallbackJob?.cancel()
             fallbackJob = null
             fallbackSongId = -1L
-            fallbackAppliedSongId = -1L
-            // Drop the stale snapshot: on re-attach the collector
-            // re-emits the current state, and rows bound before
-            // that first emission must not paint a song that is
-            // no longer current.
-            snapshot = PlayingIndicatorSnapshot()
+            // Keep the last snapshot instead of resetting to NONE:
+            // a detach/reattach cycle (tab switch, adapter swap)
+            // must not leave visible rows bound from an inactive
+            // snapshot. onAttached re-seeds synchronously from the
+            // live flows before rows bind, so a stale song cannot
+            // survive a re-attach.
+            Log.d(TAG, "detach song=${snapshot.songId} state=${snapshot.state}")
             scope = null
         }
     }
@@ -335,10 +373,10 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
                 else -> "Paused"
             }
             if (isCurrentSong) {
-                setBarsColor(
-                    color ?: defaultTitleColor
-                    ?: playingFallbackBlue(activity.surfaceColor())
-                )
+                // Blue until the scheme color arrives, never the
+                // default title color: white bars on the row were
+                // easy to miss and looked like no indicator at all.
+                setBarsColor(color ?: playingFallbackBlue(activity.surfaceColor()))
                 isAnimating = current.state == PlayingIndicatorState.PLAYING ||
                     current.state == PlayingIndicatorState.BUFFERING
             } else {
@@ -412,6 +450,7 @@ class PlayingIndicatorController<VH : RecyclerView.ViewHolder>(
 
     companion object {
         const val PAYLOAD_PLAYING_STATE = "playing_state"
+        private const val TAG = "PlayingIndicator"
         private const val FALLBACK_COLOR_DELAY_MS = 1500L
     }
 }
