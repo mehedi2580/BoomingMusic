@@ -69,7 +69,8 @@ class FileAdapter(
     private fun dataSetIds(): List<Long> = cachedDataSetIds
         ?: files.map { (it as? Song)?.id ?: -1L }.also { cachedDataSetIds = it }
 
-    private val playingIndicator = PlayingIndicatorController(
+    private val playingIndicator: PlayingIndicatorController<ViewHolder> =
+        PlayingIndicatorController(
         activity = activity,
         adapter = this,
         dataSetIds = { dataSetIds() },

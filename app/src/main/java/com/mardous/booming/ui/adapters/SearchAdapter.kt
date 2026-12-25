@@ -69,7 +69,8 @@ class SearchAdapter(
     private fun dataSetIds(): List<Long> = cachedDataSetIds
         ?: dataSet.map { (it as? Song)?.id ?: -1L }.also { cachedDataSetIds = it }
 
-    private val playingIndicator = PlayingIndicatorController(
+    private val playingIndicator: PlayingIndicatorController<ViewHolder> =
+        PlayingIndicatorController(
         activity = activity,
         adapter = this,
         dataSetIds = { dataSetIds() },
