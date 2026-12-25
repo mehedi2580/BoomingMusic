@@ -63,8 +63,17 @@ import java.util.WeakHashMap
 import kotlin.properties.Delegates
 import kotlin.reflect.KProperty
 import kotlinx.coroutines.Job
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.toBitmap
+import com.mardous.booming.core.model.PaletteColor
+import com.mardous.booming.core.palette.PaletteProcessor
+import com.mardous.booming.extensions.isNightMode
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.koin.androidx.viewmodel.ext.android.getViewModel
 
 class SearchAdapter(
@@ -97,11 +106,23 @@ class SearchAdapter(
     // replaying a song paints its actual color immediately
     // instead of waiting for scheme generation again.
     private val highlightColorCache = mutableMapOf<HighlightCacheKey, Int>()
+    // Scope of the playing-state collector, reused to precompute
+    // highlight colors for visible rows (see below).
+    private var indicatorScope: kotlinx.coroutines.CoroutineScope? = null
+    private val precomputingKeys = mutableSetOf<HighlightCacheKey>()
+    private val precomputeJobs = mutableMapOf<HighlightCacheKey, Job>()
+    // Palette extraction is CPU work on Dispatchers.Default;
+    // cap it so a settled list does not flood that pool and
+    // compete with the player's own scheme generation.
+    private val precomputeSemaphore = Semaphore(3)
+    private var precomputeScheduled = false
 
     private data class HighlightCacheKey(
         val songId: Long,
         val mode: PlayerColorScheme.Mode,
-        val background: Int
+        val background: Int,
+        val rawDateModified: Long,
+        val isNightMode: Boolean
     )
     private val attachedRecyclerViews: MutableSet<RecyclerView> =
         Collections.newSetFromMap(WeakHashMap())
@@ -110,11 +131,17 @@ class SearchAdapter(
         super.onAttachedToRecyclerView(recyclerView)
         attachedRecyclerViews.add(recyclerView)
         if (playingStateJob?.isActive == true) {
+            // Refresh the precompute scope: the first view may be
+            // gone while this RecyclerView is still alive.
+            indicatorScope = recyclerView.findViewTreeLifecycleOwner()
+                ?.lifecycleScope ?: activity.lifecycleScope
             updatePlayingRows(playingSongId, playingSongId)
+            scheduleHighlightPrecompute()
             return
         }
         val scope = recyclerView.findViewTreeLifecycleOwner()?.lifecycleScope
             ?: activity.lifecycleScope
+        indicatorScope = scope
         val playerViewModel = activity.getViewModel<PlayerViewModel>()
         playingStateJob = scope.launch {
             combine(
@@ -127,7 +154,10 @@ class SearchAdapter(
                         Preferences.nowPlayingScreen
                     )
                     val background = activity.surfaceColor()
-                    val cacheKey = HighlightCacheKey(song.id, preferredMode, background)
+                    val cacheKey = HighlightCacheKey(
+                        song.id, preferredMode, background,
+                        song.rawDateModified, activity.isNightMode
+                    )
                     val resolvedColor = resolveHighlightColor(
                         scheme, song.id, preferredMode, background
                     )
@@ -141,8 +171,9 @@ class SearchAdapter(
                         }
                         highlightColorCache[cacheKey] = resolvedColor
                     }
-                    // Pending scheme: cached real color or blue
-                    // immediately, never the default/white color.
+                    // Pending scheme: cached/precomputed real
+                    // color, or blue if it is not ready yet;
+                    // never the default/white color.
                     val newColor = resolvedColor
                         ?: highlightColorCache[cacheKey]
                         ?: FALLBACK_BLUE
@@ -165,6 +196,10 @@ class SearchAdapter(
         if (attachedRecyclerViews.isEmpty()) {
             playingStateJob?.cancel()
             playingStateJob = null
+            indicatorScope = null
+            precomputeScheduled = false
+            precomputeJobs.values.forEach { it.cancel() }
+            precomputeJobs.clear()
         }
         super.onDetachedFromRecyclerView(recyclerView)
     }
@@ -234,7 +269,166 @@ class SearchAdapter(
         if (scheme.mode != preferredMode || scheme.songId != songId) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
+        return adjustHighlightContrast(raw, activity.surfaceColor())
+    }
+
+    /**
+     * Precompute the real highlight color for the visible rows
+     * (plus a few neighbours, for next/auto-advance) before any
+     * of them is clicked. Without this, a first-time song paints
+     * fallback blue while its scheme generates and then jumps to
+     * the real color — the blue blink on song change. With the
+     * color already cached, the click paints the real color
+     * directly. This code is duplicated in each list adapter on
+     * purpose (separate code per place): the shared controller
+     * that replaced the Songs logic broke the Songs indicator
+     * while Search/Queue kept working.
+     */
+    private fun scheduleHighlightPrecompute() {
+        if (precomputeScheduled) return
+        val recyclerView = attachedRecyclerViews.firstOrNull() ?: return
+        precomputeScheduled = true
+        // Debounced: binds during a scroll keep arriving, so wait
+        // until the list settles instead of extracting palettes
+        // for every row that flies past.
+        recyclerView.postDelayed({
+            precomputeScheduled = false
+            precomputeVisibleHighlights()
+        }, PRECOMPUTE_DELAY_MS)
+    }
+
+    private fun precomputeVisibleHighlights() {
+        val scope = indicatorScope ?: return
+        val mode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        // Other modes paint exact blue as their final color, so
+        // there is nothing to precompute for them.
+        if (mode != PlayerColorScheme.Mode.MaterialYou &&
+            mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
+            mode != PlayerColorScheme.Mode.VibrantColor &&
+            mode != PlayerColorScheme.Mode.VibrantColorEnhanced
+        ) {
+            return
+        }
         val background = activity.surfaceColor()
+        val visiblePositions = mutableListOf<Int>()
+        for (recyclerView in attachedRecyclerViews.toList()) {
+            for (i in 0 until recyclerView.childCount) {
+                val child = recyclerView.getChildAt(i)
+                if (child.layoutParams !is RecyclerView.LayoutParams) continue
+                val holder = try {
+                    recyclerView.getChildViewHolder(child)
+                } catch (e: ClassCastException) {
+                    continue
+                } as? ViewHolder ?: continue
+                if (holder.bindingAdapter !== this) continue
+                val position = holder.bindingAdapterPosition
+                if (position != RecyclerView.NO_POSITION) {
+                    visiblePositions.add(position)
+                }
+            }
+        }
+        if (visiblePositions.isEmpty()) return
+        val from = (visiblePositions.min() - 2).coerceAtLeast(0)
+        val to = (visiblePositions.max() + 3).coerceAtMost(dataSet.size - 1)
+        val seenIds = mutableSetOf<Long>()
+        for (index in from..to) {
+            val song = dataSet.getOrNull(index) as? Song ?: continue
+            if (!seenIds.add(song.id)) continue
+            precomputeHighlight(scope, song, mode, background)
+        }
+    }
+
+    private fun precomputeHighlight(
+        scope: kotlinx.coroutines.CoroutineScope,
+        song: Song,
+        mode: PlayerColorScheme.Mode,
+        background: Int
+    ) {
+        if (song.id == -1L) return
+        val cacheKey = HighlightCacheKey(
+            song.id, mode, background,
+            song.rawDateModified, activity.isNightMode
+        )
+        if (cacheKey in highlightColorCache || !precomputingKeys.add(cacheKey)) {
+            return
+        }
+        val job = scope.launch {
+            try {
+                val color = precomputeSemaphore.withPermit {
+                    computeHighlightColor(song, mode, background)
+                }
+                if (color != null) {
+                    // No clear-all eviction from precompute: a
+                    // scrolling list would thrash the cache and
+                    // drop colors that are about to be used.
+                    if (highlightColorCache.size < HIGHLIGHT_CACHE_MAX ||
+                        cacheKey in highlightColorCache
+                    ) {
+                        highlightColorCache[cacheKey] = color
+                    }
+                    // The song became current before its color was
+                    // ready and the row is showing fallback blue:
+                    // repaint with the real color right away
+                    // instead of waiting for the scheme.
+                    if (song.id == playingSongId &&
+                        highlightColor == FALLBACK_BLUE
+                    ) {
+                        highlightColor = color
+                        updatePlayingRows(song.id, song.id)
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Precompute is best-effort: the blue fallback and
+                // the scheme color still apply as before.
+            } finally {
+                precomputingKeys.remove(cacheKey)
+                precomputeJobs.remove(cacheKey)
+            }
+        }
+        precomputeJobs[cacheKey] = job
+    }
+
+    /**
+     * The same highlight color [resolveHighlightColor] derives
+     * from a generated scheme, computed directly from the cover
+     * so it is ready before the song is played: Vibrant uses the
+     * palette primary text color, Material You uses the Monet
+     * primary seeded by the palette vibrant color. A cover that
+     * fails to load uses the error palette, matching the scheme
+     * the player generates for a song without art.
+     */
+    private suspend fun computeHighlightColor(
+        song: Song,
+        mode: PlayerColorScheme.Mode,
+        background: Int
+    ): Int? {
+        val result = SingletonImageLoader.get(activity).execute(
+            ImageRequest.Builder(activity)
+                .data(song)
+                .size(PRECOMPUTE_COVER_SIZE)
+                .build()
+        )
+        val palette = if (result is SuccessResult) {
+            val bitmap = result.image.toBitmap()
+            if (bitmap.isRecycled) return null
+            PaletteProcessor.getPaletteColor(activity, bitmap)
+        } else {
+            PaletteColor.errorColor(activity)
+        }
+        // Generate the exact scheme the player would generate
+        // for this palette and resolve through the same path, so
+        // the precomputed color is identical to the scheme color
+        // that replaces it (no subtle shift on scheme arrival).
+        val scheme = PlayerColorScheme.autoColorScheme(activity, palette, mode)
+            .copy(songId = song.id)
+        return resolveHighlightColor(scheme, song.id, mode, background)
+    }
+
+    private fun adjustHighlightContrast(raw: Int, background: Int): Int {
         var adjusted = raw
         var steps = 0
         while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
@@ -352,6 +546,7 @@ class SearchAdapter(
                 holder.text?.text = song.songInfo()
                 bindPlayingIndicator(holder, song, isChecked)
                 holder.image?.songImage(song)
+                scheduleHighlightPrecompute()
             }
 
             PLAYLIST -> {
@@ -481,6 +676,8 @@ class SearchAdapter(
         private const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         private const val PAYLOAD_PLAYING_STATE = "playing_state"
         private const val HIGHLIGHT_CACHE_MAX = 128
+        private const val PRECOMPUTE_DELAY_MS = 150L
+        private const val PRECOMPUTE_COVER_SIZE = 256
         private const val HEADER = 0
         private const val ALBUM = 1
         private const val ARTIST = 2

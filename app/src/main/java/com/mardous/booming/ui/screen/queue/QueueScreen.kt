@@ -55,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,7 +82,14 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.preference.PreferenceManager
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.toBitmap
 import com.mardous.booming.R
+import com.mardous.booming.core.model.PaletteColor
+import com.mardous.booming.core.palette.PaletteProcessor
+import com.mardous.booming.extensions.isNightMode
 import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.data.model.QueueSong
 import com.mardous.booming.data.model.Song
@@ -108,7 +116,10 @@ import com.mardous.booming.ui.component.compose.menu.OverflowMenu
 import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.LOCKED_QUEUE
 import com.mardous.booming.util.Preferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import my.nanihadesuka.compose.LazyColumnScrollbar
 import my.nanihadesuka.compose.ScrollbarSettings
@@ -153,12 +164,25 @@ fun QueueScreen(
     // soon as the scheme for this song arrives, and is cached
     // by song+mode+background for the next replay.
     val highlightColorCache = remember {
-        mutableMapOf<Triple<Long, PlayerColorScheme.Mode, Int>, Int>()
+        mutableMapOf<List<Any>, Int>()
     }
+    // Bumped when a precomputed color lands in the cache above
+    // (a plain map write does not recompose), so a row showing
+    // fallback blue repaints with the real color right away.
+    var highlightCacheVersion by remember { mutableStateOf(0) }
+    val precomputingHighlightKeys = remember {
+        mutableSetOf<List<Any>>()
+    }
+    // Palette extraction is CPU work; cap it so a settled queue
+    // does not flood Dispatchers.Default.
+    val precomputeSemaphore = remember { Semaphore(3) }
     val preferredMode = Preferences.getNowPlayingColorSchemeMode(
         Preferences.nowPlayingScreen
     )
-    val highlightCacheKey = Triple(currentSong.id, preferredMode, indicatorBackground)
+    val highlightCacheKey = listOf<Any>(
+        currentSong.id, preferredMode, indicatorBackground,
+        currentSong.rawDateModified, context.isNightMode
+    )
     val resolvedHighlightColor = if (indicatorActive) {
         resolvePlayingHighlightColor(colorScheme, currentSong.id, indicatorBackground)
     } else {
@@ -179,6 +203,8 @@ fun QueueScreen(
     }
     val highlightColor = resolvedHighlightColor
         ?: if (indicatorActive) {
+            // Read the version so precompute completion recomposes.
+            highlightCacheVersion
             highlightColorCache[highlightCacheKey]
                 ?: playingFallbackBlue(indicatorBackground)
         } else {
@@ -207,6 +233,82 @@ fun QueueScreen(
     )
 
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
+
+    // Precompute the real highlight color for the visible queue
+    // rows (plus a few neighbours, for next/auto-advance) before
+    // any of them is tapped. Without this, a first-time song
+    // paints fallback blue while its scheme generates and then
+    // jumps to the real color — the blue blink on song change.
+    // Separate code in this screen on purpose, same as each list
+    // adapter keeps its own: the shared controller that replaced
+    // the Songs logic broke the Songs indicator while Search and
+    // Queue kept working.
+    val visibleQueueIndices by remember {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.map { it.index }
+        }
+    }
+    LaunchedEffect(
+        visibleQueueIndices, playQueue, preferredMode, indicatorBackground
+    ) {
+        // Other modes paint blue as their final color (contrast
+        // adjusted here), so there is nothing to precompute.
+        if (preferredMode != PlayerColorScheme.Mode.MaterialYou &&
+            preferredMode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
+            preferredMode != PlayerColorScheme.Mode.VibrantColor &&
+            preferredMode != PlayerColorScheme.Mode.VibrantColorEnhanced
+        ) {
+            return@LaunchedEffect
+        }
+        // Debounced by the effect restarting on scroll: wait
+        // until the list settles instead of extracting palettes
+        // for every row that flies past.
+        delay(150.milliseconds)
+        if (visibleQueueIndices.isEmpty()) return@LaunchedEffect
+        val from = (visibleQueueIndices.min() - 2).coerceAtLeast(0)
+        val to = (visibleQueueIndices.max() + 3)
+            .coerceAtMost(playQueue.size - 1)
+        val seenIds = mutableSetOf<Long>()
+        for (index in from..to) {
+            val song = playQueue.getOrNull(index) ?: continue
+            if (song.id == -1L || !seenIds.add(song.id)) continue
+            val cacheKey = listOf<Any>(
+                song.id, preferredMode, indicatorBackground,
+                song.rawDateModified, context.isNightMode
+            )
+            if (cacheKey in highlightColorCache ||
+                !precomputingHighlightKeys.add(cacheKey)
+            ) {
+                continue
+            }
+            coroutineScope.launch {
+                try {
+                    val color = precomputeSemaphore.withPermit {
+                        computeQueueHighlightColor(
+                            context, song, preferredMode, indicatorBackground
+                        )
+                    }
+                    if (color != null) {
+                        // No clear-all eviction from precompute:
+                        // scrolling would thrash the cache.
+                        if (highlightColorCache.size < 128 ||
+                            cacheKey in highlightColorCache
+                        ) {
+                            highlightColorCache[cacheKey] = color
+                        }
+                        highlightCacheVersion++
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    // Best-effort: blue fallback and the scheme
+                    // color still apply as before.
+                } finally {
+                    precomputingHighlightKeys.remove(cacheKey)
+                }
+            }
+        }
+    }
     val reorderableListState = rememberReorderableLazyListState(listState) { from, to ->
         hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
 
@@ -736,4 +838,41 @@ private fun QueueItemMenu(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         )
     )
+}
+
+/**
+ * The same highlight color the generated scheme resolves to,
+ * computed directly from the cover so it is ready before the
+ * song is played: Vibrant uses the palette primary text color,
+ * Material You uses the Monet primary seeded by the palette
+ * vibrant color. A cover that fails to load uses the error
+ * palette, matching the scheme for a song without art. Kept
+ * separate in this file, like each list adapter keeps its own.
+ */
+private suspend fun computeQueueHighlightColor(
+    context: android.content.Context,
+    song: Song,
+    mode: PlayerColorScheme.Mode,
+    background: Int
+): Int? {
+    val result = SingletonImageLoader.get(context).execute(
+        ImageRequest.Builder(context)
+            .data(song)
+            .size(256)
+            .build()
+    )
+    val palette = if (result is SuccessResult) {
+        val bitmap = result.image.toBitmap()
+        if (bitmap.isRecycled) return null
+        PaletteProcessor.getPaletteColor(context, bitmap)
+    } else {
+        PaletteColor.errorColor(context)
+    }
+    // Generate the exact scheme the player would generate for
+    // this palette and resolve through the same path, so the
+    // precomputed color is identical to the scheme color that
+    // replaces it (no subtle shift on scheme arrival).
+    val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
+        .copy(songId = song.id)
+    return resolvePlayingHighlightColor(scheme, song.id, background)
 }
