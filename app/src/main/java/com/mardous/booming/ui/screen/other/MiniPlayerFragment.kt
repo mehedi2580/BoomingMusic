@@ -20,12 +20,10 @@ package com.mardous.booming.ui.screen.other
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Bundle
-import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
-import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import coil3.request.Disposable
@@ -127,39 +125,6 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         if (_binding != null) {
             setUpProgressStyle()
         }
-    }
-
-    /**
-     * Sets marquee text from the start, without a blink frame.
-     *
-     * Keeping the marquee running across a text change carries
-     * the previous song's scroll offset into the new text,
-     * clipping its beginning (e.g. "Hawayein" shown as
-     * "wayein"). The previous fix deselected the view and
-     * re-selected it in a posted runnable, but that drew one
-     * frame in the deselected state -- ellipsized with "..." --
-     * before the marquee restarted, which looked like the title
-     * blinking/jumping on every song change.
-     *
-     * Instead, restart the marquee synchronously: clearing the
-     * ellipsize stops the old marquee, setting the text swaps
-     * the content, and restoring MARQUEE starts a fresh marquee
-     * (scroll offset reset, initial delay) -- all before the
-     * next frame is drawn, so no intermediate state is ever
-     * visible. The view stays selected throughout. Unchanged
-     * text is left alone so a re-emission of the same song
-     * (e.g. a shuffle toggle) does not restart the scroll.
-     */
-    private fun TextView.setMarqueeText(newText: CharSequence) {
-        if (text?.toString() == newText.toString()) {
-            if (!isSelected) isSelected = true
-            return
-        }
-        ellipsize = null
-        text = newText
-        scrollTo(0, 0)
-        ellipsize = TextUtils.TruncateAt.MARQUEE
-        if (!isSelected) isSelected = true
     }
 
     fun setupImageStyle() {

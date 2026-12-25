@@ -27,7 +27,7 @@
         tools:src="@tools:sample/backgrounds/scenic[2]"
         tools:ignore="ContentDescription" />
 
-    <com.google.android.material.textview.MaterialTextView
+    <com.mardous.booming.ui.component.views.MarqueeTextView
         android:id="@+id/songTitle"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
@@ -50,7 +50,7 @@
         app:layout_constraintEnd_toStartOf="@id/buttonContainer"
         tools:text="@tools:sample/lorem" />
 
-    <com.google.android.material.textview.MaterialTextView
+    <com.mardous.booming.ui.component.views.MarqueeTextView
         android:id="@+id/songArtist"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
