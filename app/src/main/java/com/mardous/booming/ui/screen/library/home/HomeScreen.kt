@@ -196,8 +196,8 @@ fun HomeScreen(
     }
     // Bumped when a precomputed color lands in the cache above
     // (a plain map write does not recompose), so a title
-    // showing fallback blue repaints with the real color
-    // right away.
+    // showing the pending default color repaints with the
+    // real color right away.
     var highlightCacheVersion by remember { mutableStateOf(0) }
     val precomputingHighlightKeys = remember {
         mutableSetOf<HomeHighlightCacheKey>()
@@ -269,18 +269,21 @@ fun HomeScreen(
             }
         }
     }
-    // Never the default/white title color while the new
-    // song's scheme is pending (the white flash), and never
-    // the previous song's color (the overlap): show this
-    // song's/album's cached or precomputed real color, or
-    // fallback blue right away. The real color replaces it
-    // as soon as the scheme for this song arrives.
+    // Null = pending: in Material You / Vibrant (and Enhanced)
+    // modes, while the new song's scheme is still being
+    // generated and no cached/precomputed color is ready, the
+    // title keeps its default color instead of painting blue
+    // and then jumping to the real color — the blue blink.
+    // Blue is only the final color in the other modes
+    // (resolve returns it directly), where it needs no
+    // preload and cannot blink. Never the previous song's
+    // color (the overlap). The real color replaces the
+    // default as soon as the scheme for this song arrives.
     val songTitleColor = if (hasCurrentSong) {
         // Read the version so precompute completion recomposes.
         highlightCacheVersion
         resolvedSongColor
             ?: highlightColorCache[songCacheKey]
-            ?: HOME_FALLBACK_BLUE
     } else {
         null
     }
@@ -288,7 +291,6 @@ fun HomeScreen(
         highlightCacheVersion
         resolvedAlbumColor
             ?: highlightColorCache[albumCacheKey]
-            ?: HOME_FALLBACK_BLUE
     } else {
         null
     }
@@ -329,8 +331,8 @@ fun HomeScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                // Best-effort: blue fallback and the scheme
-                // color still apply as before.
+                // Best-effort: the pending default color
+                // and the scheme color still apply.
             } finally {
                 precomputingHighlightKeys.remove(cacheKey)
             }
@@ -338,8 +340,9 @@ fun HomeScreen(
     }
     // Mode switch (or first composition) with a song already
     // current: precompute its Home colors in the new mode,
-    // like Mini Player does, instead of showing fallback
-    // blue until the regenerated scheme arrives. Keyed by
+    // like Mini Player does, instead of showing the
+    // pending default until the regenerated scheme
+    // arrives. Keyed by
     // mode/background only, not by song: per-song-change
     // precompute would run even while Home is not the
     // visible tab, and Home items are already precomputed
@@ -363,9 +366,9 @@ fun HomeScreen(
     // that can show one (Listen now albums, Rediscover
     // songs, For you songs in landscape) before any of them
     // is tapped. Without this, a first-time song paints
-    // fallback blue while its scheme generates and then
-    // jumps to the real color — the blue blink on song
-    // change. Separate code in this screen on purpose, same
+    // the default color while its scheme generates and
+    // then jumps to the real color. Separate code in this
+    // screen on purpose, same
     // as each list adapter keeps its own.
     val suggestions = (uiState as? HomeUiState.Success)?.suggestions.orEmpty()
     LaunchedEffect(
@@ -587,7 +590,8 @@ fun HomeScreen(
 // broke the Songs indicator while Search and Queue kept
 // working.
 
-// Fallback blue (#55B7FE), same as the song lists.
+// Blue (#55B7FE), same as the song lists: final in other
+// modes / unusable scheme, never the pending interim.
 private const val HOME_FALLBACK_BLUE = 0xFF55B7FE.toInt()
 private const val HOME_HIGHLIGHT_CACHE_MAX = 128
 private const val HOME_PRECOMPUTE_COVER_SIZE = 256
@@ -613,7 +617,7 @@ private fun storeHomeHighlightColor(
         // them recompute on the next effect run. The current
         // song/album entries are protected: evicting one
         // while its scheme is pending would flip its title
-        // from the real color back to fallback blue.
+        // from the real color back to the pending default.
         var evicted = 0
         val iterator = cache.keys.iterator()
         while (iterator.hasNext() &&
@@ -635,7 +639,7 @@ private fun storeHomeHighlightColor(
  * Vibrant (and Enhanced) uses the player title color, every
  * other mode uses blue. Null means this song's scheme is
  * not ready yet: the caller shows the cached color or
- * fallback blue until it arrives, never the previous song's
+ * the default color until it arrives, never the previous song's
  * color.
  */
 private fun resolveHomeHighlightColor(

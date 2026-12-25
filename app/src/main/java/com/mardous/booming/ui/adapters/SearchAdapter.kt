@@ -17,6 +17,7 @@
 
 package com.mardous.booming.ui.adapters
 
+import android.content.SharedPreferences
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
@@ -57,6 +58,7 @@ import com.mardous.booming.ui.component.base.AbsMultiSelectAdapter
 import com.mardous.booming.ui.component.menu.OnClickMenu
 import com.mardous.booming.ui.component.views.PlayingEqBarsView
 import com.mardous.booming.ui.screen.player.PlayerViewModel
+import com.mardous.booming.util.NOW_PLAYING_SCREEN
 import com.mardous.booming.util.Preferences
 import java.util.Collections
 import java.util.WeakHashMap
@@ -71,6 +73,8 @@ import com.mardous.booming.core.model.PaletteColor
 import com.mardous.booming.core.palette.PaletteProcessor
 import com.mardous.booming.extensions.isNightMode
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -92,14 +96,17 @@ class SearchAdapter(
     // the Songs logic broke the Songs list indicator).
     private var playingSongId: Long = -1L
     private var isPlayingNow: Boolean = false
-    // Never the default/white title color for the current song:
-    // while the new song's scheme is still being generated the
-    // row shows this song's cached color (if it played before)
-    // or fallback blue right away. The previous song's color
-    // must never be reused (the earlier overlap), and waiting
-    // in the default color was the white flash on song change.
-    // The real color replaces it as soon as the scheme for
-    // this song arrives.
+    // Null = pending: in Material You / Vibrant (and Enhanced)
+    // modes, while the new song's scheme is still being
+    // generated and no cached/precomputed color is ready, the
+    // row keeps the default title color (and default EQ bars)
+    // instead of painting blue and then jumping to the real
+    // color — the blue blink. Blue is only the final color in
+    // the other modes, where it needs no preload and cannot
+    // blink. The previous song's color must never be reused
+    // (the earlier overlap). The real color replaces the
+    // default as soon as the scheme/precompute for this song
+    // arrives.
     private var highlightColor: Int? = null
     private var playingStateJob: Job? = null
     // Real highlight colors by song+mode+background, so
@@ -126,15 +133,72 @@ class SearchAdapter(
     )
     private val attachedRecyclerViews: MutableSet<RecyclerView> =
         Collections.newSetFromMap(WeakHashMap())
+    // Last collector emission, so a color-mode switch can
+    // re-resolve immediately: the collector itself only
+    // re-runs on song/isPlaying/scheme emissions, and a mode
+    // change alone emits nothing until the scheme regenerates
+    // (leaving the old mode's color, or blue, on the row).
+    private var lastPlayingSong: Song? = null
+    private var lastColorScheme: PlayerColorScheme? = null
+    private var modeListenerRegistered = false
+    private val modeChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == NOW_PLAYING_SCREEN ||
+                key == Preferences.getNowPlayingColorSchemeKey(
+                    Preferences.nowPlayingScreen
+                )
+            ) {
+                refreshHighlightColorForModeChange()
+            }
+        }
+
+    private fun refreshHighlightColorForModeChange() {
+        // Schedule first: even if there is nothing to
+        // re-resolve yet, visible rows should precompute in
+        // the new mode instead of waiting for the next bind.
+        scheduleHighlightPrecompute()
+        val song = lastPlayingSong ?: return
+        val scheme = lastColorScheme ?: return
+        if (song.id != playingSongId) return
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        val background = activity.surfaceColor()
+        val cacheKey = HighlightCacheKey(
+            song.id, preferredMode, background,
+            song.rawDateModified, activity.isNightMode
+        )
+        // New mode not ready yet: cached/precomputed color for
+        // that mode, or null (pending default) — never the
+        // old mode's color. Other modes resolve to exact blue
+        // directly, as their final color.
+        val newColor = resolveHighlightColor(
+            scheme, song.id, preferredMode, background
+        ) ?: highlightColorCache[cacheKey]
+        if (newColor != highlightColor) {
+            highlightColor = newColor
+            updatePlayingRows(song.id, song.id)
+        }
+        scheduleHighlightPrecompute()
+    }
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
         attachedRecyclerViews.add(recyclerView)
+        if (!modeListenerRegistered) {
+            Preferences.registerOnSharedPreferenceChangeListener(
+                modeChangeListener
+            )
+            modeListenerRegistered = true
+        }
         if (playingStateJob?.isActive == true) {
             // Refresh the precompute scope: the first view may be
             // gone while this RecyclerView is still alive.
             indicatorScope = recyclerView.findViewTreeLifecycleOwner()
                 ?.lifecycleScope ?: activity.lifecycleScope
+            // Mode may have changed while detached (listener
+            // was unregistered): re-resolve before repainting.
+            refreshHighlightColorForModeChange()
             updatePlayingRows(playingSongId, playingSongId)
             scheduleHighlightPrecompute()
             return
@@ -150,6 +214,8 @@ class SearchAdapter(
                 playerViewModel.colorSchemeFlow
             ) { song, isPlaying, scheme -> Triple(song, isPlaying, scheme) }
                 .collect { (song, isPlaying, scheme) ->
+                    lastPlayingSong = song
+                    lastColorScheme = scheme
                     val preferredMode = Preferences.getNowPlayingColorSchemeMode(
                         Preferences.nowPlayingScreen
                     )
@@ -167,16 +233,24 @@ class SearchAdapter(
                         if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
                             cacheKey !in highlightColorCache
                         ) {
-                            highlightColorCache.clear()
+                            // Evict only the oldest non-current
+                            // entry: clear-all wiped every
+                            // precomputed neighbour color.
+                            highlightColorCache.keys.firstOrNull {
+                                it.songId != song.id
+                            }?.let { highlightColorCache.remove(it) }
                         }
                         highlightColorCache[cacheKey] = resolvedColor
                     }
                     // Pending scheme: cached/precomputed real
-                    // color, or blue if it is not ready yet;
-                    // never the default/white color.
+                    // color, or null (default title/EQ color)
+                    // if it is not ready yet — never blue
+                    // interim in the theme modes, and never
+                    // the previous song's color. Other modes
+                    // resolve to blue directly above, as
+                    // their final color.
                     val newColor = resolvedColor
                         ?: highlightColorCache[cacheKey]
-                        ?: FALLBACK_BLUE
                     if (song.id == playingSongId && isPlaying == isPlayingNow &&
                         newColor == highlightColor
                     ) {
@@ -200,6 +274,17 @@ class SearchAdapter(
             precomputeScheduled = false
             precomputeJobs.values.forEach { it.cancel() }
             precomputeJobs.clear()
+            // A job cancelled before its body dispatched never
+            // runs its finally; without this its dedupe key
+            // would block precompute for that song forever on
+            // a reused adapter instance.
+            precomputingKeys.clear()
+            if (modeListenerRegistered) {
+                Preferences.unregisterOnSharedPreferenceChangeListener(
+                    modeChangeListener
+                )
+                modeListenerRegistered = false
+            }
         }
         super.onDetachedFromRecyclerView(recyclerView)
     }
@@ -269,15 +354,15 @@ class SearchAdapter(
         if (scheme.mode != preferredMode || scheme.songId != songId) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
-        return adjustHighlightContrast(raw, activity.surfaceColor())
+        return adjustHighlightContrast(raw, background)
     }
 
     /**
      * Precompute the real highlight color for the visible rows
      * (plus a few neighbours, for next/auto-advance) before any
      * of them is clicked. Without this, a first-time song paints
-     * fallback blue while its scheme generates and then jumps to
-     * the real color — the blue blink on song change. With the
+     * the default color while its scheme generates and then
+     * jumps to the real color. With the
      * color already cached, the click paints the real color
      * directly. This code is duplicated in each list adapter on
      * purpose (separate code per place): the shared controller
@@ -354,7 +439,11 @@ class SearchAdapter(
         if (cacheKey in highlightColorCache || !precomputingKeys.add(cacheKey)) {
             return
         }
-        val job = scope.launch {
+        // LAZY + assign-then-start: the body could otherwise
+        // finish (or throw) before the job is in the map, and
+        // its identity-checked finally would leave the dedupe
+        // key behind.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val color = precomputeSemaphore.withPermit {
                     computeHighlightColor(song, mode, background)
@@ -363,17 +452,31 @@ class SearchAdapter(
                     // No clear-all eviction from precompute: a
                     // scrolling list would thrash the cache and
                     // drop colors that are about to be used.
-                    if (highlightColorCache.size < HIGHLIGHT_CACHE_MAX ||
-                        cacheKey in highlightColorCache
+                    // Evict only the oldest entry when full
+                    // (never the current song's), so a color
+                    // repainted below is always stored: an
+                    // unstored repaint would flip back to the
+                    // default color on the next collector
+                    // emission (e.g. play/pause) while the
+                    // scheme is still pending.
+                    if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
+                        cacheKey !in highlightColorCache
                     ) {
-                        highlightColorCache[cacheKey] = color
+                        highlightColorCache.keys.firstOrNull {
+                            it.songId != playingSongId
+                        }?.let { highlightColorCache.remove(it) }
                     }
+                    highlightColorCache[cacheKey] = color
                     // The song became current before its color was
-                    // ready and the row is showing fallback blue:
-                    // repaint with the real color right away
-                    // instead of waiting for the scheme.
+                    // ready and the row is showing the default
+                    // color (pending): repaint with the real
+                    // color right away instead of waiting for
+                    // the scheme.
                     if (song.id == playingSongId &&
-                        highlightColor == FALLBACK_BLUE
+                        highlightColor == null &&
+                        Preferences.getNowPlayingColorSchemeMode(
+                            Preferences.nowPlayingScreen
+                        ) == mode
                     ) {
                         highlightColor = color
                         updatePlayingRows(song.id, song.id)
@@ -382,14 +485,22 @@ class SearchAdapter(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                // Precompute is best-effort: the blue fallback and
-                // the scheme color still apply as before.
+                // Precompute is best-effort: the pending
+                // default color and the scheme color still
+                // apply as before.
             } finally {
-                precomputingKeys.remove(cacheKey)
-                precomputeJobs.remove(cacheKey)
+                // Identity-checked: a cancelled old job must
+                // not drop a newer job's dedupe entry.
+                if (precomputeJobs[cacheKey] ===
+                    currentCoroutineContext()[Job]
+                ) {
+                    precomputeJobs.remove(cacheKey)
+                    precomputingKeys.remove(cacheKey)
+                }
             }
         }
         precomputeJobs[cacheKey] = job
+        job.start()
     }
 
     /**
@@ -444,7 +555,9 @@ class SearchAdapter(
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
-        val color = if (isCurrentSong) highlightColor ?: FALLBACK_BLUE else null
+        // Null highlightColor = pending theme color: title
+        // and EQ keep the default color until it is ready.
+        val color = if (isCurrentSong) highlightColor else null
         val titleColor = color ?: holder.defaultTitleColor
         titleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
@@ -455,7 +568,10 @@ class SearchAdapter(
                 else -> "Paused"
             }
             if (isCurrentSong) {
-                setBarsColor(color ?: FALLBACK_BLUE)
+                setBarsColor(
+                    color ?: holder.defaultTitleColor
+                        ?: holder.text?.currentTextColor ?: 0
+                )
                 // Search list own code: animate only while audio is
                 // actually playing. Paused, buffering and the
                 // song-change transition (isPlayingNow false
@@ -684,7 +800,8 @@ class SearchAdapter(
     }
 
     companion object {
-        // Fallback blue (#55B7FE), same as the Songs list
+        // Blue (#55B7FE), same as the Songs list: final in
+        // other modes / unusable scheme, never pending.
         private const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         private const val PAYLOAD_PLAYING_STATE = "playing_state"
         private const val HIGHLIGHT_CACHE_MAX = 128

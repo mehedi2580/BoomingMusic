@@ -135,9 +135,10 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             // Song and scheme in one collector: the new title and
             // its color are applied together, so the new title is
-            // never drawn for a frame in the previous song's color
-            // (or the default/white color) while the scheme for
-            // this song is still being generated.
+            // never drawn for a frame in the previous song's
+            // color while the scheme for this song is still
+            // being generated. Pending (no cached/precomputed
+            // color yet) it keeps the default title color.
             combine(
                 playerViewModel.currentSongFlow,
                 playerViewModel.colorSchemeFlow
@@ -167,9 +168,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             // Precompute title colors for the current song and its
             // queue neighbours, so next/previous/auto-advance
             // paints the real color directly. Without this a
-            // first-time song would paint fallback blue while its
-            // scheme generates and then jump to the real color —
-            // the blue blink. Dedupe inside makes repeat queue
+            // first-time song would paint the default color
+            // while its scheme generates and then jump to the
+            // real color. Dedupe inside makes repeat queue
             // emissions cheap.
             playerViewModel.queueStateFlow.collect { queueState ->
                 precomputeNeighbourTitleColors(
@@ -257,7 +258,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // changed: repaint the title for the new mode right away
         // instead of waiting for the regenerated scheme, and
         // precompute the current song in the new mode so the
-        // interim blue is as short as possible.
+        // pending default color is as short as possible.
         if (key == NOW_PLAYING_SCREEN ||
             key == Preferences.getNowPlayingColorSchemeKey(Preferences.nowPlayingScreen)
         ) {
@@ -307,6 +308,11 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     override fun onDestroyView() {
+        // A precompute job cancelled before its body
+        // dispatched never runs its finally; clear the dedupe
+        // state so a recreated view can precompute again.
+        precomputeJobs.clear()
+        precomputingKeys.clear()
         Preferences.unregisterOnSharedPreferenceChangeListener(this)
         disposable?.dispose()
         super.onDestroyView()
@@ -317,10 +323,13 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
      * Paint the mini player title in the same color the song
      * lists use for the current song. While this song's scheme
      * is still being generated the title shows its cached/
-     * precomputed real color, or fallback blue if that is not
-     * ready yet — never the default/white color (the white
-     * flash) and never the previous song's color (the overlap).
-     * The real color replaces it as soon as the scheme arrives.
+     * precomputed real color, or the default title color if
+     * that is not ready yet (pending) — never blue interim in
+     * the theme modes (the blue blink) and never the previous
+     * song's color (the overlap). Blue is only the final
+     * color in the other modes, where it needs no preload
+     * and cannot blink. The real color replaces the default
+     * as soon as the scheme arrives.
      */
     private fun applyTitleColor(song: Song, scheme: PlayerColorScheme) {
         val currentBinding = _binding ?: return
@@ -360,23 +369,28 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             }
             titleColorCache[cacheKey] = resolvedColor
         }
+        // Null = pending theme color: keep the default title
+        // color until the real color is ready.
         val color = resolvedColor
             ?: titleColorCache[cacheKey]
-            ?: FALLBACK_BLUE
-        if (currentBinding.songTitle.currentTextColor != color) {
+            ?: defaultTitleColor
+        if (color != null &&
+            currentBinding.songTitle.currentTextColor != color
+        ) {
             currentBinding.songTitle.setTextColor(color)
         }
-        if (resolvedColor == null && color == FALLBACK_BLUE) {
+        if (resolvedColor == null && cacheKey !in titleColorCache) {
             // First-time song with no cached color yet: compute
-            // it now (in parallel with scheme generation) so the
-            // blue interim ends as soon as either is ready.
+            // it now (in parallel with scheme generation) so
+            // the pending default ends as soon as either is
+            // ready.
             precomputeTitleColor(song)
         }
     }
 
     /**
      * Null means "scheme for this song not ready yet": the
-     * caller shows the cached color or fallback blue until it
+     * caller shows the cached color or the default color until it
      * arrives. Preferred mode comes from preferences, not the
      * published scheme: right after a mode switch the scheme
      * still carries the old mode and trusting it would flash
@@ -428,7 +442,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // Cancel precompute jobs for songs that are no longer
         // neighbours (rapid skipping): stale jobs queued in the
         // semaphore would delay the current song's color and
-        // prolong the blue interim. Removing the dedupe key
+        // prolong the pending default. Removing the dedupe key
         // here lets the song recompute if it becomes a
         // neighbour again; the job's finally is identity-checked
         // so it cannot remove a newer job's entry.
@@ -472,16 +486,6 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         if (cacheKey in titleColorCache || !precomputingKeys.add(cacheKey)) {
             return
         }
-        if (titleColorCache.size >= TITLE_COLOR_CACHE_MAX &&
-            song.id != playerViewModel.currentSong.id
-        ) {
-            // Cache full: a neighbour color would not be stored,
-            // so computing it would repeat on every queue
-            // emission. The current song still computes, for the
-            // immediate repaint.
-            precomputingKeys.remove(cacheKey)
-            return
-        }
         // Activity context, not application: scheme generation
         // reads the activity theme (Material You), and the
         // precomputed color must match the player's exactly.
@@ -501,16 +505,26 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 }
                 if (color != null) {
                     // No clear-all eviction from precompute: it
-                    // would drop neighbour colors about to be used.
-                    if (titleColorCache.size < TITLE_COLOR_CACHE_MAX ||
-                        cacheKey in titleColorCache
+                    // would drop neighbour colors about to be
+                    // used. Evict only the oldest entry when
+                    // full (never the current song's), so a
+                    // color repainted below is always stored:
+                    // an unstored repaint would flip back to
+                    // the default color on the next apply
+                    // while the scheme is still pending.
+                    if (titleColorCache.size >= TITLE_COLOR_CACHE_MAX &&
+                        cacheKey !in titleColorCache
                     ) {
-                        titleColorCache[cacheKey] = color
+                        titleColorCache.keys.firstOrNull {
+                            it.songId != playerViewModel.currentSong.id
+                        }?.let { titleColorCache.remove(it) }
                     }
+                    titleColorCache[cacheKey] = color
                     // The song became current before its color was
-                    // ready and the title is showing fallback blue:
-                    // repaint with the real color right away
-                    // instead of waiting for the scheme. Mode and
+                    // ready and the title is showing the pending
+                    // default color: repaint with the real
+                    // color right away instead of waiting for
+                    // the scheme. Mode and
                     // background are re-checked so a stale-mode
                     // color never paints after a switch.
                     val currentBinding = _binding
@@ -523,7 +537,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                             Preferences.nowPlayingScreen
                         ) == mode &&
                         surfaceColor() == background &&
-                        currentBinding.songTitle.currentTextColor == FALLBACK_BLUE
+                        currentBinding.songTitle.currentTextColor ==
+                        defaultTitleColor
                     ) {
                         currentBinding.songTitle.setTextColor(color)
                     }
@@ -531,8 +546,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                // Precompute is best-effort: the blue fallback and
-                // the scheme color still apply as before.
+                // Precompute is best-effort: the pending
+                // default color and the scheme color still
+                // apply as before.
             } finally {
                 // Identity-checked: an obsolete job cancelled by
                 // a newer neighbour set must not remove the
@@ -610,7 +626,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         })
 
     private companion object {
-        // Fallback blue (#55B7FE), same as the song lists.
+        // Blue (#55B7FE), same as the song lists: final in
+        // other modes / unusable scheme, never pending.
         const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         const val TITLE_COLOR_CACHE_MAX = 128
         const val PRECOMPUTE_COVER_SIZE = 256

@@ -1,15 +1,16 @@
 package com.mardous.booming.ui.adapters
 
-// State/color helpers for the queue screen's playing indicator.
+// State helper for the queue screen's playing indicator.
+// Color resolution is deliberately NOT shared here: each
+// place (Songs/Search/Files/Queue/Mini/Home) keeps its own
+// copy with the mode passed in, so one place cannot break
+// another and a precompute cannot cache blue under a
+// theme-mode key after a mode switch.
 // The song lists use the self-contained logic in SongAdapter
 // (build #57); the shared RecyclerView controller that briefly
 // replaced it broke the Songs list indicator and was removed.
 
-import android.graphics.Color
-import androidx.core.graphics.ColorUtils
 import androidx.media3.common.Player
-import com.mardous.booming.core.model.player.PlayerColorScheme
-import com.mardous.booming.util.Preferences
 
 enum class PlayingIndicatorState {
     NONE, PLAYING, PAUSED, BUFFERING
@@ -40,58 +41,3 @@ fun playingIndicatorState(
     playWhenReady -> PlayingIndicatorState.BUFFERING
     else -> PlayingIndicatorState.PAUSED
 }
-
-/**
- * Darken/lighten [color] until it is readable on [background].
- * The fallback blue #55B7FE is exact on dark backgrounds (high
- * contrast, untouched) and is darkened on light backgrounds,
- * where it was too pale to read.
- */
-fun adjustPlayingColorForContrast(color: Int, background: Int): Int {
-    var adjusted = color
-    var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
-        adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
-            ColorUtils.blendARGB(adjusted, Color.BLACK, 0.25f)
-        } else {
-            ColorUtils.blendARGB(adjusted, Color.WHITE, 0.25f)
-        }
-        steps++
-    }
-    return adjusted
-}
-
-fun playingFallbackBlue(background: Int): Int =
-    adjustPlayingColorForContrast(PLAYING_FALLBACK_BLUE, background)
-
-/**
- * Highlight color follows the player color mode: Material You
- * (and Enhanced) uses the Material You primary color, Vibrant
- * (and Enhanced) uses the player title color, every other mode
- * uses blue. Null means this song's scheme is not ready yet.
- */
-fun resolvePlayingHighlightColor(
-    scheme: PlayerColorScheme,
-    songId: Long,
-    background: Int
-): Int? {
-    // Preferred mode from preferences, not the published scheme:
-    // right after a mode switch the scheme still carries the old
-    // mode and trusting it flashed the old mode's color.
-    val preferredMode = Preferences.getNowPlayingColorSchemeMode(
-        Preferences.nowPlayingScreen
-    )
-    val raw = when (preferredMode) {
-        PlayerColorScheme.Mode.MaterialYou,
-        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
-        PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
-        else -> return playingFallbackBlue(background)
-    }
-    if (scheme.mode != preferredMode || scheme.songId != songId) return null
-    val usable = raw != 0 && Color.alpha(raw) != 0
-    if (!usable) return playingFallbackBlue(background)
-    return adjustPlayingColorForContrast(raw, background)
-}
-
-const val PLAYING_FALLBACK_BLUE = 0xFF55B7FE.toInt()

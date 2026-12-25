@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -100,9 +101,8 @@ import com.mardous.booming.extensions.showToast
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.playback.QUEUE_DEBOUNCE
 import com.mardous.booming.ui.adapters.PlayingIndicatorState
-import com.mardous.booming.ui.adapters.playingFallbackBlue
 import com.mardous.booming.ui.adapters.playingIndicatorState
-import com.mardous.booming.ui.adapters.resolvePlayingHighlightColor
+import androidx.core.graphics.ColorUtils
 import com.mardous.booming.ui.component.compose.AnimatedEqBars
 import com.mardous.booming.ui.component.compose.BottomSheetDialogSurface
 import com.mardous.booming.ui.component.compose.MediaImage
@@ -149,25 +149,36 @@ fun QueueScreen(
     val playbackState by playerViewModel.playbackStateFlow.collectAsStateWithLifecycle()
     val colorScheme by playerViewModel.colorSchemeFlow.collectAsStateWithLifecycle()
     val currentSong by playerViewModel.currentSongFlow.collectAsStateWithLifecycle()
+    // Latest current song for precompute jobs that finish
+    // after the song has already changed (cache eviction
+    // below must never drop the new current song's color).
+    val latestCurrentSongId by rememberUpdatedState(currentSong.id)
 
     // Queue indicator rules: only actually-playing animates;
     // paused/buffering/song-change settles to all-small bars;
-    // ended/idle removes the highlight entirely.
+    // ended removes the highlight entirely (idle with a
+    // current song still shows it, as paused/buffering).
     val indicatorState = playingIndicatorState(playbackState, isPlaying, playWhenReady)
     val indicatorActive = indicatorState != PlayingIndicatorState.NONE
     val indicatorBackground = themeColors.primaryContainer.toArgb()
-    // Never the default/content color while the new song's
-    // scheme is pending (the white flash on song change): show
-    // this song's cached color if it played before, otherwise
-    // fallback blue right away. The real color replaces it as
-    // soon as the scheme for this song arrives, and is cached
-    // by song+mode+background for the next replay.
+    // Null = pending: in Material You / Vibrant (and Enhanced)
+    // modes, while the new song's scheme is still being
+    // generated and no cached/precomputed color is ready, the
+    // row keeps the default/content color (title and EQ)
+    // instead of painting blue and then jumping to the real
+    // color — the blue blink. Blue is only the final color
+    // in the other modes (resolve returns it directly), where
+    // it needs no preload and cannot blink. The real color
+    // replaces the default as soon as the scheme for this
+    // song arrives, and is cached by song+mode+background
+    // for the next replay.
     val highlightColorCache = remember {
         mutableMapOf<List<Any>, Int>()
     }
     // Bumped when a precomputed color lands in the cache above
     // (a plain map write does not recompose), so a row showing
-    // fallback blue repaints with the real color right away.
+    // the pending default color repaints with the real color
+    // right away.
     var highlightCacheVersion by remember { mutableStateOf(0) }
     val precomputingHighlightKeys = remember {
         mutableSetOf<List<Any>>()
@@ -183,7 +194,9 @@ fun QueueScreen(
         currentSong.rawDateModified, context.isNightMode
     )
     val resolvedHighlightColor = if (indicatorActive) {
-        resolvePlayingHighlightColor(colorScheme, currentSong.id, indicatorBackground)
+        resolveQueueHighlightColor(
+            colorScheme, currentSong.id, preferredMode, indicatorBackground
+        )
     } else {
         null
     }
@@ -195,7 +208,12 @@ fun QueueScreen(
             if (highlightColorCache.size >= 128 &&
                 highlightCacheKey !in highlightColorCache
             ) {
-                highlightColorCache.clear()
+                // Evict only the oldest non-current entry:
+                // clear-all wiped every precomputed neighbour
+                // color and brought the pending default back.
+                highlightColorCache.keys.firstOrNull {
+                    it.firstOrNull() != currentSong.id
+                }?.let { highlightColorCache.remove(it) }
             }
             highlightColorCache[highlightCacheKey] = resolvedHighlightColor
         }
@@ -203,9 +221,10 @@ fun QueueScreen(
     val highlightColor = resolvedHighlightColor
         ?: if (indicatorActive) {
             // Read the version so precompute completion recomposes.
+            // Cache miss = pending: null paints the default
+            // content color for title and EQ (see row below).
             highlightCacheVersion
             highlightColorCache[highlightCacheKey]
-                ?: playingFallbackBlue(indicatorBackground)
         } else {
             null
         }
@@ -236,8 +255,8 @@ fun QueueScreen(
     // Precompute the real highlight color for the visible queue
     // rows (plus a few neighbours, for next/auto-advance) before
     // any of them is tapped. Without this, a first-time song
-    // paints fallback blue while its scheme generates and then
-    // jumps to the real color — the blue blink on song change.
+    // paints the default color while its scheme generates
+    // and then jumps to the real color.
     // Separate code in this screen on purpose, same as each list
     // adapter keeps its own: the shared controller that replaced
     // the Songs logic broke the Songs indicator while Search and
@@ -250,8 +269,8 @@ fun QueueScreen(
     LaunchedEffect(
         visibleQueueIndices, playQueue, preferredMode, indicatorBackground
     ) {
-        // Other modes paint blue as their final color (contrast
-        // adjusted here), so there is nothing to precompute.
+        // Other modes paint exact blue as their final color,
+        // so there is nothing to precompute for them.
         if (preferredMode != PlayerColorScheme.Mode.MaterialYou &&
             preferredMode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
             preferredMode != PlayerColorScheme.Mode.VibrantColor &&
@@ -290,18 +309,26 @@ fun QueueScreen(
                     if (color != null) {
                         // No clear-all eviction from precompute:
                         // scrolling would thrash the cache.
-                        if (highlightColorCache.size < 128 ||
-                            cacheKey in highlightColorCache
+                        // Evict only the oldest entry when full
+                        // (never the current song's), so the
+                        // current row's precomputed color is
+                        // always stored and cannot flip back
+                        // to the pending default color.
+                        if (highlightColorCache.size >= 128 &&
+                            cacheKey !in highlightColorCache
                         ) {
-                            highlightColorCache[cacheKey] = color
+                            highlightColorCache.keys.firstOrNull {
+                                it.firstOrNull() != latestCurrentSongId
+                            }?.let { highlightColorCache.remove(it) }
                         }
+                        highlightColorCache[cacheKey] = color
                         highlightCacheVersion++
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    // Best-effort: blue fallback and the scheme
-                    // color still apply as before.
+                    // Best-effort: the pending default color
+                    // and the scheme color still apply.
                 } finally {
                     precomputingHighlightKeys.remove(cacheKey)
                 }
@@ -861,5 +888,63 @@ private suspend fun computeQueueHighlightColor(
     // replaces it (no subtle shift on scheme arrival).
     val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
         .copy(songId = song.id)
-    return resolvePlayingHighlightColor(scheme, song.id, background)
+    return resolveQueueHighlightColor(scheme, song.id, mode, background)
+}
+
+// Queue title/EQ color helpers. Kept separate in this file,
+// like each list adapter / Mini Player / Home keeps its own:
+// the shared controller that briefly replaced the Songs logic
+// broke the Songs indicator while Search and Queue kept
+// working. The mode is a parameter, never re-read from
+// preferences here: a precompute started in a theme mode must
+// not resolve (and cache) blue under its theme-mode key if
+// the user switches modes while it runs.
+
+// Blue (#55B7FE), same as the song lists: exact final color
+// in other modes / unusable scheme, never the pending
+// interim in Material You/Vibrant/Enhanced.
+private const val QUEUE_FALLBACK_BLUE = 0xFF55B7FE.toInt()
+
+/**
+ * Highlight color follows the player color mode: Material
+ * You (and Enhanced) uses the Material You primary color,
+ * Vibrant (and Enhanced) uses the player title color, every
+ * other mode uses exact blue. Null means this song's scheme
+ * is not ready yet: the caller shows the cached color or
+ * the default content color until it arrives, never the
+ * previous song's color.
+ */
+private fun resolveQueueHighlightColor(
+    scheme: PlayerColorScheme,
+    songId: Long,
+    preferredMode: PlayerColorScheme.Mode,
+    background: Int
+): Int? {
+    val raw = when (preferredMode) {
+        PlayerColorScheme.Mode.MaterialYou,
+        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+        PlayerColorScheme.Mode.VibrantColor,
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        else -> return QUEUE_FALLBACK_BLUE
+    }
+    if (scheme.mode != preferredMode || scheme.songId != songId) return null
+    val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
+    // Exact blue, matching the other blue paths; only real
+    // scheme colors go through contrast adjustment.
+    if (!usable) return QUEUE_FALLBACK_BLUE
+    return adjustQueueHighlightContrast(raw, background)
+}
+
+private fun adjustQueueHighlightContrast(raw: Int, background: Int): Int {
+    var adjusted = raw
+    var steps = 0
+    while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
+        adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
+            ColorUtils.blendARGB(adjusted, android.graphics.Color.BLACK, 0.25f)
+        } else {
+            ColorUtils.blendARGB(adjusted, android.graphics.Color.WHITE, 0.25f)
+        }
+        steps++
+    }
+    return adjusted
 }
