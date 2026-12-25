@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.preference.PreferenceManager
 import com.mardous.booming.R
+import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.data.model.QueueSong
 import com.mardous.booming.data.model.Song
 import com.mardous.booming.extensions.media.displayArtistName
@@ -106,6 +107,7 @@ import com.mardous.booming.ui.component.compose.menu.MenuItem
 import com.mardous.booming.ui.component.compose.menu.OverflowMenu
 import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.LOCKED_QUEUE
+import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import my.nanihadesuka.compose.LazyColumnScrollbar
@@ -144,23 +146,41 @@ fun QueueScreen(
     val indicatorState = playingIndicatorState(playbackState, isPlaying, playWhenReady)
     val indicatorActive = indicatorState != PlayingIndicatorState.NONE
     val indicatorBackground = themeColors.primaryContainer.toArgb()
-    var fallbackSongId by remember { mutableStateOf(-1L) }
+    // Never the default/content color while the new song's
+    // scheme is pending (the white flash on song change): show
+    // this song's cached color if it played before, otherwise
+    // fallback blue right away. The real color replaces it as
+    // soon as the scheme for this song arrives, and is cached
+    // by song+mode+background for the next replay.
+    val highlightColorCache = remember {
+        mutableMapOf<Triple<Long, PlayerColorScheme.Mode, Int>, Int>()
+    }
+    val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+        Preferences.nowPlayingScreen
+    )
+    val highlightCacheKey = Triple(currentSong.id, preferredMode, indicatorBackground)
     val resolvedHighlightColor = if (indicatorActive) {
         resolvePlayingHighlightColor(colorScheme, currentSong.id, indicatorBackground)
     } else {
         null
     }
-    LaunchedEffect(currentSong.id, resolvedHighlightColor) {
-        if (indicatorActive && resolvedHighlightColor == null &&
-            fallbackSongId != currentSong.id
+    LaunchedEffect(highlightCacheKey, resolvedHighlightColor) {
+        if (resolvedHighlightColor != null &&
+            colorScheme.mode == preferredMode &&
+            colorScheme.songId == currentSong.id
         ) {
-            delay(1500.milliseconds)
-            fallbackSongId = currentSong.id
+            if (highlightColorCache.size >= 128 &&
+                highlightCacheKey !in highlightColorCache
+            ) {
+                highlightColorCache.clear()
+            }
+            highlightColorCache[highlightCacheKey] = resolvedHighlightColor
         }
     }
     val highlightColor = resolvedHighlightColor
-        ?: if (indicatorActive && fallbackSongId == currentSong.id) {
-            playingFallbackBlue(indicatorBackground)
+        ?: if (indicatorActive) {
+            highlightColorCache[highlightCacheKey]
+                ?: playingFallbackBlue(indicatorBackground)
         } else {
             null
         }

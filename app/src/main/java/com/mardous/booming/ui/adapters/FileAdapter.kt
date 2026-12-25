@@ -59,9 +59,7 @@ import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.Preferences
 import java.util.Collections
 import java.util.WeakHashMap
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.getViewModel
@@ -89,15 +87,26 @@ class FileAdapter(
     // the Songs logic broke the Songs list indicator).
     private var playingSongId: Long = -1L
     private var isPlayingNow: Boolean = false
-    // Null while the new song's color scheme is still being
-    // generated: the row shows the default title color meanwhile.
-    // The previous song's color must never be reused here.
+    // Never the default/white title color for the current song:
+    // while the new song's scheme is still being generated the
+    // row shows this song's cached color (if it played before)
+    // or fallback blue right away. The previous song's color
+    // must never be reused (the earlier overlap), and waiting
+    // in the default color was the white flash on song change.
+    // The real color replaces it as soon as the scheme for
+    // this song arrives.
     private var highlightColor: Int? = null
     private var playingStateJob: Job? = null
-    private var fallbackColorJob: Job? = null
-    private var fallbackSongId: Long = -1L
-    private var fallbackAppliedSongId: Long = -1L
-    private var playingScope: CoroutineScope? = null
+    // Real highlight colors by song+mode+background, so
+    // replaying a song paints its actual color immediately
+    // instead of waiting for scheme generation again.
+    private val highlightColorCache = mutableMapOf<HighlightCacheKey, Int>()
+
+    private data class HighlightCacheKey(
+        val songId: Long,
+        val mode: PlayerColorScheme.Mode,
+        val background: Int
+    )
     private val attachedRecyclerViews: MutableSet<RecyclerView> =
         Collections.newSetFromMap(WeakHashMap())
 
@@ -105,13 +114,11 @@ class FileAdapter(
         super.onAttachedToRecyclerView(recyclerView)
         attachedRecyclerViews.add(recyclerView)
         if (playingStateJob?.isActive == true) {
-            scheduleFallbackColor(playingSongId)
             updatePlayingRows(playingSongId, playingSongId)
             return
         }
         val scope = recyclerView.findViewTreeLifecycleOwner()?.lifecycleScope
             ?: activity.lifecycleScope
-        playingScope = scope
         val playerViewModel = activity.getViewModel<PlayerViewModel>()
         playingStateJob = scope.launch {
             combine(
@@ -120,25 +127,38 @@ class FileAdapter(
                 playerViewModel.colorSchemeFlow
             ) { song, isPlaying, scheme -> Triple(song, isPlaying, scheme) }
                 .collect { (song, isPlaying, scheme) ->
-                    var newColor = resolveHighlightColor(scheme, song.id)
-                    if (newColor == null && fallbackAppliedSongId == song.id) {
-                        newColor = FALLBACK_BLUE
+                    val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+                        Preferences.nowPlayingScreen
+                    )
+                    val background = activity.surfaceColor()
+                    val cacheKey = HighlightCacheKey(song.id, preferredMode, background)
+                    val resolvedColor = resolveHighlightColor(
+                        scheme, song.id, preferredMode, background
+                    )
+                    if (resolvedColor != null &&
+                        scheme.mode == preferredMode && scheme.songId == song.id
+                    ) {
+                        if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
+                            cacheKey !in highlightColorCache
+                        ) {
+                            highlightColorCache.clear()
+                        }
+                        highlightColorCache[cacheKey] = resolvedColor
                     }
+                    // Pending scheme: cached real color or blue
+                    // immediately, never the default/white color.
+                    val newColor = resolvedColor
+                        ?: highlightColorCache[cacheKey]
+                        ?: FALLBACK_BLUE
                     if (song.id == playingSongId && isPlaying == isPlayingNow &&
                         newColor == highlightColor
                     ) {
-                        scheduleFallbackColor(song.id)
                         return@collect
                     }
                     val oldId = playingSongId
-                    if (song.id != oldId) fallbackAppliedSongId = -1L
                     playingSongId = song.id
                     isPlayingNow = isPlaying
                     highlightColor = newColor
-                    if (newColor != null && newColor != FALLBACK_BLUE) {
-                        fallbackAppliedSongId = -1L
-                    }
-                    scheduleFallbackColor(song.id)
                     updatePlayingRows(oldId, playingSongId)
                 }
         }
@@ -149,35 +169,8 @@ class FileAdapter(
         if (attachedRecyclerViews.isEmpty()) {
             playingStateJob?.cancel()
             playingStateJob = null
-            fallbackColorJob?.cancel()
-            fallbackColorJob = null
-            fallbackSongId = -1L
-            playingScope = null
         }
         super.onDetachedFromRecyclerView(recyclerView)
-    }
-
-    /**
-     * If the scheme never arrives for this song, fall back to
-     * blue instead of leaving the title in the default color
-     * forever. Armed once per song.
-     */
-    private fun scheduleFallbackColor(songId: Long) {
-        if (highlightColor != null || songId == -1L ||
-            fallbackAppliedSongId == songId
-        ) return
-        if (fallbackColorJob?.isActive == true && fallbackSongId == songId) return
-        fallbackColorJob?.cancel()
-        fallbackSongId = songId
-        val scope = playingScope ?: activity.lifecycleScope
-        fallbackColorJob = scope.launch {
-            delay(FALLBACK_COLOR_DELAY_MS)
-            if (playingSongId == songId && highlightColor == null) {
-                highlightColor = FALLBACK_BLUE
-                fallbackAppliedSongId = songId
-                updatePlayingRows(songId, songId)
-            }
-        }
     }
 
     /**
@@ -229,10 +222,12 @@ class FileAdapter(
      * other mode uses blue. Null means this song's scheme is
      * not ready yet; never returns the previous song's color.
      */
-    private fun resolveHighlightColor(scheme: PlayerColorScheme, songId: Long): Int? {
-        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
-            Preferences.nowPlayingScreen
-        )
+    private fun resolveHighlightColor(
+        scheme: PlayerColorScheme,
+        songId: Long,
+        preferredMode: PlayerColorScheme.Mode,
+        background: Int
+    ): Int? {
         val raw = when (preferredMode) {
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
@@ -259,7 +254,7 @@ class FileAdapter(
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
-        val color = if (isCurrentSong) highlightColor else null
+        val color = if (isCurrentSong) highlightColor ?: FALLBACK_BLUE else null
         val titleColor = color ?: holder.defaultTitleColor
         titleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
@@ -270,7 +265,7 @@ class FileAdapter(
                 else -> "Paused"
             }
             if (isCurrentSong) {
-                setBarsColor(color ?: holder.defaultTitleColor ?: FALLBACK_BLUE)
+                setBarsColor(color ?: FALLBACK_BLUE)
                 isAnimating = isPlayingNow
             } else {
                 isAnimating = false
@@ -453,7 +448,7 @@ class FileAdapter(
         // Fallback blue (#55B7FE), same as the Songs list
         private const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         private const val PAYLOAD_PLAYING_STATE = "playing_state"
-        private const val FALLBACK_COLOR_DELAY_MS = 1500L
+        private const val HIGHLIGHT_CACHE_MAX = 128
         const val VIEW_TYPE_OTHER = 0
         const val VIEW_TYPE_FOLDER = 1
         const val VIEW_TYPE_SONG = 2
