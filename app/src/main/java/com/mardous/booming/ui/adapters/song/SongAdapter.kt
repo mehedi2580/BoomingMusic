@@ -295,7 +295,8 @@ open class SongAdapter(
     }
 
     private companion object {
-        const val FALLBACK_BLUE = 0xFF2979FF.toInt()
+        // Vibrant Azure Blue (#0077F5)
+        const val FALLBACK_BLUE = 0xFF0077F5.toInt()
         const val PAYLOAD_PLAYING_STATE = "playing_state"
         const val FALLBACK_COLOR_DELAY_MS = 1500L
     }

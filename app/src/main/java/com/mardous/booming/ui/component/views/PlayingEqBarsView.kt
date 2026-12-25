@@ -3,7 +3,6 @@ package com.mardous.booming.ui.component.views
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
@@ -26,7 +25,9 @@ class PlayingEqBarsView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLUE
+        // Vibrant Azure Blue (#0077F5); bind overrides this with
+        // the resolved highlight color before the row is drawn.
+        color = 0xFF0077F5.toInt()
         style = Paint.Style.FILL
     }
     private val rect = RectF()
