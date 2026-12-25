@@ -33,8 +33,10 @@ fun playingIndicatorState(
     // the call site), and IDLE is also the flow's initial value
     // before the first controller sync.
     playbackState == Player.STATE_ENDED -> PlayingIndicatorState.NONE
-    // Intent to play but no audio yet: buffering. The bars keep
-    // animating instead of freezing like a pause.
+    // Intent to play but no audio yet: buffering. Queue EQ
+    // settles to all-small bars (like pause) and grows back
+    // smoothly when audio actually starts, instead of
+    // animating/freezing through the song-change transition.
     playWhenReady -> PlayingIndicatorState.BUFFERING
     else -> PlayingIndicatorState.PAUSED
 }

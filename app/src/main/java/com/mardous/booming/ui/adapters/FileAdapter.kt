@@ -460,9 +460,19 @@ class FileAdapter(
             }
             if (isCurrentSong) {
                 setBarsColor(color ?: FALLBACK_BLUE)
-                isAnimating = isPlayingNow
+                // Files list own code: animate only while audio is
+                // actually playing. Paused, buffering and the
+                // song-change transition (isPlayingNow false
+                // until the new song really starts) settle to
+                // all-small bars instead of freezing mid-height;
+                // playback starting grows them back smoothly.
+                if (isPlayingNow) {
+                    isAnimating = true
+                } else {
+                    showSmallBars()
+                }
             } else {
-                isAnimating = false
+                showSmallBars()
             }
         }
     }
@@ -471,7 +481,9 @@ class FileAdapter(
         holder.defaultTitleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
             isVisible = false
-            isAnimating = false
+            // Recycled/non-song row: reset to all-small bars so
+            // it can never scroll back frozen mid-height.
+            showSmallBars()
             contentDescription = null
         }
     }

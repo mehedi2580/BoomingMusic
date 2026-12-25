@@ -514,9 +514,19 @@ open class SongAdapter(
             }
             if (isCurrentSong) {
                 setBarsColor(color ?: FALLBACK_BLUE)
-                isAnimating = isPlayingNow
+                // Songs list own code: animate only while audio is
+                // actually playing. Paused, buffering and the
+                // song-change transition (isPlayingNow false
+                // until the new song really starts) settle to
+                // all-small bars instead of freezing mid-height;
+                // playback starting grows them back smoothly.
+                if (isPlayingNow) {
+                    isAnimating = true
+                } else {
+                    showSmallBars()
+                }
             } else {
-                isAnimating = false
+                showSmallBars()
             }
         }
     }

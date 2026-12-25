@@ -152,8 +152,9 @@ fun QueueScreen(
     val colorScheme by playerViewModel.colorSchemeFlow.collectAsStateWithLifecycle()
     val currentSong by playerViewModel.currentSongFlow.collectAsStateWithLifecycle()
 
-    // Same indicator rules as the song lists: buffering animates,
-    // paused freezes, ended/idle removes the highlight entirely.
+    // Queue indicator rules: only actually-playing animates;
+    // paused/buffering/song-change settles to all-small bars;
+    // ended/idle removes the highlight entirely.
     val indicatorState = playingIndicatorState(playbackState, isPlaying, playWhenReady)
     val indicatorActive = indicatorState != PlayingIndicatorState.NONE
     val indicatorBackground = themeColors.primaryContainer.toArgb()
@@ -626,9 +627,17 @@ fun QueueScreen(
                                                     .fillMaxSize()
                                                     .background(themeColors.primary)
                                             ) {
+                                                // Queue own code: cover
+                                                // EQ animates only
+                                                // while audio actually
+                                                // plays; buffering /
+                                                // song-change settles
+                                                // to all-small bars,
+                                                // then grows on play.
                                                 AnimatedEqBars(
                                                     color = themeColors.onPrimary,
-                                                    isPlaying = true,
+                                                    isPlaying = indicatorState ==
+                                                        PlayingIndicatorState.PLAYING,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -673,8 +682,16 @@ fun QueueScreen(
                                         AnimatedEqBars(
                                             color = highlightColor?.let { Color(it) }
                                                 ?: contentColor,
-                                            isPlaying = indicatorState !=
-                                                PlayingIndicatorState.PAUSED,
+                                            // Queue own code: only
+                                            // actually-playing
+                                            // animates; paused,
+                                            // buffering and the
+                                            // song-change transition
+                                            // settle to all-small
+                                            // bars, then grow
+                                            // smoothly on play.
+                                            isPlaying = indicatorState ==
+                                                PlayingIndicatorState.PLAYING,
                                             barCount = 4,
                                             barWidth = 3.dp,
                                             gap = 2.dp,
