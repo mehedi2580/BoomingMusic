@@ -25,14 +25,19 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.RecyclerView
 import coil3.load
 import com.mardous.booming.R
 import com.mardous.booming.coil.DEFAULT_SONG_IMAGE
 import com.mardous.booming.coil.placeholderDrawableRes
 import com.mardous.booming.core.model.action.SongClickBehavior
+import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.core.model.filesystem.FileSystemItem
 import com.mardous.booming.core.model.filesystem.StorageDevice
 import com.mardous.booming.core.model.sort.SortKey
@@ -43,15 +48,26 @@ import com.mardous.booming.extensions.isActivated
 import com.mardous.booming.extensions.media.asReadableTrackNumber
 import com.mardous.booming.extensions.media.songInfo
 import com.mardous.booming.extensions.plurals
+import com.mardous.booming.extensions.resources.surfaceColor
 import com.mardous.booming.extensions.resources.useAsIcon
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.ui.IFileCallback
 import com.mardous.booming.ui.component.base.AbsMultiSelectAdapter
 import com.mardous.booming.ui.component.base.MediaEntryViewHolder
 import com.mardous.booming.ui.component.menu.OnClickMenu
+import com.mardous.booming.ui.screen.player.PlayerViewModel
+import com.mardous.booming.util.Preferences
+import java.util.Collections
+import java.util.WeakHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import org.koin.androidx.viewmodel.ext.android.getViewModel
 
 class FileAdapter(
-    activity: FragmentActivity,
+    private val activity: FragmentActivity,
     files: List<FileSystemItem>,
     private val itemLayoutRes: Int,
     private var sortMode: FileSortMode,
@@ -65,6 +81,221 @@ class FileAdapter(
 
     init {
         setHasStableIds(true)
+    }
+
+    // Currently playing song indicator, self-contained in this
+    // adapter (same pattern as SongAdapter build #57, kept
+    // separate on purpose: the shared controller that replaced
+    // the Songs logic broke the Songs list indicator).
+    private var playingSongId: Long = -1L
+    private var isPlayingNow: Boolean = false
+    // Null while the new song's color scheme is still being
+    // generated: the row shows the default title color meanwhile.
+    // The previous song's color must never be reused here.
+    private var highlightColor: Int? = null
+    private var playingStateJob: Job? = null
+    private var fallbackColorJob: Job? = null
+    private var fallbackSongId: Long = -1L
+    private var fallbackAppliedSongId: Long = -1L
+    private var playingScope: CoroutineScope? = null
+    private val attachedRecyclerViews: MutableSet<RecyclerView> =
+        Collections.newSetFromMap(WeakHashMap())
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        attachedRecyclerViews.add(recyclerView)
+        if (playingStateJob?.isActive == true) {
+            scheduleFallbackColor(playingSongId)
+            updatePlayingRows(playingSongId, playingSongId)
+            return
+        }
+        val scope = recyclerView.findViewTreeLifecycleOwner()?.lifecycleScope
+            ?: activity.lifecycleScope
+        playingScope = scope
+        val playerViewModel = activity.getViewModel<PlayerViewModel>()
+        playingStateJob = scope.launch {
+            combine(
+                playerViewModel.currentSongFlow,
+                playerViewModel.isPlayingFlow,
+                playerViewModel.colorSchemeFlow
+            ) { song, isPlaying, scheme -> Triple(song, isPlaying, scheme) }
+                .collect { (song, isPlaying, scheme) ->
+                    var newColor = resolveHighlightColor(scheme, song.id)
+                    if (newColor == null && fallbackAppliedSongId == song.id) {
+                        newColor = FALLBACK_BLUE
+                    }
+                    if (song.id == playingSongId && isPlaying == isPlayingNow &&
+                        newColor == highlightColor
+                    ) {
+                        scheduleFallbackColor(song.id)
+                        return@collect
+                    }
+                    val oldId = playingSongId
+                    if (song.id != oldId) fallbackAppliedSongId = -1L
+                    playingSongId = song.id
+                    isPlayingNow = isPlaying
+                    highlightColor = newColor
+                    if (newColor != null && newColor != FALLBACK_BLUE) {
+                        fallbackAppliedSongId = -1L
+                    }
+                    scheduleFallbackColor(song.id)
+                    updatePlayingRows(oldId, playingSongId)
+                }
+        }
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        attachedRecyclerViews.remove(recyclerView)
+        if (attachedRecyclerViews.isEmpty()) {
+            playingStateJob?.cancel()
+            playingStateJob = null
+            fallbackColorJob?.cancel()
+            fallbackColorJob = null
+            fallbackSongId = -1L
+            playingScope = null
+        }
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+
+    /**
+     * If the scheme never arrives for this song, fall back to
+     * blue instead of leaving the title in the default color
+     * forever. Armed once per song.
+     */
+    private fun scheduleFallbackColor(songId: Long) {
+        if (highlightColor != null || songId == -1L ||
+            fallbackAppliedSongId == songId
+        ) return
+        if (fallbackColorJob?.isActive == true && fallbackSongId == songId) return
+        fallbackColorJob?.cancel()
+        fallbackSongId = songId
+        val scope = playingScope ?: activity.lifecycleScope
+        fallbackColorJob = scope.launch {
+            delay(FALLBACK_COLOR_DELAY_MS)
+            if (playingSongId == songId && highlightColor == null) {
+                highlightColor = FALLBACK_BLUE
+                fallbackAppliedSongId = songId
+                updatePlayingRows(songId, songId)
+            }
+        }
+    }
+
+    /**
+     * Update visible song rows directly on their holders (a
+     * notifyItemChanged would run the change crossfade and draw
+     * the old-colored title over the new one). Matching rows
+     * that are not visible get a payload notify so a cached
+     * holder cannot scroll back in with stale color/EQ.
+     */
+    private fun updatePlayingRows(oldId: Long, newId: Long) {
+        val computing = attachedRecyclerViews.firstOrNull { it.isComputingLayout }
+        if (computing != null) {
+            computing.post { updatePlayingRows(oldId, newId) }
+            return
+        }
+        val visiblePositions = mutableSetOf<Int>()
+        for (recyclerView in attachedRecyclerViews.toList()) {
+            for (i in 0 until recyclerView.childCount) {
+                val child = recyclerView.getChildAt(i)
+                if (child.layoutParams !is RecyclerView.LayoutParams) continue
+                val holder = try {
+                    recyclerView.getChildViewHolder(child)
+                } catch (e: ClassCastException) {
+                    continue
+                } as? ViewHolder ?: continue
+                if (holder.bindingAdapter !== this) continue
+                val position = holder.bindingAdapterPosition
+                if (position == RecyclerView.NO_POSITION) continue
+                visiblePositions.add(position)
+                val song = files.getOrNull(position) as? Song ?: continue
+                if (song.id == oldId || song.id == newId) {
+                    bindPlayingIndicator(holder, song, isChecked(song))
+                }
+            }
+        }
+        files.forEachIndexed { index, item ->
+            if (item is Song && (item.id == oldId || item.id == newId) &&
+                index !in visiblePositions
+            ) {
+                notifyItemChanged(index, PAYLOAD_PLAYING_STATE)
+            }
+        }
+    }
+
+    /**
+     * Highlight color follows the player color mode: Material
+     * You (and Enhanced) uses the Material You primary color,
+     * Vibrant (and Enhanced) uses the player title color, every
+     * other mode uses blue. Null means this song's scheme is
+     * not ready yet; never returns the previous song's color.
+     */
+    private fun resolveHighlightColor(scheme: PlayerColorScheme, songId: Long): Int? {
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        val raw = when (preferredMode) {
+            PlayerColorScheme.Mode.MaterialYou,
+            PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+            PlayerColorScheme.Mode.VibrantColor,
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+            else -> return FALLBACK_BLUE
+        }
+        if (scheme.mode != preferredMode || scheme.songId != songId) return null
+        val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
+        if (!usable) return FALLBACK_BLUE
+        val background = activity.surfaceColor()
+        var adjusted = raw
+        var steps = 0
+        while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
+            adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
+                ColorUtils.blendARGB(adjusted, 0xFF000000.toInt(), 0.25f)
+            } else {
+                ColorUtils.blendARGB(adjusted, 0xFFFFFFFF.toInt(), 0.25f)
+            }
+            steps++
+        }
+        return adjusted
+    }
+
+    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
+        val isCurrentSong = song.id != -1L && song.id == playingSongId
+        val color = if (isCurrentSong) highlightColor else null
+        val titleColor = color ?: holder.defaultTitleColor
+        titleColor?.let { holder.title?.setTextColor(it) }
+        holder.playingEq?.apply {
+            isVisible = isCurrentSong && !isChecked
+            contentDescription = when {
+                !isCurrentSong -> null
+                isPlayingNow -> "Now playing"
+                else -> "Paused"
+            }
+            if (isCurrentSong) {
+                setBarsColor(color ?: holder.defaultTitleColor ?: FALLBACK_BLUE)
+                isAnimating = isPlayingNow
+            } else {
+                isAnimating = false
+            }
+        }
+    }
+
+    private fun clearPlayingIndicator(holder: ViewHolder) {
+        holder.defaultTitleColor?.let { holder.title?.setTextColor(it) }
+        holder.playingEq?.apply {
+            isVisible = false
+            isAnimating = false
+            contentDescription = null
+        }
+    }
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains(PAYLOAD_PLAYING_STATE)) {
+            val song = files.getOrNull(position) as? Song
+            if (song != null) {
+                bindPlayingIndicator(holder, song, isChecked(song))
+                return
+            }
+        }
+        super.onBindViewHolder(holder, position, payloads)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -83,6 +314,11 @@ class FileAdapter(
         holder.menu?.isGone = isChecked || getItemViewType(position) == VIEW_TYPE_OTHER
         holder.title?.text = getFileTitle(file)
         holder.text?.text = getFileText(holder, file)
+        if (file is Song) {
+            bindPlayingIndicator(holder, file, isChecked)
+        } else {
+            clearPlayingIndicator(holder)
+        }
         if (getItemViewType(position) == VIEW_TYPE_SONG) {
             holder.image?.load(file) {
                 placeholderDrawableRes(holder.itemView.context, DEFAULT_SONG_IMAGE)
@@ -214,6 +450,10 @@ class FileAdapter(
     }
 
     companion object {
+        // Fallback blue (#55B7FE), same as the Songs list
+        private const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
+        private const val PAYLOAD_PLAYING_STATE = "playing_state"
+        private const val FALLBACK_COLOR_DELAY_MS = 1500L
         const val VIEW_TYPE_OTHER = 0
         const val VIEW_TYPE_FOLDER = 1
         const val VIEW_TYPE_SONG = 2
