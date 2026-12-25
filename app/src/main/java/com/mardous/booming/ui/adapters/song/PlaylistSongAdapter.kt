@@ -66,10 +66,9 @@ class PlaylistSongAdapter(
         holder.dragView?.isGone = isLockDrag
     }
 
-    // getItemId is inherited from SongAdapter: its
-    // occurrence-aware stable ID keeps duplicate copies of the
-    // same song in one playlist from sharing a stable ID (the
-    // drag wrapper delegates getItemId to this adapter).
+    override fun getItemId(position: Int): Long {
+        return dataSet[position].id
+    }
 
     override fun onCheckCanStartDrag(holder: ViewHolder, position: Int, x: Int, y: Int): Boolean {
         if (isLockDrag || isInQuickSelectMode) {

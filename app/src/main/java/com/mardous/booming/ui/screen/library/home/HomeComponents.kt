@@ -73,8 +73,6 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,11 +186,6 @@ fun SuggestionSection(
     currentAlbumId: Long,
     songTitleColor: Int?,
     albumTitleColor: Int?,
-    // Accessibility state (Now playing/Paused/Buffering) for
-    // the current song/album title; null when nothing is
-    // current or the queue ended. Color alone must not be
-    // the only signal.
-    currentSongStateDescription: String?,
     onSongItemClick: (List<Song>, Int) -> Unit,
     onItemClick: (Any) -> Unit,
     onPlayAlbumClick: (Album) -> Unit,
@@ -262,8 +255,6 @@ fun SuggestionSection(
                 albums = suggestion.items.filterIsInstance<Album>(),
                 currentAlbumId = currentAlbumId,
                 albumTitleColor = albumTitleColor,
-                currentSongStateDescription =
-                currentSongStateDescription,
                 onAlbumClick = { onItemClick(it) },
                 onPlayClick = { onPlayAlbumClick(it) }
             )
@@ -284,8 +275,6 @@ fun SuggestionSection(
                         songs = suggestion.items.filterIsInstance<Song>(),
                         currentSongId = currentSongId,
                         songTitleColor = songTitleColor,
-                        currentSongStateDescription =
-                        currentSongStateDescription,
                         onItemClick = onSongItemClick,
                         onShuffleClick = onShuffleClick
                     )
@@ -303,8 +292,6 @@ fun SuggestionSection(
                     songs = suggestion.items.filterIsInstance<Song>(),
                     currentSongId = currentSongId,
                     songTitleColor = songTitleColor,
-                    currentSongStateDescription =
-                    currentSongStateDescription,
                     onItemClick = onSongItemClick
                 )
             }
@@ -319,7 +306,6 @@ private fun AlbumCarousel(
     albums: List<Album>,
     currentAlbumId: Long,
     albumTitleColor: Int?,
-    currentSongStateDescription: String?,
     onAlbumClick: (Album) -> Unit,
     onPlayClick: (Album) -> Unit
 ) {
@@ -341,11 +327,6 @@ private fun AlbumCarousel(
             isCurrentItem = index == carouselState.currentItem,
             isCurrentAlbum = album.id == currentAlbumId,
             titleColor = albumTitleColor,
-            stateDescription = if (album.id == currentAlbumId) {
-                currentSongStateDescription
-            } else {
-                null
-            },
             onClick = { onAlbumClick(album) },
             onPlayClick = { onPlayClick(album) },
             modifier = Modifier
@@ -362,7 +343,6 @@ private fun AlbumCarouselItem(
     isCurrentItem: Boolean,
     isCurrentAlbum: Boolean,
     titleColor: Int?,
-    stateDescription: String?,
     onClick: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -390,24 +370,8 @@ private fun AlbumCarouselItem(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(
-                                    // Stronger scrim than the
-                                    // old Transparent -> 0.8
-                                    // ramp: the album name sits
-                                    // ~2/3 down, where the old
-                                    // gradient was only ~0.53
-                                    // alpha and a bright cover
-                                    // washed the colored name
-                                    // out. This ramp is ~0.68
-                                    // at the name and 0.9 at
-                                    // the bottom, matching the
-                                    // effective background the
-                                    // name color is contrast-
-                                    // adjusted against in
-                                    // HomeScreen.
                                     Brush.verticalGradient(
-                                        0f to Color.Transparent,
-                                        0.4f to Color.Black.copy(alpha = 0.5f),
-                                        1f to Color.Black.copy(alpha = 0.9f)
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
                                     )
                                 )
                         )
@@ -422,14 +386,6 @@ private fun AlbumCarouselItem(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = album.name,
-                                    modifier = if (stateDescription != null) {
-                                        Modifier.semantics {
-                                            this.stateDescription =
-                                                stateDescription
-                                        }
-                                    } else {
-                                        Modifier
-                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     // Current album's name in the
                                     // Home title color (theme
@@ -474,7 +430,6 @@ private fun ForYouHorizontalGrid(
     songs: List<Song>,
     currentSongId: Long,
     songTitleColor: Int?,
-    currentSongStateDescription: String?,
     onItemClick: (List<Song>, Int) -> Unit,
     onShuffleClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -500,11 +455,6 @@ private fun ForYouHorizontalGrid(
                 song = song,
                 isCurrentSong = song.id == currentSongId,
                 titleColor = songTitleColor,
-                stateDescription = if (song.id == currentSongId) {
-                    currentSongStateDescription
-                } else {
-                    null
-                },
                 modifier = Modifier.width(200.dp)
             )
         }
@@ -678,7 +628,6 @@ private fun ForgottenTracksGrid(
     songs: List<Song>,
     currentSongId: Long,
     songTitleColor: Int?,
-    currentSongStateDescription: String?,
     onItemClick: (List<Song>, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -695,11 +644,6 @@ private fun ForgottenTracksGrid(
                 song = item,
                 isCurrentSong = item.id == currentSongId,
                 titleColor = songTitleColor,
-                stateDescription = if (item.id == currentSongId) {
-                    currentSongStateDescription
-                } else {
-                    null
-                },
                 modifier = Modifier.width(200.dp)
             )
         }
@@ -712,7 +656,6 @@ private fun HorizontalGridItem(
     song: Song,
     isCurrentSong: Boolean,
     titleColor: Int?,
-    stateDescription: String?,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -737,13 +680,6 @@ private fun HorizontalGridItem(
             Column {
                 Text(
                     text = song.title,
-                    modifier = if (stateDescription != null) {
-                        Modifier.semantics {
-                            this.stateDescription = stateDescription
-                        }
-                    } else {
-                        Modifier
-                    },
                     style = MaterialTheme.typography.bodyMedium,
                     // Current song's title in the Home title
                     // color (theme color, or blue in other

@@ -45,22 +45,8 @@ open class MediaEntryViewHolder(itemView: View) : RecyclerView.ViewHolder(itemVi
     /** Title color from the layout, captured before any bind so the
      * playing-song highlight can be removed cleanly on recycle. */
     val defaultTitleColor: Int? = title?.currentTextColor
-    /** Palette title/background colors once the cover palette has
-     * been applied (ColoredCard); null until then and reset on
-     * rebind. The playing indicator restores/adjusts against
-     * these instead of the layout default. */
-    var palettePrimaryTextColor: Int? = null
-    var paletteBackgroundColor: Int? = null
-    /** Id of the item this holder is currently bound to, so async
-     * palette results for a previous item are not applied after
-     * the holder is recycled. -1 = not tracked by the adapter. */
-    var boundItemId: Long = -1L
 
     init {
-        // The EQ is decoration; the playing state is announced
-        // on the row itself, not as a separate TalkBack stop.
-        playingEq?.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO
         itemView.setOnLongClickListener(this)
         itemView.setOnClickListener(this)
     }

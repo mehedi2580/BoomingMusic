@@ -68,7 +68,6 @@
         android:id="@+id/playing_eq"
         android:layout_width="22dp"
         android:layout_height="18dp"
-        android:importantForAccessibility="no"
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toStartOf="@+id/menu"

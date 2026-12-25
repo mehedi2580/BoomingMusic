@@ -7,7 +7,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.provider.Settings
 import android.util.AttributeSet
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -41,13 +40,6 @@ class PlayingEqBarsView @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
     private val rect = RectF()
-
-    init {
-        // Decorative: the row itself carries the playing state for
-        // TalkBack (adapters set it there), so the bars must not be
-        // a separate accessibility stop of their own.
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
 
     private var phase = 0f
     private var phaseAnimator: ValueAnimator? = null
@@ -86,39 +78,14 @@ class PlayingEqBarsView @JvmOverloads constructor(
         }
     }
 
-    // Respect the system "remove animations" setting (animator
-    // duration scale 0), like MusicSlider's squiggly wave: snap to
-    // full/small bars instead of animating. Checked on every
-    // updateAnimator() (bind, attach, visibility), so toggling the
-    // setting applies from the next bind/return at the latest.
-    private fun isReduceMotionEnabled(): Boolean =
-        !isInEditMode && Settings.Global.getFloat(
-            context.contentResolver,
-            Settings.Global.ANIMATOR_DURATION_SCALE,
-            1f
-        ) == 0f
-
     private fun updateAnimator() {
-        if (!isAttachedToWindow || !isShown) {
-            // Hidden/detached, including an ancestor gone/invisible
-            // (covered screen, hidden container) while this view
-            // itself stays VISIBLE: cancel everything and snap to
-            // the target, so a recycled or re-shown row never
-            // paints bars frozen at a mid-animation height, and no
-            // animator keeps running off-screen.
+        if (!isAttachedToWindow || visibility != VISIBLE) {
+            // Hidden/detached: cancel everything and snap to the
+            // target, so a recycled or re-shown row never paints
+            // bars frozen at a mid-animation height.
             stopAnimators()
             activity = if (isAnimating) 1f else 0f
             activityTarget = activity
-            return
-        }
-        if (isReduceMotionEnabled()) {
-            // Reduced motion: no phase/activity animation at all,
-            // just the settled full (playing) or small (paused)
-            // bars, snapped immediately.
-            stopAnimators()
-            activity = if (isAnimating) 1f else 0f
-            activityTarget = activity
-            invalidate()
             return
         }
         if (isAnimating) {
@@ -233,15 +200,6 @@ class PlayingEqBarsView @JvmOverloads constructor(
 
     override fun setVisibility(visibility: Int) {
         super.setVisibility(visibility)
-        updateAnimator()
-    }
-
-    override fun onVisibilityChanged(changedView: View, visibility: Int) {
-        super.onVisibilityChanged(changedView, visibility)
-        // An ancestor was hidden/shown (screen covered by a gone
-        // container, fragment view toggled): stop off-screen,
-        // resume on return if still playing. Adapters also
-        // re-bind on return, which re-checks via isAnimating.
         updateAnimator()
     }
 

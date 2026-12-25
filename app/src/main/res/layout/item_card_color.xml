@@ -42,18 +42,6 @@
                 app:backgroundTint="@color/alpha_surface_container"
                 app:iconTint="?colorOnSurface"
                 app:icon="@drawable/ic_play_24dp" />
-            <com.mardous.booming.ui.component.views.PlayingEqBarsView
-                android:id="@+id/playing_eq"
-                android:layout_width="28dp"
-                android:layout_height="24dp"
-                android:layout_gravity="bottom|start"
-                android:layout_margin="4dp"
-                android:background="@color/alpha_surface_container"
-                android:importantForAccessibility="no"
-                android:padding="3dp"
-                android:visibility="gone"
-                tools:visibility="visible" />
-
 
         </com.mardous.booming.ui.component.views.WidthFitSquareLayout>
 
