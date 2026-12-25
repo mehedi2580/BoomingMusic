@@ -41,5 +41,6 @@
         android:background="@color/alpha_surface_container"
         android:importantForAccessibility="no"
         android:padding="3dp"
-        android:visibility="invisible" />
+        android:visibility="gone"
+        tools:visibility="visible" />
 </com.mardous.booming.ui.component.views.WidthFitSquareLayout>

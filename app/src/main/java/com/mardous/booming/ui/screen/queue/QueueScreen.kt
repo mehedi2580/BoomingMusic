@@ -18,6 +18,7 @@
 package com.mardous.booming.ui.screen.queue
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -82,12 +83,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.preference.PreferenceManager
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import coil3.toBitmap
 import com.mardous.booming.R
 import com.mardous.booming.core.palette.PaletteProcessor
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.systemContrast
 import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.core.model.theme.NowPlayingScreen
 import com.mardous.booming.data.model.QueueSong
@@ -112,11 +116,15 @@ import com.mardous.booming.ui.component.compose.menu.MenuDefaults
 import com.mardous.booming.ui.component.compose.menu.MenuItem
 import com.mardous.booming.ui.component.compose.menu.OverflowMenu
 import com.mardous.booming.ui.screen.player.PlayerViewModel
+import com.mardous.booming.util.IGNORE_MEDIA_STORE
 import com.mardous.booming.util.LOCKED_QUEUE
 import com.mardous.booming.util.MATERIAL_YOU
 import com.mardous.booming.util.NOW_PLAYING_SCREEN
 import com.mardous.booming.util.Preferences
+import com.mardous.booming.util.USE_FOLDER_ART
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
@@ -128,6 +136,7 @@ import my.nanihadesuka.compose.ScrollbarSettings
 import org.koin.compose.viewmodel.koinActivityViewModel
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 @SuppressLint("LocalContextGetResourceValueCall")
@@ -179,6 +188,21 @@ fun QueueScreen(
     val highlightColorCache = remember {
         mutableMapOf<List<Any>, Int>()
     }
+    // Cover hash per cache key, Queue's own copy: if the
+    // cover art changes while Song.rawDateModified stays the
+    // same, the key above does not change either, so a cached
+    // color alone must not skip validation forever. Visible
+    // rows validate once per Queue entry (this composition),
+    // and the current song revalidates when it changes; a
+    // differing hash recomputes the color from the fresh
+    // cover. Scheme-inserted colors have no hash and are
+    // never marked validated.
+    val coverHashes = remember {
+        mutableMapOf<List<Any>, Long>()
+    }
+    val validatedKeys = remember {
+        mutableSetOf<List<Any>>()
+    }
     // In-flight precompute jobs by cache key, so stale work
     // (mode/background changed, scrolled out of range, queue
     // changed) can be cancelled instead of sitting ahead of
@@ -228,10 +252,25 @@ fun QueueScreen(
         MATERIAL_YOU, Preferences.isMaterialYouTheme
     )
     val nightMode = context.isNightMode
+    // Cover-source preferences + system contrast feed the
+    // palette/dynamic scheme a color is derived from, so
+    // they belong in the key like in the lists/Mini/Home:
+    // without them a validated color from the old cover
+    // source (or old contrast) blocked the new scheme color
+    // for the rest of this Queue entry.
+    val ignoreMediaStore by sharedPreferences.observeKeyAsState(
+        IGNORE_MEDIA_STORE, true
+    )
+    val useFolderArt by sharedPreferences.observeKeyAsState(
+        USE_FOLDER_ART, false
+    )
+    val contrastBucket = (context.systemContrast * 10).roundToInt()
     val highlightCacheKey = listOf<Any>(
         currentSong.id, preferredFamily, indicatorBackground,
-        currentSong.rawDateModified, nightMode, materialYouTheme
+        currentSong.rawDateModified, nightMode, materialYouTheme,
+        ignoreMediaStore, useFolderArt, contrastBucket
     )
+    val latestHighlightCacheKey by rememberUpdatedState(highlightCacheKey)
     val resolvedHighlightColor = if (indicatorActive) {
         resolveQueueHighlightColor(
             colorScheme, currentSong.id, preferredMode, indicatorBackground
@@ -244,26 +283,55 @@ fun QueueScreen(
     // never the entry being inserted (clear-all wiped every
     // precomputed neighbour color and brought the pending
     // default back).
-    fun putHighlightColor(key: List<Any>, color: Int) {
-        if (key !in highlightColorCache) {
-            while (highlightColorCache.size >= 128) {
-                val evictKey = highlightColorCache.keys.firstOrNull {
-                    it.firstOrNull() != latestCurrentSongId && it != key
-                } ?: break
-                highlightColorCache.remove(evictKey)
-            }
-            if (highlightColorCache.size >= 128 &&
-                key.firstOrNull() != latestCurrentSongId
-            ) {
-                return
-            }
+    fun putHighlightColor(
+        key: List<Any>,
+        color: Int,
+        coverHash: Long? = null
+    ): Boolean {
+        highlightColorCache.remove(key)
+        while (highlightColorCache.size >= 128) {
+            // Strict cap: prefer evicting a non-current entry,
+            // but if every entry belongs to the current song
+            // the oldest variant still goes instead of letting
+            // the cache grow past the cap.
+            val evictKey = highlightColorCache.keys.firstOrNull {
+                it.firstOrNull() != latestCurrentSongId && it != key
+            } ?: highlightColorCache.keys.firstOrNull { it != key }
+                ?: break
+            highlightColorCache.remove(evictKey)
+            // Eviction drops the hash/validated mark too:
+            // a hash without its color (or a validated
+            // mark without either) must not linger.
+            coverHashes.remove(evictKey)
+            validatedKeys.remove(evictKey)
+            precomputeFailedKeys.remove(evictKey)
         }
         highlightColorCache[key] = color
+        if (coverHash != null) {
+            coverHashes[key] = coverHash
+            validatedKeys += key
+        } else {
+            // Scheme insertion breaks any earlier hash
+            // association: a later validation must not keep
+            // this color just because its fresh hash matches
+            // the hash stored for a previous color.
+            coverHashes.remove(key)
+            validatedKeys.remove(key)
+        }
+        return true
     }
     LaunchedEffect(highlightCacheKey, resolvedHighlightColor) {
         if (resolvedHighlightColor != null &&
             queueColorFamily(colorScheme.mode) == preferredFamily &&
-            colorScheme.songId == currentSong.id
+            colorScheme.songId == currentSong.id &&
+            // A hash-validated color wins over a later scheme
+            // color: the scheme may have been generated from
+            // the cover before it changed (same
+            // rawDateModified), while validation hashed the
+            // actual current cover. Scheme colors carry no
+            // hash, so they are stored only when the key is
+            // not validated, and never marked validated.
+            highlightCacheKey !in validatedKeys
         ) {
             putHighlightColor(highlightCacheKey, resolvedHighlightColor)
         }
@@ -285,8 +353,16 @@ fun QueueScreen(
         mutableStateOf<Pair<Long, Int?>?>(null)
     }
     val computedHighlight: Pair<Long, Int?>? = if (indicatorActive) {
-        currentSong.id to (resolvedHighlightColor
-            ?: highlightColorCache[highlightCacheKey])
+        currentSong.id to if (highlightCacheKey in validatedKeys) {
+            // Prefer the hash-validated cache over a possibly
+            // stale scheme color (see the store guard above);
+            // the scheme color must not paint over it either.
+            highlightColorCache[highlightCacheKey]
+                ?: resolvedHighlightColor
+        } else {
+            resolvedHighlightColor
+                ?: highlightColorCache[highlightCacheKey]
+        }
     } else {
         null
     }
@@ -353,8 +429,141 @@ fun QueueScreen(
     // the Songs logic broke the Songs indicator while Search and
     // Queue kept working.
     val latestDisplayedQueue by rememberUpdatedState(displayedQueue)
-    val latestPreferredFamily by rememberUpdatedState(preferredFamily)
-    val latestIndicatorBackground by rememberUpdatedState(indicatorBackground)
+    // One precompute/validation job, Queue's own code. A
+    // cached color alone does not skip it: only a key already
+    // hash-validated in this Queue entry skips, unless forced
+    // (the current song revalidates when it changes, even if
+    // it validated as a neighbour earlier in this entry).
+    // Failed covers are remembered for this entry so settled
+    // scrolling does not reload them on every pass; forcing
+    // (song change) retries.
+    fun launchQueuePrecompute(
+        song: Song,
+        cacheKey: List<Any>,
+        forceValidation: Boolean = false
+    ) {
+        if (song.id == -1L) return
+        if (forceValidation) {
+            precomputeFailedKeys.remove(cacheKey)
+            // Replace an in-flight neighbour job: it started
+            // before this song became current, so it may
+            // predate the cover edit being caught. Its
+            // completion is identity-checked below and cannot
+            // cache/paint/mark from the stale load.
+            precomputeJobs.remove(cacheKey)?.cancel()
+        } else if (cacheKey in validatedKeys ||
+            cacheKey in precomputeFailedKeys ||
+            cacheKey in precomputeJobs
+        ) {
+            return
+        }
+        // Cap tracked work; the next settle / song change
+        // schedules whatever is still missing. Forced
+        // current-song validation is exempt so a full queue
+        // of neighbour jobs cannot block it.
+        if (!forceValidation && precomputeJobs.size >= 32) return
+        val jobFamily = preferredFamily
+        val jobBackground = indicatorBackground
+        // LAZY + assign-then-start: the body could otherwise
+        // finish before the job is registered, and its
+        // identity-checked finally would leave a completed
+        // job in the map blocking later validation.
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = precomputeSemaphore.withPermit {
+                    computeQueueHighlightColor(
+                        context, song, jobFamily, jobBackground
+                    )
+                }
+                // Replaced/cancelled job: cancellation does not
+                // throw until the next suspension point, so a
+                // stale load finishing here must not cache,
+                // mark validated/failed, or repaint.
+                if (precomputeJobs[cacheKey] !==
+                    currentCoroutineContext()[Job]
+                ) {
+                    return@launch
+                }
+                if (result != null) {
+                    val (color, coverHash) = result
+                    val previousHash = coverHashes[cacheKey]
+                    if (previousHash == coverHash &&
+                        cacheKey in highlightColorCache
+                    ) {
+                        // Same cover: keep the cached color,
+                        // mark validated, no repaint churn.
+                        validatedKeys += cacheKey
+                    } else if (putHighlightColor(cacheKey, color, coverHash)) {
+                        // First hash, or the cover changed
+                        // under the same rawDateModified:
+                        // the fresh color replaces the cache.
+                        coverHashes[cacheKey] = coverHash
+                        validatedKeys += cacheKey
+                        // If this is the current song, paint
+                        // now when the row still shows the
+                        // pending default or a stale color;
+                        // only that row reads the state, so
+                        // this does not recompose the screen.
+                        if (song.id == latestCurrentSongId &&
+                            cacheKey == latestHighlightCacheKey
+                        ) {
+                            val current = Snapshot
+                                .withoutReadObservation {
+                                    highlightColorState.value
+                                }
+                            if (current?.first == song.id &&
+                                current.second != color
+                            ) {
+                                highlightColorState.value =
+                                    song.id to color
+                            }
+                        }
+                    }
+                } else {
+                    // Failed cover: no error color is cached
+                    // and no validated mark is kept, so the
+                    // next entry / song change retries. The
+                    // hash stays: a later success with the
+                    // same hash keeps the then-cached color.
+                    validatedKeys.remove(cacheKey)
+                    if (precomputeFailedKeys.size > 256) {
+                        precomputeFailedKeys.clear()
+                    }
+                    precomputeFailedKeys += cacheKey
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Best-effort: the pending default color
+                // and the scheme color still apply.
+            } finally {
+                // Do not drop a newer job tracked under
+                // the same key (this job is still
+                // "active" while its finally runs, so
+                // compare identity, not isActive).
+                if (precomputeJobs[cacheKey] ===
+                    coroutineContext[Job]
+                ) {
+                    precomputeJobs.remove(cacheKey)
+                }
+            }
+        }
+        precomputeJobs[cacheKey] = job
+        job.start()
+    }
+    // Revalidate the current song on entry and whenever it
+    // changes (highlightCacheKey carries id, family,
+    // background and cover version): its cover may have
+    // changed under the same rawDateModified since it last
+    // validated as a neighbour. Other modes paint exact
+    // blue and need no validation.
+    LaunchedEffect(highlightCacheKey) {
+        if (isQueueThemeFamily(preferredFamily)) {
+            launchQueuePrecompute(
+                currentSong, highlightCacheKey, forceValidation = true
+            )
+        }
+    }
     // Driven from snapshotFlow, not composition: reading the
     // visible indices (or a cache version) while composing
     // recomposed the whole screen on every scroll settle and
@@ -367,7 +576,8 @@ fun QueueScreen(
     // restart the debounce.
     LaunchedEffect(
         listState, playQueue, preferredFamily,
-        indicatorBackground, nightMode, materialYouTheme
+        indicatorBackground, nightMode, materialYouTheme,
+        ignoreMediaStore, useFolderArt, contrastBucket
     ) {
         // Other modes paint exact blue as their final color,
         // so there is nothing to precompute for them; cancel
@@ -395,10 +605,16 @@ fun QueueScreen(
                 if (song.id == -1L || !seenIds.add(song.id)) continue
                 val cacheKey = listOf<Any>(
                     song.id, preferredFamily, indicatorBackground,
-                    song.rawDateModified, nightMode, materialYouTheme
+                    song.rawDateModified, nightMode, materialYouTheme,
+                    ignoreMediaStore, useFolderArt, contrastBucket
                 )
                 desiredKeys += cacheKey
-                if (cacheKey in highlightColorCache ||
+                // A cached color alone does not skip: only a
+                // key already hash-validated in this Queue
+                // entry (or failed / in flight) skips, so a
+                // cover changed under the same
+                // rawDateModified is caught on entry.
+                if (cacheKey in validatedKeys ||
                     cacheKey in precomputeFailedKeys ||
                     cacheKey in precomputeJobs
                 ) {
@@ -412,72 +628,13 @@ fun QueueScreen(
             // current mode/background is kept even when it is
             // scrolled out of view.
             val staleKeys = precomputeJobs.keys.filter { key ->
-                key !in desiredKeys && !(
-                    key.firstOrNull() == latestCurrentSongId &&
-                        key.getOrNull(1) == preferredFamily &&
-                        key.getOrNull(2) == indicatorBackground
-                    )
+                key !in desiredKeys && key != latestHighlightCacheKey
             }
             staleKeys.forEach { key ->
                 precomputeJobs.remove(key)?.cancel()
             }
             for ((cacheKey, song) in toLaunch) {
-                // Cap tracked work; the next settle schedules
-                // whatever is still missing.
-                if (precomputeJobs.size >= 32) break
-                val job = coroutineScope.launch {
-                    try {
-                        val color = precomputeSemaphore.withPermit {
-                            computeQueueHighlightColor(
-                                context, song, preferredFamily,
-                                indicatorBackground
-                            )
-                        }
-                        if (color != null) {
-                            putHighlightColor(cacheKey, color)
-                            // If this is the current song still
-                            // showing the pending default, paint
-                            // now; only that row reads the state.
-                            if (song.id == latestCurrentSongId &&
-                                preferredFamily == latestPreferredFamily &&
-                                indicatorBackground ==
-                                latestIndicatorBackground
-                            ) {
-                                val current = Snapshot
-                                    .withoutReadObservation {
-                                        highlightColorState.value
-                                    }
-                                if (current?.first == song.id &&
-                                    current.second == null
-                                ) {
-                                    highlightColorState.value =
-                                        song.id to color
-                                }
-                            }
-                        } else {
-                            if (precomputeFailedKeys.size > 256) {
-                                precomputeFailedKeys.clear()
-                            }
-                            precomputeFailedKeys += cacheKey
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        // Best-effort: the pending default color
-                        // and the scheme color still apply.
-                    } finally {
-                        // Do not drop a newer job tracked under
-                        // the same key (this job is still
-                        // "active" while its finally runs, so
-                        // compare identity, not isActive).
-                        if (precomputeJobs[cacheKey] ===
-                            coroutineContext[Job]
-                        ) {
-                            precomputeJobs.remove(cacheKey)
-                        }
-                    }
-                }
-                precomputeJobs[cacheKey] = job
+                launchQueuePrecompute(song, cacheKey)
             }
         }
     }
@@ -1053,19 +1210,28 @@ private fun QueueItemMenu(
  * computed directly from the cover so it is ready before the
  * song is played: Vibrant uses the palette primary text color,
  * Material You uses the Monet primary seeded by the palette
- * vibrant color. A cover that fails to load returns null
- * (never cached). Kept
- * separate in this file, like each list adapter keeps its own.
+ * vibrant color. Returns the color with a hash of the
+ * decoded cover, so a cover changed under the same
+ * rawDateModified is detected. A cover that fails to load
+ * returns null (never cached). Kept separate in this file,
+ * like each list adapter keeps its own.
  */
 private suspend fun computeQueueHighlightColor(
     context: android.content.Context,
     song: Song,
     mode: PlayerColorScheme.Mode,
     background: Int
-): Int? {
+): Pair<Int, Long>? {
     val result = SingletonImageLoader.get(context).execute(
         ImageRequest.Builder(context)
             .data(song)
+            // Bypass Coil read caches (write the fresh result
+            // back): validation must hash the actual current
+            // cover, not a cached copy from before it changed
+            // under the same rawDateModified.
+            .memoryCachePolicy(CachePolicy.WRITE_ONLY)
+            .diskCachePolicy(CachePolicy.WRITE_ONLY)
+            .allowHardware(false)
             // The player extracts its palette from the
             // full-size cover; PaletteProcessor downscales
             // both to 64px internally, so a larger decode
@@ -1084,6 +1250,7 @@ private suspend fun computeQueueHighlightColor(
     if (result !is SuccessResult) return null
     val bitmap = result.image.toBitmap()
     if (bitmap.isRecycled) return null
+    val coverHash = queueCoverHash(bitmap) ?: return null
     val palette = PaletteProcessor.getPaletteColor(context, bitmap)
     // Generate the exact scheme the player would generate for
     // this palette and resolve through the same path, so the
@@ -1091,7 +1258,63 @@ private suspend fun computeQueueHighlightColor(
     // replaces it (no subtle shift on scheme arrival).
     val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
         .copy(songId = song.id)
-    return resolveQueueHighlightColor(scheme, song.id, mode, background)
+    val color = resolveQueueHighlightColor(
+        scheme, song.id, mode, background
+    ) ?: return null
+    return color to coverHash
+}
+
+/**
+ * Stable FNV-1a hash of the decoded cover (dimensions +
+ * sampled pixels), Queue's own copy. Null for a recycled
+ * or unreadable bitmap: the caller then caches nothing
+ * and retries on the next entry / song change.
+ */
+private fun queueCoverHash(bitmap: Bitmap): Long? {
+    if (bitmap.isRecycled) return null
+    val width = bitmap.width
+    val height = bitmap.height
+    if (width <= 0 || height <= 0) return null
+    // Hardware bitmaps cannot be read pixel by pixel.
+    val source = if (bitmap.config == Bitmap.Config.HARDWARE) {
+        bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+    } else {
+        bitmap
+    }
+    try {
+        var hash = -3750763034362895579L
+        fun mix(value: Int) {
+            var remaining = value
+            repeat(4) {
+                hash = hash xor (remaining and 0xFF).toLong()
+                hash *= 1099511628211L
+                remaining = remaining ushr 8
+            }
+        }
+        mix(width)
+        mix(height)
+        val stepX = maxOf(1, width / 32)
+        val stepY = maxOf(1, height / 32)
+        var y = 0
+        while (y < height) {
+            var x = 0
+            while (x < width) {
+                if (source.isRecycled) return null
+                mix(source.getPixel(x, y))
+                x += stepX
+            }
+            y += stepY
+        }
+        if (source.isRecycled) return null
+        mix(source.getPixel(width - 1, height - 1))
+        return hash
+    } catch (t: Throwable) {
+        return null
+    } finally {
+        if (source !== bitmap && !source.isRecycled) {
+            source.recycle()
+        }
+    }
 }
 
 // Queue title/EQ color helpers. Kept separate in this file,

@@ -19,6 +19,7 @@ package com.mardous.booming.ui.adapters
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.Menu
@@ -68,7 +69,9 @@ import java.util.Collections
 import java.util.WeakHashMap
 import kotlinx.coroutines.Job
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.SuccessResult
 import coil3.toBitmap
 import com.mardous.booming.core.palette.PaletteProcessor
@@ -137,6 +140,21 @@ class FileAdapter(
     // replaying a song paints its actual color immediately
     // instead of waiting for scheme generation again.
     private val highlightColorCache = mutableMapOf<HighlightCacheKey, Int>()
+    // Fresh-cover hash for the cached color under the same key.
+    // Song.rawDateModified can stay unchanged when only the cover
+    // art is edited externally, so the key alone cannot prove the
+    // cached color still matches the current cover.
+    private val highlightCoverHashes = mutableMapOf<HighlightCacheKey, Long>()
+    // Keys whose cached color was checked against a fresh cover
+    // load in this attach generation. Cleared on stopIndicator
+    // (window detach) and on mode/cover-source changes, so a
+    // cached color never skips validation forever.
+    private val validatedHighlightKeys = mutableSetOf<HighlightCacheKey>()
+    // Keys that must revalidate even though a previously validated
+    // color is still protecting the row from a possibly-stale
+    // scheme color (song became current / association changed
+    // while a validation load was in flight).
+    private val pendingHighlightKeys = mutableSetOf<HighlightCacheKey>()
     // Scope of the playing-state collector, reused to precompute
     // highlight colors for visible rows (see below).
     private var indicatorScope: kotlinx.coroutines.CoroutineScope? = null
@@ -157,6 +175,12 @@ class FileAdapter(
         val contrastBucket: Int,
         val ignoreMediaStore: Boolean,
         val useFolderArt: Boolean
+    )
+
+    private data class HighlightCoverResult(
+        val color: Int?,
+        val coverHash: Long?,
+        val coverUnchanged: Boolean
     )
     private val attachedRecyclerViews: MutableSet<RecyclerView> =
         Collections.newSetFromMap(WeakHashMap())
@@ -181,9 +205,17 @@ class FileAdapter(
                 // thread (e.g. backup restore); the refresh
                 // touches views, so always hop to main.
                 activity.runOnUiThread {
-                    // Cover source may make a failed cover load
-                    // succeed now.
+                    // Cover source / mode may make a failed cover
+                    // load succeed now, and colors validated under
+                    // the old mode/source must not skip validation
+                    // under the new one. Jobs started before the
+                    // switch must not mark a key validated after it.
                     precomputeFailedKeys.clear()
+                    validatedHighlightKeys.clear()
+                    pendingHighlightKeys.clear()
+                    precomputeJobs.values.forEach { it.cancel() }
+                    precomputeJobs.clear()
+                    precomputingKeys.clear()
                     refreshHighlightColorForModeChange()
                 }
             }
@@ -201,6 +233,40 @@ class FileAdapter(
                 PlayerColorScheme.Mode.VibrantColor
             else -> mode
         }
+
+    /** Material You / Vibrant and their Enhanced variants are the
+     * modes whose highlight color comes from the cover. Every
+     * other mode paints exact blue and needs no validation. */
+    private fun isThemeHighlightMode(mode: PlayerColorScheme.Mode): Boolean =
+        mode == PlayerColorScheme.Mode.MaterialYou ||
+            mode == PlayerColorScheme.Mode.MaterialYouEnhanced ||
+            mode == PlayerColorScheme.Mode.VibrantColor ||
+            mode == PlayerColorScheme.Mode.VibrantColorEnhanced
+
+    /** Cached color only counts as validated when the fresh-cover
+     * hash that produced it is still stored beside it. */
+    private fun validatedHighlightColor(key: HighlightCacheKey): Int? =
+        if (key in validatedHighlightKeys && key in highlightCoverHashes) {
+            highlightColorCache[key]
+        } else {
+            null
+        }
+
+    private fun addPendingHighlightKey(key: HighlightCacheKey) {
+        if (key in pendingHighlightKeys) return
+        while (pendingHighlightKeys.size >= HIGHLIGHT_CACHE_MAX) {
+            val oldest = pendingHighlightKeys.firstOrNull { it != key } ?: break
+            pendingHighlightKeys.remove(oldest)
+        }
+        pendingHighlightKeys.add(key)
+    }
+
+    private fun addPrecomputeFailedKey(key: HighlightCacheKey) {
+        if (precomputeFailedKeys.size >= HIGHLIGHT_CACHE_MAX) {
+            precomputeFailedKeys.clear()
+        }
+        precomputeFailedKeys.add(key)
+    }
 
     private fun highlightCacheKey(
         song: Song,
@@ -221,20 +287,39 @@ class FileAdapter(
             .getBoolean(USE_FOLDER_ART, false)
     )
 
-    /** Insert with a strict cap. Evicts oldest first, never the
-     * current song's entry and never the entry just inserted (the
-     * old evict-before-insert could drop the just-precomputed
-     * neighbour when several inserts raced the cap). Re-inserting
-     * moves the entry to the newest end. */
-    private fun putHighlightCache(key: HighlightCacheKey, color: Int) {
+    /** Insert with a strict cap. Evicts oldest first, protecting
+     * the current song and the entry just inserted; only when
+     * every cached entry belongs to the current song does the
+     * oldest non-inserted current-song variant go, so the cap
+     * itself is never exceeded. Re-inserting moves the entry to
+     * the newest end. Eviction also drops the victim's cover
+     * hash / validated mark. A non-null [coverHash] is a fresh
+     * validated insertion; a scheme insertion (null hash) breaks
+     * the hash association instead of inheriting it. */
+    private fun putHighlightCache(
+        key: HighlightCacheKey,
+        color: Int,
+        coverHash: Long? = null
+    ) {
         highlightColorCache.remove(key)
         while (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX) {
             val victim = highlightColorCache.keys.firstOrNull {
                 it.songId != playingSongId && it != key
-            } ?: break
+            } ?: highlightColorCache.keys.firstOrNull { it != key }
+                ?: break
             highlightColorCache.remove(victim)
+            highlightCoverHashes.remove(victim)
+            validatedHighlightKeys.remove(victim)
         }
         highlightColorCache[key] = color
+        if (coverHash != null) {
+            highlightCoverHashes[key] = coverHash
+            validatedHighlightKeys.add(key)
+            pendingHighlightKeys.remove(key)
+        } else {
+            highlightCoverHashes.remove(key)
+            validatedHighlightKeys.remove(key)
+        }
     }
 
     /** The single row that shows the indicator. Duplicate copies of
@@ -254,7 +339,12 @@ class FileAdapter(
         // structural timeline index: if this list holds exactly
         // the queue's songs, the structural index still names
         // the copy that was tapped.
-        if (songsInOrder.map { it.second.id }.sorted() ==
+        // Size guard first: sorting both lists on every
+        // emission is wasted work when this list cannot be
+        // the queue (the common case while playing from
+        // another screen).
+        if (songsInOrder.size == lastQueueIds.size &&
+            songsInOrder.map { it.second.id }.sorted() ==
             lastQueueIds.sorted()
         ) {
             songsInOrder.getOrNull(lastQueueIndex)?.let { (position, song) ->
@@ -318,17 +408,38 @@ class FileAdapter(
         val resolvedColor = resolveHighlightColor(
             scheme, song.id, preferredMode, background
         )
-        if (resolvedColor != null &&
+        val themeMode = isThemeHighlightMode(preferredMode)
+        // Becoming current (a new song, or play after pause)
+        // always revalidates against the fresh cover, so an
+        // external cover edit made while this screen was open is
+        // caught on play even when rawDateModified did not move.
+        // The pending mark forces the load without dropping the
+        // previous validated color's protection below; a failed
+        // key is cleared so a now-readable cover can retry.
+        val becomesCurrent = effectiveId != -1L &&
+            (effectiveId != playingSongId || (isPlaying && !isPlayingNow))
+        if (becomesCurrent && themeMode) {
+            addPendingHighlightKey(cacheKey)
+            precomputeFailedKeys.remove(cacheKey)
+        }
+        // A validated color wins over a later possibly-stale
+        // scheme color: the scheme neither overwrites the cache
+        // nor paints over the row. Without validation the scheme
+        // behaves exactly as before.
+        val validatedColor = validatedHighlightColor(cacheKey)
+        if (resolvedColor != null && validatedColor == null &&
             cacheMode(scheme.mode) == cacheMode(preferredMode) &&
             scheme.songId == song.id
         ) {
             putHighlightCache(cacheKey, resolvedColor)
         }
-        // Pending scheme: cached/precomputed real color, or null
-        // (default title/EQ color) — never blue interim in the
-        // theme modes, never the previous song's color. Other
-        // modes resolve to blue directly above, as final color.
-        val newColor = resolvedColor ?: highlightColorCache[cacheKey]
+        // Pending scheme: validated/cached/precomputed real
+        // color, or null (default title/EQ color) — never blue
+        // interim in the theme modes, never the previous song's
+        // color. Other modes resolve to blue directly above, as
+        // final color.
+        val newColor = validatedColor ?: resolvedColor
+            ?: highlightColorCache[cacheKey]
         val newPosition = if (ended) -1 else resolvePlayingPosition(song.id)
         if (effectiveId == playingSongId && isPlaying == isPlayingNow &&
             buffering == isBufferingNow && newColor == highlightColor &&
@@ -345,6 +456,20 @@ class FileAdapter(
         highlightColor = newColor
         if (repaint) {
             updatePlayingRows(oldId, playingSongId, oldPosition, playingPosition)
+        }
+        if (becomesCurrent && themeMode) {
+            val scope = indicatorScope
+            if (scope != null) {
+                // Force replaces any validation that started
+                // before this song became current; that load may
+                // predate the cover edit being caught.
+                precomputeHighlight(
+                    scope, song, preferredMode, background,
+                    forceValidation = true
+                )
+            } else {
+                scheduleHighlightPrecompute()
+            }
         }
     }
 
@@ -466,6 +591,12 @@ class FileAdapter(
         // its finally; without this its dedupe key would block
         // precompute for that song forever on a reused adapter.
         precomputingKeys.clear()
+        // New attach generation: cached colors must revalidate
+        // against the fresh cover, and failed covers may retry.
+        // Colors and hashes themselves stay for comparison.
+        validatedHighlightKeys.clear()
+        pendingHighlightKeys.clear()
+        precomputeFailedKeys.clear()
         if (modeListenerRegistered) {
             Preferences.unregisterOnSharedPreferenceChangeListener(
                 modeChangeListener
@@ -511,9 +642,12 @@ private fun refreshHighlightColorForModeChange() {
         // that mode family, or null (pending default) — never the
         // old mode's color. Other modes resolve to exact blue
         // directly, as their final color.
-        val newColor = resolveHighlightColor(
-            scheme, song.id, preferredMode, background
-        ) ?: highlightColorCache[cacheKey]
+        // Prefer the validated color over a possibly-stale
+        // scheme color, same as applyPlayingState.
+        val newColor = validatedHighlightColor(cacheKey)
+            ?: resolveHighlightColor(
+                scheme, song.id, preferredMode, background
+            ) ?: highlightColorCache[cacheKey]
         if (newColor != highlightColor) {
             highlightColor = newColor
             updatePlayingRows(
@@ -707,12 +841,8 @@ private fun precomputeVisibleHighlights() {
             Preferences.nowPlayingScreen
         )
         // Other modes paint exact blue as their final color, so
-        // there is nothing to precompute for them.
-        if (mode != PlayerColorScheme.Mode.MaterialYou &&
-            mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
-            mode != PlayerColorScheme.Mode.VibrantColor &&
-            mode != PlayerColorScheme.Mode.VibrantColorEnhanced
-        ) {
+        // there is nothing to precompute or validate for them.
+        if (!isThemeHighlightMode(mode)) {
             return
         }
         val background = activity.surfaceColor()
@@ -734,27 +864,45 @@ private fun precomputeVisibleHighlights() {
                 }
             }
         }
-        if (visiblePositions.isEmpty()) return
-        val from = (visiblePositions.min() - 2).coerceAtLeast(0)
-        val to = (visiblePositions.max() + 3)
-            .coerceAtMost(files.size - 1)
-        val wantedKeys = mutableSetOf<HighlightCacheKey>()
+        val targets = mutableListOf<Song>()
         val seenIds = mutableSetOf<Long>()
-        for (index in from..to) {
-            val song = files.getOrNull(index) as? Song ?: continue
-            if (!seenIds.add(song.id)) continue
-            wantedKeys.add(highlightCacheKey(song, mode, background))
+        // The current song is always a validation target, even
+        // off-screen or with no visible rows yet, and goes first
+        // so the job cap cannot starve it.
+        lastPlayingSong?.takeIf {
+            it.id != -1L && it.id == playingSongId
+        }?.let { currentSong ->
+            if (seenIds.add(currentSong.id)) targets.add(currentSong)
+        }
+        if (visiblePositions.isNotEmpty()) {
+            val from = (visiblePositions.min() - 2).coerceAtLeast(0)
+            val to = (visiblePositions.max() + 3)
+                .coerceAtMost(files.size - 1)
+            for (index in from..to) {
+                val song = files.getOrNull(index) as? Song ?: continue
+                if (seenIds.add(song.id)) targets.add(song)
+            }
+        }
+        if (targets.isEmpty()) return
+        val wantedKeys = targets
+            .map { highlightCacheKey(it, mode, background) }
+            .toMutableSet()
+        targets.forEach { song ->
             precomputeHighlight(scope, song, mode, background)
         }
         // Cancel stale work for rows no longer near the viewport
         // (fast scroll queued far more than could ever be used);
-        // the current song's job always survives.
+        // the current song's job always survives. A stale-cancelled
+        // pending revalidation is dropped with its job: an
+        // unvalidated key revalidates when visible again, a
+        // validated one when it next becomes current.
         val staleKeys = precomputeJobs.keys.filter { key ->
             key !in wantedKeys && key.songId != playingSongId
         }
         staleKeys.forEach { key ->
             precomputeJobs.remove(key)?.cancel()
             precomputingKeys.remove(key)
+            pendingHighlightKeys.remove(key)
         }
     }
 
@@ -762,70 +910,142 @@ private fun precomputeHighlight(
         scope: kotlinx.coroutines.CoroutineScope,
         song: Song,
         mode: PlayerColorScheme.Mode,
-        background: Int
+        background: Int,
+        forceValidation: Boolean = false
     ) {
         if (song.id == -1L) return
         val cacheKey = highlightCacheKey(song, mode, background)
-        if (cacheKey in highlightColorCache ||
-            cacheKey in precomputeFailedKeys ||
-            !precomputingKeys.add(cacheKey)
+        val pendingValidation = cacheKey in pendingHighlightKeys
+        // A cached color alone never skips validation: only a
+        // color validated against the fresh cover in this attach
+        // generation (and not pending revalidation) is skipped.
+        if (!forceValidation && !pendingValidation &&
+            validatedHighlightColor(cacheKey) != null
         ) {
             return
         }
+        if (!forceValidation && !pendingValidation &&
+            cacheKey in precomputeFailedKeys
+        ) {
+            return
+        }
+        val existingJob = precomputeJobs[cacheKey]
+        if (existingJob != null) {
+            if (!forceValidation) return
+            // The in-flight load started before the trigger that
+            // forced this validation, so it may predate the cover
+            // edit; replace it. Its completion is identity-checked
+            // below and cannot overwrite the fresh result.
+            existingJob.cancel()
+            precomputeJobs.remove(cacheKey)
+            precomputingKeys.remove(cacheKey)
+        }
+        if (!precomputingKeys.add(cacheKey)) {
+            if (!forceValidation) return
+            // Dedupe entry without a registered job (cancelled
+            // before dispatch): a forced validation must not be
+            // blocked by it forever.
+            precomputingKeys.remove(cacheKey)
+            if (!precomputingKeys.add(cacheKey)) return
+        }
         // Cap the queue: a long fling must not accumulate unbounded
-        // palette jobs behind the semaphore.
+        // palette jobs behind the semaphore. The current song is
+        // exempt so its validation always runs.
         if (precomputeJobs.size >= PRECOMPUTE_MAX_JOBS &&
             song.id != playingSongId
         ) {
             precomputingKeys.remove(cacheKey)
             return
         }
+        val expectedCoverHash = highlightCoverHashes[cacheKey]
+        val expectedColor = highlightColorCache[cacheKey]
         // LAZY + assign-then-start: the body could otherwise
         // finish (or throw) before the job is in the map, and
         // its identity-checked finally would leave the dedupe
         // key behind.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val color = precomputeSemaphore.withPermit {
-                    computeHighlightColor(song, mode, background)
+                val result = precomputeSemaphore.withPermit {
+                    computeHighlightColor(
+                        song, mode, background,
+                        expectedCoverHash, expectedColor
+                    )
                 }
-                if (color == null) {
-                    // Cover failed to load: do not cache an
-                    // error-palette color (it would stick even
-                    // after the cover becomes readable) and do
-                    // not retry on every settle. The scheme path
-                    // still colors the row when the song plays.
-                    if (precomputeFailedKeys.size >= HIGHLIGHT_CACHE_MAX) {
-                        precomputeFailedKeys.clear()
-                    }
-                    precomputeFailedKeys.add(cacheKey)
-                } else {
-                    putHighlightCache(cacheKey, color)
-                    // The song became current before its color was
-                    // ready and the row is showing the default
-                    // color (pending): repaint with the real
-                    // color right away instead of waiting for
-                    // the scheme.
-                    if (song.id == playingSongId &&
-                        highlightColor == null &&
-                        cacheMode(
-                            Preferences.getNowPlayingColorSchemeMode(
-                                Preferences.nowPlayingScreen
-                            )
-                        ) == cacheMode(mode)
-                    ) {
-                        highlightColor = color
-                        updatePlayingRows(
-                            song.id, song.id, playingPosition, playingPosition
-                        )
-                    }
+                // Replaced/cancelled job: a newer validation (or a
+                // detach) owns this key now; never cache, mark
+                // validated/failed, or repaint from the stale load.
+                if (precomputeJobs[cacheKey] !==
+                    currentCoroutineContext()[Job]
+                ) {
+                    return@launch
+                }
+                val coverHash = result.coverHash
+                val color = result.color
+                if (coverHash == null || color == null) {
+                    // Cover failed to load/hash: do not cache an
+                    // error-palette color and do not mark
+                    // validated. Retry is bounded to the next
+                    // attach generation, mode/cover-source change,
+                    // or this song becoming current. The scheme
+                    // path still colors the row when it plays.
+                    pendingHighlightKeys.remove(cacheKey)
+                    validatedHighlightKeys.remove(cacheKey)
+                    addPrecomputeFailedKey(cacheKey)
+                    return@launch
+                }
+                if (result.coverUnchanged &&
+                    (highlightCoverHashes[cacheKey] != coverHash ||
+                        highlightColorCache[cacheKey] != color)
+                ) {
+                    // The hash/color association changed while the
+                    // load ran (scheme insert, eviction), so the
+                    // skipped palette computation no longer proves
+                    // the cached color matches this cover. Requeue
+                    // once; the next load has no matching hash and
+                    // recomputes from the fresh bitmap.
+                    addPendingHighlightKey(cacheKey)
+                    precomputeFailedKeys.remove(cacheKey)
+                    scheduleHighlightPrecompute()
+                    return@launch
+                }
+                pendingHighlightKeys.remove(cacheKey)
+                precomputeFailedKeys.remove(cacheKey)
+                putHighlightCache(cacheKey, color, coverHash)
+                // Repaint the current row when the fresh color
+                // replaces a pending default or a different
+                // (stale/scheme) color. Same color = no churn.
+                // The key probe keeps a job from an old
+                // mode/background/environment from painting over
+                // the current one.
+                if (song.id == playingSongId &&
+                    (highlightColor == null || highlightColor != color) &&
+                    highlightCacheKey(
+                        song,
+                        Preferences.getNowPlayingColorSchemeMode(
+                            Preferences.nowPlayingScreen
+                        ),
+                        activity.surfaceColor()
+                    ) == cacheKey
+                ) {
+                    highlightColor = color
+                    updatePlayingRows(
+                        song.id, song.id, playingPosition, playingPosition
+                    )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                // Precompute is best-effort: the pending
-                // default color and the scheme color still
-                // apply as before.
+                // Precompute is best-effort: the pending default
+                // color and the scheme color still apply. A forced
+                // revalidation that throws drops the old validated
+                // protection and is bounded like a failed load.
+                if (precomputeJobs[cacheKey] ===
+                    currentCoroutineContext()[Job] &&
+                    pendingHighlightKeys.remove(cacheKey)
+                ) {
+                    validatedHighlightKeys.remove(cacheKey)
+                    addPrecomputeFailedKey(cacheKey)
+                }
             } finally {
                 // Identity-checked: a cancelled old job must
                 // not drop a newer job's dedupe entry.
@@ -844,33 +1064,46 @@ private fun precomputeHighlight(
     /**
      * The same highlight color [resolveHighlightColor] derives
      * from a generated scheme, computed directly from the cover
-     * so it is ready before the song is played: Vibrant uses the
-     * palette primary text color, Material You uses the Monet
-     * primary seeded by the palette vibrant color. A cover that
-     * fails to load uses the error palette, matching the scheme
-     * the player generates for a song without art.
-     */
-/**
-     * The same highlight color [resolveHighlightColor] derives
-     * from a generated scheme, computed directly from the cover
-     * so it is ready before the song is played. Null when the
-     * cover cannot be loaded: an error-palette color is never
-     * cached as if it were the song's real color.
+     * so it is ready before the song is played. The load bypasses
+     * Coil's memory/disk read caches (WRITE_ONLY still writes the
+     * fresh result back), so the hash below is of the actual
+     * current cover even when rawDateModified did not change.
+     * When the fresh hash matches the stored one, the cached
+     * color is kept and the palette work is skipped; otherwise
+     * the color is recomputed from this same fresh bitmap. Null
+     * color/hash when the cover cannot be loaded or hashed: an
+     * error-palette color is never cached as the real color.
      */
     private suspend fun computeHighlightColor(
         song: Song,
         mode: PlayerColorScheme.Mode,
-        background: Int
-    ): Int? {
+        background: Int,
+        expectedCoverHash: Long?,
+        expectedColor: Int?
+    ): HighlightCoverResult {
         val result = SingletonImageLoader.get(activity).execute(
             ImageRequest.Builder(activity)
                 .data(song)
                 .size(PRECOMPUTE_COVER_SIZE)
+                .memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                .diskCachePolicy(CachePolicy.WRITE_ONLY)
+                .allowHardware(false)
                 .build()
         )
-        if (result !is SuccessResult) return null
+        if (result !is SuccessResult) {
+            return HighlightCoverResult(null, null, false)
+        }
         val bitmap = result.image.toBitmap()
-        if (bitmap.isRecycled) return null
+        if (bitmap.isRecycled) {
+            return HighlightCoverResult(null, null, false)
+        }
+        val coverHash = coverBitmapHash(bitmap)
+            ?: return HighlightCoverResult(null, null, false)
+        if (expectedCoverHash != null && expectedColor != null &&
+            coverHash == expectedCoverHash
+        ) {
+            return HighlightCoverResult(expectedColor, coverHash, true)
+        }
         val palette = PaletteProcessor.getPaletteColor(activity, bitmap)
         // Generate the exact scheme the player would generate
         // for this palette and resolve through the same path, so
@@ -878,7 +1111,68 @@ private fun precomputeHighlight(
         // that replaces it (no subtle shift on scheme arrival).
         val scheme = PlayerColorScheme.autoColorScheme(activity, palette, mode)
             .copy(songId = song.id)
-        return resolveHighlightColor(scheme, song.id, mode, background)
+        val color = resolveHighlightColor(scheme, song.id, mode, background)
+            ?: return HighlightCoverResult(null, null, false)
+        return HighlightCoverResult(color, coverHash, false)
+    }
+
+    /** Stable FNV-1a hash of the decoded cover: dimensions plus a
+     * sampled pixel grid (edges included). Recycled bitmaps fail
+     * cleanly; hardware bitmaps are copied to software first
+     * because their pixels cannot be read directly. */
+    private fun coverBitmapHash(bitmap: Bitmap): Long? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return null
+        }
+        var copiedBitmap: Bitmap? = null
+        try {
+            val effectiveBitmap =
+                if (bitmap.config == Bitmap.Config.HARDWARE) {
+                    bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        ?.also { copiedBitmap = it }
+                        ?: return null
+                } else {
+                    bitmap
+                }
+            if (effectiveBitmap.isRecycled) return null
+            var hash = -3750763034362895579L
+            fun mix(value: Int) {
+                for (shift in 0..24 step 8) {
+                    hash = hash xor ((value ushr shift) and 0xFF).toLong()
+                    hash *= 1099511628211L
+                }
+            }
+            mix(effectiveBitmap.width)
+            mix(effectiveBitmap.height)
+            val sampleCountX = minOf(
+                effectiveBitmap.width, COVER_HASH_SAMPLES_PER_AXIS
+            )
+            val sampleCountY = minOf(
+                effectiveBitmap.height, COVER_HASH_SAMPLES_PER_AXIS
+            )
+            for (sampleY in 0 until sampleCountY) {
+                val y = if (sampleCountY == 1) {
+                    0
+                } else {
+                    sampleY * (effectiveBitmap.height - 1) /
+                        (sampleCountY - 1)
+                }
+                for (sampleX in 0 until sampleCountX) {
+                    val x = if (sampleCountX == 1) {
+                        0
+                    } else {
+                        sampleX * (effectiveBitmap.width - 1) /
+                            (sampleCountX - 1)
+                    }
+                    mix(effectiveBitmap.getPixel(x, y))
+                }
+            }
+            return hash
+        } catch (e: RuntimeException) {
+            return null
+        } finally {
+            copiedBitmap?.recycle()
+        }
     }
 
 private fun adjustHighlightContrast(raw: Int, background: Int): Int {
@@ -940,12 +1234,14 @@ private fun bindPlayingIndicator(
         )
         holder.playingEq?.apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            // INVISIBLE, not GONE: the EQ slot is always reserved
-            // so the title/menu never shift when it appears.
+            // GONE, not INVISIBLE: only the current unchecked
+            // row reserves the EQ slot, so every other title
+            // gets the full width. The accepted tradeoff is a
+            // layout shift only on the row gaining/losing EQ.
             visibility = if (isCurrentSong && !isChecked) {
                 View.VISIBLE
             } else {
-                View.INVISIBLE
+                View.GONE
             }
             contentDescription = null
             if (isCurrentSong) {
@@ -973,8 +1269,9 @@ private fun bindPlayingIndicator(
         ViewCompat.setStateDescription(holder.itemView, null)
         holder.playingEq?.apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            // Reserved slot, same as song rows: no layout shift.
-            visibility = View.INVISIBLE
+            // GONE, same as non-current song rows: the title
+            // keeps the full width.
+            visibility = View.GONE
             // Recycled/non-song row: reset to all-small bars so
             // it can never scroll back frozen mid-height.
             showSmallBars()
@@ -1076,7 +1373,25 @@ private fun bindPlayingIndicator(
 
     override fun getItemCount(): Int = files.size
 
-    override fun getItemId(position: Int): Long = files[position].fileId
+    // fileId is a 32-bit path hash (or -2 for go-up): two
+    // entries in one listing can collide and crash
+    // RecyclerView on duplicate stable IDs, same class as
+    // duplicate songs in SongAdapter. Occurrence-aware
+    // encoding, Files' own copy: fileId shifted left by 20
+    // occurrence bits is injective for fileId in Int range
+    // with fewer than 2^20 colliding entries.
+    override fun getItemId(position: Int): Long {
+        val file = files.getOrNull(position) ?: return RecyclerView.NO_ID
+        var occurrence = 0
+        for (index in 0 until position) {
+            if (files[index].fileId == file.fileId) occurrence++
+        }
+        return if (occurrence < (1 shl 20)) {
+            (file.fileId shl 20) or occurrence.toLong()
+        } else {
+            Long.MIN_VALUE + position
+        }
+    }
 
     override fun getItemViewType(position: Int): Int {
         return when(files[position]) {
@@ -1163,6 +1478,7 @@ private fun bindPlayingIndicator(
         private const val PRECOMPUTE_DELAY_MS = 150L
         private const val PRECOMPUTE_COVER_SIZE = 256
         private const val PRECOMPUTE_MAX_JOBS = 24
+        private const val COVER_HASH_SAMPLES_PER_AXIS = 33
         const val VIEW_TYPE_OTHER = 0
         const val VIEW_TYPE_FOLDER = 1
         const val VIEW_TYPE_SONG = 2

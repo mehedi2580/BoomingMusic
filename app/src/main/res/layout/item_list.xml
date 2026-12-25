@@ -62,7 +62,7 @@
         android:layout_marginStart="4dp"
         android:layout_gravity="center_vertical"
         android:importantForAccessibility="no"
-        android:visibility="invisible"
+        android:visibility="gone"
         tools:visibility="visible"/>
 
     <androidx.appcompat.widget.AppCompatImageView

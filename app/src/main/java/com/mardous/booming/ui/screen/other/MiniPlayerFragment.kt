@@ -19,6 +19,7 @@ package com.mardous.booming.ui.screen.other
 
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
 import android.text.style.ForegroundColorSpan
@@ -32,9 +33,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import androidx.preference.PreferenceManager
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import coil3.toBitmap
 import com.mardous.booming.R
 import com.mardous.booming.coil.songImage
@@ -112,6 +115,31 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // actual color immediately instead of waiting for scheme
     // generation again.
     private val titleColorCache = mutableMapOf<TitleColorCacheKey, Int>()
+    // Cover hash per cache key, Mini Player's own copy: if
+    // the cover art changes while Song.rawDateModified stays
+    // the same, the key does not change either, so a cached
+    // color alone must not skip validation forever. Current
+    // + neighbours validate once per view creation, and the
+    // current song revalidates when it changes; a differing
+    // hash recomputes the color from the fresh cover.
+    // Scheme-inserted colors have no hash and are never
+    // marked validated. Hash/validated persist with the
+    // cache across view recreation; the session set below
+    // is what makes each new view validate again.
+    private val coverHashes = mutableMapOf<TitleColorCacheKey, Long>()
+    private val validatedKeys = mutableSetOf<TitleColorCacheKey>()
+    private val sessionValidatedKeys = mutableSetOf<TitleColorCacheKey>()
+    // Covers that failed this view session: no error color
+    // is cached and no validated mark is kept, and the
+    // failure itself is remembered so repeat queue emissions
+    // do not reload the same broken cover; the next view
+    // creation / song change retries.
+    private val precomputeFailedKeys = mutableSetOf<TitleColorCacheKey>()
+    // Current song whose forced revalidation was already
+    // triggered this view session (song collector and
+    // neighbour precompute share it, so a song change
+    // validates once, not twice).
+    private var lastCurrentValidationSongId: Long = Long.MIN_VALUE
     private val precomputingKeys = mutableSetOf<TitleColorCacheKey>()
     private val precomputeJobs =
         mutableMapOf<TitleColorCacheKey, Job>()
@@ -208,6 +236,11 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // Captured before any title color is applied, so an empty
         // queue can restore the layout's own title color.
         defaultTitleColor = binding.songTitle.currentTextColor
+        // New view: current + neighbours validate again even
+        // if their colors are cached/validated from before.
+        sessionValidatedKeys.clear()
+        precomputeFailedKeys.clear()
+        lastCurrentValidationSongId = Long.MIN_VALUE
         lastCoverSongId = Long.MIN_VALUE
         lastCoverDateModified = Long.MIN_VALUE
         lastCoverAlbumId = Long.MIN_VALUE
@@ -241,6 +274,17 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                         currentSong.displayArtistName()
                     )
                     applyTitleColor(currentSong, scheme)
+                    // Revalidate the current song when it
+                    // changes (and on the first emission of
+                    // this view): its cover may have changed
+                    // under the same rawDateModified since it
+                    // last validated as a neighbour.
+                    if (currentSong.id != lastCurrentValidationSongId) {
+                        lastCurrentValidationSongId = currentSong.id
+                        precomputeTitleColor(
+                            currentSong, forceValidation = true
+                        )
+                    }
                 }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
@@ -512,15 +556,64 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     override fun onDestroyView() {
-        // A precompute job cancelled before its body
-        // dispatched never runs its finally; clear the dedupe
-        // state so a recreated view can precompute again.
+        // Cancel explicitly (not just clear the map): a job
+        // finishing between here and view destruction must
+        // not cache/paint into the next view; its completion
+        // is identity-checked against the cleared map too.
+        // A job cancelled before its body dispatched never
+        // runs its finally; clear the dedupe state so a
+        // recreated view can precompute again.
+        precomputeJobs.values.forEach { it.cancel() }
         precomputeJobs.clear()
         precomputingKeys.clear()
         Preferences.unregisterOnSharedPreferenceChangeListener(this)
         disposable?.dispose()
         super.onDestroyView()
         _binding = null
+    }
+
+    // Single insert path: enforce the cap by evicting the
+    // oldest entries, never the current song's color and
+    // never the entry being inserted. Eviction drops the
+    // hash/validated marks too: a hash without its color
+    // (or a validated mark without either) must not linger.
+    private fun putTitleColor(
+        cacheKey: TitleColorCacheKey,
+        color: Int,
+        coverHash: Long? = null
+    ): Boolean {
+        titleColorCache.remove(cacheKey)
+        while (titleColorCache.size >= TITLE_COLOR_CACHE_MAX) {
+            // Strict cap: prefer a non-current victim, but if
+            // every entry belongs to the current song the
+            // oldest variant still goes instead of growing
+            // past the cap.
+            val evictKey = titleColorCache.keys.firstOrNull {
+                it.songId != playerViewModel.currentSong.id &&
+                    it != cacheKey
+            } ?: titleColorCache.keys.firstOrNull { it != cacheKey }
+                ?: break
+            titleColorCache.remove(evictKey)
+            coverHashes.remove(evictKey)
+            validatedKeys.remove(evictKey)
+            sessionValidatedKeys.remove(evictKey)
+            precomputeFailedKeys.remove(evictKey)
+        }
+        titleColorCache[cacheKey] = color
+        if (coverHash != null) {
+            coverHashes[cacheKey] = coverHash
+            validatedKeys += cacheKey
+            sessionValidatedKeys += cacheKey
+        } else {
+            // Scheme insertion breaks any earlier hash
+            // association: a later validation must not keep
+            // this color just because its fresh hash matches
+            // the hash stored for a previous color.
+            coverHashes.remove(cacheKey)
+            validatedKeys.remove(cacheKey)
+            sessionValidatedKeys.remove(cacheKey)
+        }
+        return true
     }
 
     /**
@@ -561,37 +654,44 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         if (resolvedColor != null &&
             titleColorFamily(scheme.mode) ==
             titleColorFamily(preferredMode) &&
-            scheme.songId == song.id
+            scheme.songId == song.id &&
+            // A hash-validated color wins over a later scheme
+            // color: the scheme may have been generated from
+            // the cover before it changed (same
+            // rawDateModified), while validation hashed the
+            // actual current cover. Scheme colors carry no
+            // hash, so they are stored only when the key is
+            // not validated, and never marked validated.
+            cacheKey !in validatedKeys
         ) {
-            if (titleColorCache.size >= TITLE_COLOR_CACHE_MAX &&
-                cacheKey !in titleColorCache
-            ) {
-                // Evict the oldest entries instead of clearing
-                // all: clear-all dropped precomputed neighbour
-                // colors and made them recompute next emission.
-                repeat(TITLE_COLOR_CACHE_MAX / 4) {
-                    titleColorCache.keys.firstOrNull()?.let {
-                        titleColorCache.remove(it)
-                    }
-                }
-            }
-            titleColorCache[cacheKey] = resolvedColor
+            putTitleColor(cacheKey, resolvedColor)
         }
         // Null = pending theme color: keep the default title
-        // color until the real color is ready.
-        val color = resolvedColor
-            ?: titleColorCache[cacheKey]
-            ?: defaultTitleColor
+        // color until the real color is ready. A validated
+        // cache is preferred over a possibly stale scheme
+        // color, which must not paint over it either.
+        val color = if (cacheKey in validatedKeys) {
+            titleColorCache[cacheKey] ?: resolvedColor
+                ?: defaultTitleColor
+        } else {
+            resolvedColor ?: titleColorCache[cacheKey]
+                ?: defaultTitleColor
+        }
         if (color != null &&
             currentBinding.songTitle.currentTextColor != color
         ) {
             currentBinding.songTitle.setTextColor(color)
         }
-        if (resolvedColor == null && cacheKey !in titleColorCache) {
+        if (resolvedColor == null && cacheKey !in titleColorCache &&
+            song.id == lastCurrentValidationSongId
+        ) {
             // First-time song with no cached color yet: compute
             // it now (in parallel with scheme generation) so
             // the pending default ends as soon as either is
-            // ready.
+            // ready. Skipped when the song just changed: the
+            // collector's forced validation right after this
+            // call starts the one job, instead of this call
+            // starting a job the force then replaces.
             precomputeTitleColor(song)
         }
     }
@@ -675,7 +775,18 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             precomputingKeys.remove(key)
         }
         // Current song first, so it wins the semaphore queue.
-        precomputeTitleColor(queue[current])
+        // A current-song change forces revalidation even if
+        // it validated as a neighbour earlier this session;
+        // the song collector shares the same marker, so the
+        // change validates once, not twice.
+        val forceCurrent = queue[current].id !=
+            lastCurrentValidationSongId
+        if (forceCurrent) {
+            lastCurrentValidationSongId = queue[current].id
+        }
+        precomputeTitleColor(
+            queue[current], forceValidation = forceCurrent
+        )
         val startedIds = mutableSetOf(queue[current].id)
         for (index in from..to) {
             val song = queue[index]
@@ -685,7 +796,10 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         }
     }
 
-    private fun precomputeTitleColor(song: Song) {
+    private fun precomputeTitleColor(
+        song: Song,
+        forceValidation: Boolean = false
+    ) {
         if (song.id == -1L || _binding == null || context == null) return
         val preferredMode = Preferences.getNowPlayingColorSchemeMode(
             Preferences.nowPlayingScreen
@@ -701,7 +815,27 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         val mode = titleColorFamily(preferredMode)
         val background = titleBackground()
         val cacheKey = titleColorCacheKey(song, mode, background)
-        if (cacheKey in titleColorCache || !precomputingKeys.add(cacheKey)) {
+        // A cached color alone does not skip: only a key
+        // already hash-validated in this view session (or
+        // failed / in flight) skips, so a cover changed
+        // under the same rawDateModified is caught on view
+        // creation. Forcing (current-song change) retries
+        // even a failed or session-validated key.
+        if (forceValidation) {
+            precomputeFailedKeys.remove(cacheKey)
+            // Replace an in-flight neighbour job: it started
+            // before this song became current, so it may
+            // predate the cover edit being caught. Its
+            // completion is identity-checked below and cannot
+            // cache/paint/mark from the stale load.
+            precomputeJobs.remove(cacheKey)?.cancel()
+            precomputingKeys.remove(cacheKey)
+        } else if (cacheKey in sessionValidatedKeys ||
+            cacheKey in precomputeFailedKeys
+        ) {
+            return
+        }
+        if (!precomputingKeys.add(cacheKey)) {
             return
         }
         // Activity context, not application: scheme generation
@@ -718,51 +852,114 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             start = CoroutineStart.LAZY
         ) {
             try {
-                val color = precomputeSemaphore.withPermit {
+                val result = precomputeSemaphore.withPermit {
                     computeTitleColor(activityContext, song, mode, background)
                 }
-                if (color != null) {
-                    // No clear-all eviction from precompute: it
-                    // would drop neighbour colors about to be
-                    // used. Evict only the oldest entry when
-                    // full (never the current song's), so a
-                    // color repainted below is always stored:
-                    // an unstored repaint would flip back to
-                    // the default color on the next apply
-                    // while the scheme is still pending.
-                    if (titleColorCache.size >= TITLE_COLOR_CACHE_MAX &&
-                        cacheKey !in titleColorCache
+                // Replaced/cancelled job: cancellation does not
+                // throw until the next suspension point, so a
+                // stale load finishing here must not cache,
+                // mark validated/failed, or repaint.
+                if (precomputeJobs[cacheKey] !==
+                    currentCoroutineContext()[Job]
+                ) {
+                    return@launch
+                }
+                if (result != null) {
+                    val (color, coverHash) = result
+                    val previousHash = coverHashes[cacheKey]
+                    val hashChanged = previousHash != null &&
+                        previousHash != coverHash
+                    if (previousHash == coverHash &&
+                        cacheKey in titleColorCache
                     ) {
-                        titleColorCache.keys.firstOrNull {
-                            it.songId != playerViewModel.currentSong.id
-                        }?.let { titleColorCache.remove(it) }
+                        // Same cover: keep the cached color,
+                        // mark validated, no repaint churn.
+                        validatedKeys += cacheKey
+                        sessionValidatedKeys += cacheKey
+                    } else if (putTitleColor(cacheKey, color, coverHash)) {
+                        // First hash, or the cover changed
+                        // under the same rawDateModified:
+                        // the fresh color replaces the cache.
+                        // putTitleColor evicts only the oldest
+                        // entries when full (never the current
+                        // song's), so a color repainted below
+                        // is always stored: an unstored repaint
+                        // would flip back on the next apply
+                        // while the scheme is still pending.
+                        coverHashes[cacheKey] = coverHash
+                        validatedKeys += cacheKey
+                        sessionValidatedKeys += cacheKey
+                        // Repaint right away when this is the
+                        // current song and the title still
+                        // shows the pending default or a stale
+                        // color, instead of waiting for the
+                        // scheme. Mode and background are
+                        // re-checked so a stale-mode color
+                        // never paints after a switch.
+                        val currentBinding = _binding
+                        if (currentBinding != null &&
+                            context != null &&
+                            song.id == playerViewModel.currentSong.id &&
+                            song.id != endedSongId &&
+                            song.rawDateModified ==
+                            playerViewModel.currentSong.rawDateModified &&
+                            titleColorCacheKey(
+                                playerViewModel.currentSong,
+                                Preferences.getNowPlayingColorSchemeMode(
+                                    Preferences.nowPlayingScreen
+                                ),
+                                titleBackground()
+                            ) == cacheKey &&
+                            currentBinding.songTitle.currentTextColor !=
+                            color
+                        ) {
+                            currentBinding.songTitle.setTextColor(color)
+                        }
+                        if (hashChanged && currentBinding != null &&
+                            context != null &&
+                            song.id == playerViewModel.currentSong.id &&
+                            song.rawDateModified ==
+                            playerViewModel.currentSong.rawDateModified &&
+                            song.albumId ==
+                            playerViewModel.currentSong.albumId
+                        ) {
+                            // The cover itself changed under
+                            // the same rawDateModified, so the
+                            // collector's cover guard above did
+                            // not reload it: force the reload
+                            // (bypassing Coil read caches, whose
+                            // view-size entry may still hold the
+                            // old cover) so cover and title
+                            // color match.
+                            val currentSong = playerViewModel.currentSong
+                            lastCoverSongId = currentSong.id
+                            lastCoverDateModified =
+                                currentSong.rawDateModified
+                            lastCoverAlbumId = currentSong.albumId
+                            disposable = currentBinding.image
+                                .songImage(currentSong) {
+                                    memoryCachePolicy(
+                                        CachePolicy.WRITE_ONLY
+                                    )
+                                    diskCachePolicy(
+                                        CachePolicy.WRITE_ONLY
+                                    )
+                                }
+                        }
                     }
-                    titleColorCache[cacheKey] = color
-                    // The song became current before its color was
-                    // ready and the title is showing the pending
-                    // default color: repaint with the real
-                    // color right away instead of waiting for
-                    // the scheme. Mode and
-                    // background are re-checked so a stale-mode
-                    // color never paints after a switch.
-                    val currentBinding = _binding
-                    if (currentBinding != null &&
-                        context != null &&
-                        song.id == playerViewModel.currentSong.id &&
-                        song.id != endedSongId &&
-                        song.rawDateModified ==
-                        playerViewModel.currentSong.rawDateModified &&
-                        titleColorFamily(
-                            Preferences.getNowPlayingColorSchemeMode(
-                                Preferences.nowPlayingScreen
-                            )
-                        ) == mode &&
-                        titleBackground() == background &&
-                        currentBinding.songTitle.currentTextColor ==
-                        defaultTitleColor
-                    ) {
-                        currentBinding.songTitle.setTextColor(color)
+                } else {
+                    // Failed cover: no error color is cached
+                    // and no validated mark is kept, so the
+                    // next view creation / song change
+                    // retries. The hash stays: a later
+                    // success with the same hash keeps the
+                    // then-cached color.
+                    validatedKeys.remove(cacheKey)
+                    sessionValidatedKeys.remove(cacheKey)
+                    if (precomputeFailedKeys.size > 256) {
+                        precomputeFailedKeys.clear()
                     }
+                    precomputeFailedKeys += cacheKey
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -789,9 +986,11 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     /**
      * The same title color [resolveTitleColor] derives from a
      * generated scheme, computed directly from the cover so it
-     * is ready before the song is played. A cover that fails
-     * to load returns null and is NOT cached: the failure may
-     * be transient (or the cover source may change), and a
+     * is ready before the song is played. Returns the color
+     * with a hash of the decoded cover, so a cover changed
+     * under the same rawDateModified is detected. A cover
+     * that fails to load returns null and is NOT cached:
+     * the failure may be transient (or the cover source may change), and a
      * cached error-palette color would stick until eviction.
      * The player's own scheme (error palette included) still
      * paints the real color once the song is current.
@@ -801,16 +1000,25 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         song: Song,
         mode: PlayerColorScheme.Mode,
         background: Int
-    ): Int? {
+    ): Pair<Int, Long>? {
         val result = SingletonImageLoader.get(context).execute(
             ImageRequest.Builder(context)
                 .data(song)
+                // Bypass Coil read caches (write the fresh
+                // result back): validation must hash the
+                // actual current cover, not a cached copy
+                // from before it changed under the same
+                // rawDateModified.
+                .memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                .diskCachePolicy(CachePolicy.WRITE_ONLY)
+                .allowHardware(false)
                 .size(PRECOMPUTE_COVER_SIZE)
                 .build()
         )
         if (result !is SuccessResult) return null
         val bitmap = result.image.toBitmap()
         if (bitmap.isRecycled) return null
+        val coverHash = miniCoverHash(bitmap) ?: return null
         val palette = PaletteProcessor.getPaletteColor(context, bitmap)
         // Generate the exact scheme the player would generate
         // for this palette and resolve through the same path, so
@@ -818,7 +1026,64 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // that replaces it (no subtle shift on scheme arrival).
         val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
             .copy(songId = song.id)
-        return resolveTitleColor(scheme, song.id, mode, background)
+        val color = resolveTitleColor(
+            scheme, song.id, mode, background
+        ) ?: return null
+        return color to coverHash
+    }
+
+    /**
+     * Stable FNV-1a hash of the decoded cover (dimensions +
+     * sampled pixels), Mini Player's own copy. Null for a
+     * recycled or unreadable bitmap: the caller then caches
+     * nothing and retries on the next view creation / song
+     * change.
+     */
+    private fun miniCoverHash(bitmap: Bitmap): Long? {
+        if (bitmap.isRecycled) return null
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return null
+        // Hardware bitmaps cannot be read pixel by pixel.
+        val source = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        } else {
+            bitmap
+        }
+        try {
+            var hash = -3750763034362895579L
+            fun mix(value: Int) {
+                var remaining = value
+                repeat(4) {
+                    hash = hash xor (remaining and 0xFF).toLong()
+                    hash *= 1099511628211L
+                    remaining = remaining ushr 8
+                }
+            }
+            mix(width)
+            mix(height)
+            val stepX = maxOf(1, width / 32)
+            val stepY = maxOf(1, height / 32)
+            var y = 0
+            while (y < height) {
+                var x = 0
+                while (x < width) {
+                    if (source.isRecycled) return null
+                    mix(source.getPixel(x, y))
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (source.isRecycled) return null
+            mix(source.getPixel(width - 1, height - 1))
+            return hash
+        } catch (t: Throwable) {
+            return null
+        } finally {
+            if (source !== bitmap && !source.isRecycled) {
+                source.recycle()
+            }
+        }
     }
 
     /**
