@@ -20,6 +20,7 @@ package com.mardous.booming.ui.screen.other
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -129,31 +130,36 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     /**
-     * Sets marquee text from the start. Keeping the view selected
-     * across a text change carries the previous song's marquee
-     * scroll offset into the new text, clipping its beginning
-     * (e.g. "Hawayein" shown as "wayein"). Deselecting stops the
-     * marquee, resetting the scroll shows the new text from its
-     * first character, and re-selecting after layout restarts the
-     * marquee from there. Unchanged text is left alone so a
-     * re-emission of the same song does not restart the scroll.
+     * Sets marquee text from the start, without a blink frame.
+     *
+     * Keeping the marquee running across a text change carries
+     * the previous song's scroll offset into the new text,
+     * clipping its beginning (e.g. "Hawayein" shown as
+     * "wayein"). The previous fix deselected the view and
+     * re-selected it in a posted runnable, but that drew one
+     * frame in the deselected state -- ellipsized with "..." --
+     * before the marquee restarted, which looked like the title
+     * blinking/jumping on every song change.
+     *
+     * Instead, restart the marquee synchronously: clearing the
+     * ellipsize stops the old marquee, setting the text swaps
+     * the content, and restoring MARQUEE starts a fresh marquee
+     * (scroll offset reset, initial delay) -- all before the
+     * next frame is drawn, so no intermediate state is ever
+     * visible. The view stays selected throughout. Unchanged
+     * text is left alone so a re-emission of the same song
+     * (e.g. a shuffle toggle) does not restart the scroll.
      */
     private fun TextView.setMarqueeText(newText: CharSequence) {
         if (text?.toString() == newText.toString()) {
             if (!isSelected) isSelected = true
             return
         }
-        isSelected = false
+        ellipsize = null
         text = newText
         scrollTo(0, 0)
-        post {
-            // The view may have been detached (or replaced by a
-            // newer song, whose own post will re-select) meanwhile.
-            if (isAttachedToWindow) {
-                scrollTo(0, 0)
-                isSelected = true
-            }
-        }
+        ellipsize = TextUtils.TruncateAt.MARQUEE
+        if (!isSelected) isSelected = true
     }
 
     fun setupImageStyle() {
