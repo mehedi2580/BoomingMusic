@@ -1320,15 +1320,42 @@ private fun resolveQueueHighlightColor(
 }
 
 private fun adjustQueueHighlightContrast(raw: Int, background: Int): Int {
-    var adjusted = raw
+    // Title text is normal-size, so 3.0 (large text / graphics)
+    // still read weak: adjust to 4.5 against the actual row
+    // background. Already-readable colors return untouched, so
+    // the player title color itself is kept whenever it reads
+    // well here. A translucent scheme color would blend into
+    // the background and lose contrast, so it is made opaque
+    // first (scheme colors are opaque in practice).
+    val opaque = ColorUtils.setAlphaComponent(raw, 255)
+    if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
+        return opaque
+    }
+    // Move lightness in whichever direction has more headroom
+    // against this background (the old luminance > 0.5 split
+    // picked the weaker direction on mid-tone backgrounds and
+    // could never reach the target there). Black or white
+    // always reaches at least ~4.58 against any background,
+    // so 4.5 is always reachable. Hue and saturation are
+    // kept, so the color stays recognizably the cover color,
+    // only darker on light backgrounds / lighter on dark ones.
+    val darken = ColorUtils.calculateContrast(android.graphics.Color.BLACK, background) >=
+        ColorUtils.calculateContrast(android.graphics.Color.WHITE, background)
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(opaque, hsl)
+    var adjusted = opaque
     var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
-        adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
-            ColorUtils.blendARGB(adjusted, android.graphics.Color.BLACK, 0.25f)
+    while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
+        steps < 50
+    ) {
+        hsl[2] = if (darken) {
+            (hsl[2] - 0.02f).coerceAtLeast(0f)
         } else {
-            ColorUtils.blendARGB(adjusted, android.graphics.Color.WHITE, 0.25f)
+            (hsl[2] + 0.02f).coerceAtMost(1f)
         }
+        adjusted = ColorUtils.HSLToColor(hsl)
         steps++
+        if (hsl[2] == 0f || hsl[2] == 1f) break
     }
     return adjusted
 }

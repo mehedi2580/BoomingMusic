@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -77,7 +78,6 @@ import com.mardous.booming.data.model.Song
 import com.mardous.booming.data.model.Suggestion
 import com.mardous.booming.extensions.isNightMode
 import com.mardous.booming.extensions.observeKeyAsState
-import com.mardous.booming.extensions.resources.surfaceColor
 import com.mardous.booming.ui.component.compose.BoomingMusicTopAppBar
 import com.mardous.booming.ui.component.compose.EmptyView
 import com.mardous.booming.ui.component.compose.menu.MenuDefaults
@@ -188,14 +188,20 @@ fun HomeScreen(
     val preferredMode = remember(preferenceChangeVersion, nowPlayingStyle) {
         Preferences.getNowPlayingColorSchemeMode(nowPlayingStyle)
     }
-    // Song-row titles sit on a card over the surface, so they
-    // use the same background the lists/Mini Player adjust
-    // against and get the identical color value. Album names
+    // Song-row titles sit on a surfaceContainerLow card, so
+    // they adjust against that exact card color (the same
+    // tone the lists/Mini Player check against). Album names
     // sit on the cover's black gradient, so they adjust
-    // against black instead: the surface-adjusted color is
-    // darkened in light mode and would be unreadable there.
-    val cardBackground = context.surfaceColor()
-    val albumBackground = Color.BLACK
+    // against the gradient's worst case instead: the
+    // card-adjusted color is darkened in light mode and
+    // would be unreadable there.
+    val cardBackground = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
+    // Album gradient at the title's position (the gradient
+    // only reaches 80% black at the card's bottom edge, the
+    // title sits above it) over a white cover: adjusting
+    // against pure black left the title weak over bright
+    // covers.
+    val albumBackground = 0xFF666666.toInt()
     // Retained outside the composition (see the store at
     // the bottom of this file): leaving and returning to
     // Home, or rotating, used to drop every precomputed
@@ -587,7 +593,7 @@ fun HomeScreen(
         // jobs right away, before launching the current
         // song/album below, so the new mode's on-screen
         // color is not stuck behind the stale queue. Album
-        // colors adjust against black, so only song-row
+        // colors adjust against a constant, so only song-row
         // jobs go stale on a card-background change.
         cancelStaleHomePrecomputeJobs { key ->
             key.mode != preferredMode ||
@@ -967,15 +973,42 @@ private fun resolveHomeHighlightColor(
 }
 
 private fun adjustHomeHighlightContrast(raw: Int, background: Int): Int {
-    var adjusted = raw
+    // Title text is normal-size, so 3.0 (large text / graphics)
+    // still read weak: adjust to 4.5 against the actual row
+    // background. Already-readable colors return untouched, so
+    // the player title color itself is kept whenever it reads
+    // well here. A translucent scheme color would blend into
+    // the background and lose contrast, so it is made opaque
+    // first (scheme colors are opaque in practice).
+    val opaque = ColorUtils.setAlphaComponent(raw, 255)
+    if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
+        return opaque
+    }
+    // Move lightness in whichever direction has more headroom
+    // against this background (the old luminance > 0.5 split
+    // picked the weaker direction on mid-tone backgrounds and
+    // could never reach the target there). Black or white
+    // always reaches at least ~4.58 against any background,
+    // so 4.5 is always reachable. Hue and saturation are
+    // kept, so the color stays recognizably the cover color,
+    // only darker on light backgrounds / lighter on dark ones.
+    val darken = ColorUtils.calculateContrast(Color.BLACK, background) >=
+        ColorUtils.calculateContrast(Color.WHITE, background)
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(opaque, hsl)
+    var adjusted = opaque
     var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
-        adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
-            ColorUtils.blendARGB(adjusted, Color.BLACK, 0.25f)
+    while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
+        steps < 50
+    ) {
+        hsl[2] = if (darken) {
+            (hsl[2] - 0.02f).coerceAtLeast(0f)
         } else {
-            ColorUtils.blendARGB(adjusted, Color.WHITE, 0.25f)
+            (hsl[2] + 0.02f).coerceAtMost(1f)
         }
+        adjusted = ColorUtils.HSLToColor(hsl)
         steps++
+        if (hsl[2] == 0f || hsl[2] == 1f) break
     }
     return adjusted
 }

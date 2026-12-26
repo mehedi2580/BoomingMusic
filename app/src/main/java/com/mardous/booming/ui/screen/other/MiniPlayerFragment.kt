@@ -49,6 +49,7 @@ import com.mardous.booming.extensions.isNightMode
 import com.mardous.booming.extensions.isTablet
 import com.mardous.booming.extensions.launchAndRepeatWithViewLifecycle
 import com.mardous.booming.extensions.media.displayArtistName
+import com.mardous.booming.extensions.resolveColor
 import com.mardous.booming.extensions.resources.*
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_NEXT
@@ -427,7 +428,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private fun applyTitleColor(song: Song, scheme: PlayerColorScheme) {
         val currentBinding = _binding ?: return
         // A preference change can arrive while detached (view
-        // still exists); surfaceColor()/requireContext() below
+        // still exists); titleBackgroundColor() below
         // would crash without an attached context.
         if (context == null) return
         if (song.id == -1L) {
@@ -437,7 +438,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         val preferredMode = Preferences.getNowPlayingColorSchemeMode(
             Preferences.nowPlayingScreen
         )
-        val background = surfaceColor()
+        val background = titleBackgroundColor()
         val cacheKey = TitleColorCacheKey(
             song.id, preferredMode, background,
             song.rawDateModified, requireContext().isNightMode
@@ -510,16 +511,52 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         return adjustTitleContrast(raw, background)
     }
 
+    // Background the title color is contrast-checked against:
+    // surfaceContainerLow (the bottom-sheet/mini-player surface
+    // tone). It is the harder case than the plain surface in
+    // both themes (darker in light, lighter in dark), so a
+    // title readable against it stays readable either way.
+    private fun titleBackgroundColor(): Int = requireContext().resolveColor(
+        com.google.android.material.R.attr.colorSurfaceContainerLow
+    )
+
     private fun adjustTitleContrast(raw: Int, background: Int): Int {
-        var adjusted = raw
+        // Title text is normal-size, so 3.0 (large text / graphics)
+        // still read weak: adjust to 4.5 against the actual row
+        // background. Already-readable colors return untouched, so
+        // the player title color itself is kept whenever it reads
+        // well here. A translucent scheme color would blend into
+        // the background and lose contrast, so it is made opaque
+        // first (scheme colors are opaque in practice).
+        val opaque = ColorUtils.setAlphaComponent(raw, 255)
+        if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
+            return opaque
+        }
+        // Move lightness in whichever direction has more headroom
+        // against this background (the old luminance > 0.5 split
+        // picked the weaker direction on mid-tone backgrounds and
+        // could never reach the target there). Black or white
+        // always reaches at least ~4.58 against any background,
+        // so 4.5 is always reachable. Hue and saturation are
+        // kept, so the color stays recognizably the cover color,
+        // only darker on light backgrounds / lighter on dark ones.
+        val darken = ColorUtils.calculateContrast(Color.BLACK, background) >=
+            ColorUtils.calculateContrast(Color.WHITE, background)
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(opaque, hsl)
+        var adjusted = opaque
         var steps = 0
-        while (ColorUtils.calculateContrast(adjusted, background) < 3.0 && steps < 6) {
-            adjusted = if (ColorUtils.calculateLuminance(background) > 0.5) {
-                ColorUtils.blendARGB(adjusted, Color.BLACK, 0.25f)
+        while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
+            steps < 50
+        ) {
+            hsl[2] = if (darken) {
+                (hsl[2] - 0.02f).coerceAtLeast(0f)
             } else {
-                ColorUtils.blendARGB(adjusted, Color.WHITE, 0.25f)
+                (hsl[2] + 0.02f).coerceAtMost(1f)
             }
+            adjusted = ColorUtils.HSLToColor(hsl)
             steps++
+            if (hsl[2] == 0f || hsl[2] == 1f) break
         }
         return adjusted
     }
@@ -611,7 +648,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             cancelStalePrecomputeJobs { it.mode != mode }
             return
         }
-        val background = surfaceColor()
+        val background = titleBackgroundColor()
         val isNightMode = requireContext().isNightMode
         cancelStalePrecomputeJobs { key ->
             key.mode != mode ||
@@ -682,7 +719,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                         Preferences.getNowPlayingColorSchemeMode(
                             Preferences.nowPlayingScreen
                         ) == mode &&
-                        surfaceColor() == background &&
+                        titleBackgroundColor() == background &&
                         currentBinding.songTitle.currentTextColor ==
                         defaultTitleColor
                     ) {
