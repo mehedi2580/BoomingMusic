@@ -245,6 +245,31 @@ fun QueueScreen(
     var reorderInfo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var reorderingQueue by remember { mutableStateOf<List<QueueSong>?>(null) }
 
+    // Queue own code: while dragging, rows show in the local
+    // drag order, but position.current still points into the
+    // published queue. Resolving the current row from that
+    // index painted the highlight/EQ on whichever song sat at
+    // the old position until drop. Resolve it by queue-entry
+    // key instead (song id + timeline index, so duplicate
+    // copies of the same song stay distinct), looked up in
+    // the displayed order: the highlight then follows the
+    // playing entry as it is dragged, or as another song is
+    // dragged across it. Not dragging, displayed == published
+    // and this is exactly position.current. -1 when there is
+    // no current entry, or it is not in the displayed order
+    // (queue replaced mid-drag): no row is highlighted rather
+    // than highlighting the wrong song.
+    val displayedQueue = reorderingQueue ?: playQueue
+    val currentQueueKey = playQueue.getOrNull(position.current)?.key
+    val displayedCurrentIndex = if (currentQueueKey == null) {
+        -1
+    } else {
+        displayedQueue.indexOfFirst { it.key == currentQueueKey }
+    }
+    // Latest displayed current index for effects that must not
+    // restart on every drag step (auto-locate below).
+    val latestDisplayedCurrentIndex by rememberUpdatedState(displayedCurrentIndex)
+
     val listBottomPadding by animateDpAsState(
         targetValue = if (showLocateCurrentTrack) 96.dp else 16.dp,
         animationSpec = tween(200)
@@ -395,7 +420,11 @@ fun QueueScreen(
 
     LaunchedEffect(position, playQueue) {
         delay(QUEUE_DEBOUNCE.milliseconds)
-        val target = position.current
+        // Displayed-order index: the list shows the local drag
+        // order, so the published index can point at a
+        // different row while a drag (or its publish) is
+        // still in flight.
+        val target = latestDisplayedCurrentIndex
         if (target in playQueue.indices &&
             (shouldLocateCurrentTrackOnUpdate ||
                 listState.firstVisibleItemIndex == position.previous)
@@ -415,10 +444,14 @@ fun QueueScreen(
     }
 
     LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo }
-            .collect { itemInfos ->
-                showLocateCurrentTrack = itemInfos.none { it.index == position.current }
-            }
+        // Track the displayed current index too, so the locate
+        // button follows the playing entry during a drag and
+        // after a song change, not only on scroll.
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo to latestDisplayedCurrentIndex
+        }.collect { (itemInfos, currentIndex) ->
+            showLocateCurrentTrack = itemInfos.none { it.index == currentIndex }
+        }
     }
 
     BottomSheetDialogSurface(
@@ -567,20 +600,35 @@ fun QueueScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     itemsIndexed(
-                        items = reorderingQueue ?: playQueue,
+                        items = displayedQueue,
                         key = { _, item -> item.key }
                     ) { index, song ->
                         ReorderableItem(reorderableListState, key = song.key) {
-                            // Keyed by index too: after a reorder the same
-                            // item composition kept the old index's
-                            // highlight until position changed again.
-                            val isCurrentSong = remember(position, index) {
-                                index == position.current
-                            }
+                            // Identity, not published index: during a
+                            // drag this row's displayed index moves
+                            // with the entry, and displayedCurrentIndex
+                            // is where the playing entry sits in that
+                            // same displayed order, so highlight/EQ
+                            // follow the song being dragged. Plain
+                            // comparison, no remember: a remembered
+                            // value keyed on position/index would not
+                            // refresh when only the drag order changed.
+                            val isCurrentSong = index == displayedCurrentIndex
                             val isActiveCurrentSong = isCurrentSong && indicatorActive
+                            // Tap/menu actions run against the
+                            // published queue, so translate this
+                            // row back to its published index by
+                            // entry key at click time (not during
+                            // composition). -1 = entry no longer in
+                            // the published queue; the action is
+                            // skipped instead of hitting whichever
+                            // song now sits at the displayed index.
+                            val publishedIndexOfThisSong = {
+                                playQueue.indexOfFirst { it.key == song.key }
+                            }
 
                             val alpha by animateFloatAsState(
-                                targetValue = if (isCurrentSong || index >= position.current) 1f else .5f
+                                targetValue = if (isCurrentSong || index >= displayedCurrentIndex) 1f else .5f
                             )
                             val color by animateColorAsState(
                                 targetValue = if (isActiveCurrentSong) {
@@ -620,7 +668,10 @@ fun QueueScreen(
                                     if (isCurrentSong) {
                                         playerViewModel.togglePlayPause()
                                     } else {
-                                        playerViewModel.playSongAt(index)
+                                        val publishedIndex = publishedIndexOfThisSong()
+                                        if (publishedIndex >= 0) {
+                                            playerViewModel.playSongAt(publishedIndex)
+                                        }
                                     }
                                 },
                                 shape = RoundedCornerShape(cornerRadius),
@@ -727,16 +778,30 @@ fun QueueScreen(
                                     Spacer(Modifier.width(8.dp))
 
                                     QueueItemMenu(
+                                        // Enabled state in displayed
+                                        // coordinates (what the user
+                                        // sees); the actions below
+                                        // translate back to the
+                                        // published index by entry key.
                                         itemIndex = index,
-                                        queueIndex = position.current,
+                                        queueIndex = displayedCurrentIndex,
                                         onStopAfterThisTrackClick = {
-                                            playerViewModel.stopAt(index)
+                                            val publishedIndex = publishedIndexOfThisSong()
+                                            if (publishedIndex >= 0) {
+                                                playerViewModel.stopAt(publishedIndex)
+                                            }
                                         },
                                         onPutAfterCurrentTrackClick = {
-                                            playerViewModel.moveToNextPosition(index)
+                                            val publishedIndex = publishedIndexOfThisSong()
+                                            if (publishedIndex >= 0) {
+                                                playerViewModel.moveToNextPosition(publishedIndex)
+                                            }
                                         },
                                         onRemoveFromQueueClick = {
-                                            playerViewModel.removePosition(index)
+                                            val publishedIndex = publishedIndexOfThisSong()
+                                            if (publishedIndex >= 0) {
+                                                playerViewModel.removePosition(publishedIndex)
+                                            }
                                         },
                                         onAddToPlaylistClick = {
                                             onAddToPlaylistClick(listOf(song))
@@ -768,8 +833,10 @@ fun QueueScreen(
             ) {
                 Button(
                     onClick = {
-                        val target = position.current
-                        if (target in playQueue.indices) {
+                        // Displayed-order index, matching the
+                        // rows actually on screen during a drag.
+                        val target = displayedCurrentIndex
+                        if (target in displayedQueue.indices) {
                             coroutineScope.launch {
                                 if (kotlin.math.abs(
                                         target - listState.firstVisibleItemIndex
