@@ -29,6 +29,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
@@ -75,6 +76,7 @@ import com.mardous.booming.extensions.isNightMode
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -151,6 +153,24 @@ class SearchAdapter(
                 refreshHighlightColorForModeChange()
             }
         }
+    // Leak cleanup, kept in this adapter's own code: some
+    // screens (Search, folder/genre/year detail, detail list)
+    // never null the adapter when their view goes away, so
+    // onDetachedFromRecyclerView never runs for them and the
+    // preference listener, collector and precompute jobs would
+    // stay registered/running for every visit. Window detach
+    // is the signal those screens do give: stop everything
+    // when no attached RecyclerView is in a window any more,
+    // and start again on re-attach (tab switch, back-stack
+    // return), seeding the current state first so the row
+    // does not paint the stale song/color for a frame.
+    private val windowAttachListeners =
+        WeakHashMap<RecyclerView, View.OnAttachStateChangeListener>()
+    private var playingIndicatorStarted = false
+    private val precomputeRunnable = Runnable {
+        precomputeScheduled = false
+        precomputeVisibleHighlights()
+    }
 
     private fun refreshHighlightColorForModeChange() {
         // Schedule first: even if there is nothing to
@@ -185,6 +205,52 @@ class SearchAdapter(
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
         attachedRecyclerViews.add(recyclerView)
+        if (recyclerView !in windowAttachListeners) {
+            // The listener captures only this adapter, never the
+            // RecyclerView (it arrives as the callback view), so
+            // the weak map key can still be collected.
+            val listener = object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    val attached = view as? RecyclerView ?: return
+                    if (attached in attachedRecyclerViews) {
+                        startPlayingIndicator(attached, seedCurrentState = true)
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(view: View) {
+                    val detached = view as? RecyclerView ?: return
+                    // isAttachedToWindow is still true inside
+                    // this callback, so exclude the detaching
+                    // view explicitly.
+                    if (attachedRecyclerViews.none {
+                            it !== detached && it.isAttachedToWindow
+                        }
+                    ) {
+                        stopPlayingIndicator()
+                    } else {
+                        // The scheduled precompute may be queued
+                        // on the detaching view, where it would
+                        // sit until re-attach and block scheduling
+                        // for the view that is still showing.
+                        cancelScheduledPrecompute()
+                        scheduleHighlightPrecompute(exclude = detached)
+                    }
+                }
+            }
+            windowAttachListeners[recyclerView] = listener
+            recyclerView.addOnAttachStateChangeListener(listener)
+        }
+        startPlayingIndicator(recyclerView)
+    }
+
+    private fun startPlayingIndicator(
+        recyclerView: RecyclerView,
+        seedCurrentState: Boolean = false
+    ) {
+        val lifecycleOwner = recyclerView.findViewTreeLifecycleOwner()
+        if (lifecycleOwner?.lifecycle?.currentState == Lifecycle.State.DESTROYED) {
+            return
+        }
         if (!modeListenerRegistered) {
             Preferences.registerOnSharedPreferenceChangeListener(
                 modeChangeListener
@@ -194,8 +260,8 @@ class SearchAdapter(
         if (playingStateJob?.isActive == true) {
             // Refresh the precompute scope: the first view may be
             // gone while this RecyclerView is still alive.
-            indicatorScope = recyclerView.findViewTreeLifecycleOwner()
-                ?.lifecycleScope ?: activity.lifecycleScope
+            indicatorScope = lifecycleOwner?.lifecycleScope
+                ?: activity.lifecycleScope
             // Mode may have changed while detached (listener
             // was unregistered): re-resolve before repainting.
             refreshHighlightColorForModeChange()
@@ -203,10 +269,31 @@ class SearchAdapter(
             scheduleHighlightPrecompute()
             return
         }
-        val scope = recyclerView.findViewTreeLifecycleOwner()?.lifecycleScope
+        // Collect in the view's lifecycle when available so the
+        // collector dies with the fragment view even where the
+        // fragment never nulls the adapter; activity scope would
+        // leak one collector per visit to those screens.
+        val scope = lifecycleOwner?.lifecycleScope
             ?: activity.lifecycleScope
         indicatorScope = scope
         val playerViewModel = activity.getViewModel<PlayerViewModel>()
+        if (seedCurrentState && playingIndicatorStarted) {
+            // Restart after a window-detach stop: seed the
+            // current state synchronously, before the
+            // re-attached rows bind, so they do not paint the
+            // stale song/color while the collector restarts.
+            // An empty song seeds too: this only runs on a
+            // restart, where the flow value is the retained
+            // last state, so empty means the queue really was
+            // cleared while detached and the stale indicator
+            // must clear instead of painting for a frame.
+            applyPlayingState(
+                playerViewModel.currentSong,
+                playerViewModel.isPlaying,
+                playerViewModel.colorScheme
+            )
+        }
+        playingIndicatorStarted = true
         playingStateJob = scope.launch {
             combine(
                 playerViewModel.currentSongFlow,
@@ -214,77 +301,106 @@ class SearchAdapter(
                 playerViewModel.colorSchemeFlow
             ) { song, isPlaying, scheme -> Triple(song, isPlaying, scheme) }
                 .collect { (song, isPlaying, scheme) ->
-                    lastPlayingSong = song
-                    lastColorScheme = scheme
-                    val preferredMode = Preferences.getNowPlayingColorSchemeMode(
-                        Preferences.nowPlayingScreen
-                    )
-                    val background = activity.surfaceColor()
-                    val cacheKey = HighlightCacheKey(
-                        song.id, preferredMode, background,
-                        song.rawDateModified, activity.isNightMode
-                    )
-                    val resolvedColor = resolveHighlightColor(
-                        scheme, song.id, preferredMode, background
-                    )
-                    if (resolvedColor != null &&
-                        scheme.mode == preferredMode && scheme.songId == song.id
-                    ) {
-                        if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
-                            cacheKey !in highlightColorCache
-                        ) {
-                            // Evict only the oldest non-current
-                            // entry: clear-all wiped every
-                            // precomputed neighbour color.
-                            highlightColorCache.keys.firstOrNull {
-                                it.songId != song.id
-                            }?.let { highlightColorCache.remove(it) }
-                        }
-                        highlightColorCache[cacheKey] = resolvedColor
-                    }
-                    // Pending scheme: cached/precomputed real
-                    // color, or null (default title/EQ color)
-                    // if it is not ready yet — never blue
-                    // interim in the theme modes, and never
-                    // the previous song's color. Other modes
-                    // resolve to blue directly above, as
-                    // their final color.
-                    val newColor = resolvedColor
-                        ?: highlightColorCache[cacheKey]
-                    if (song.id == playingSongId && isPlaying == isPlayingNow &&
-                        newColor == highlightColor
-                    ) {
-                        return@collect
-                    }
-                    val oldId = playingSongId
-                    playingSongId = song.id
-                    isPlayingNow = isPlaying
-                    highlightColor = newColor
-                    updatePlayingRows(oldId, playingSongId)
+                    applyPlayingState(song, isPlaying, scheme)
                 }
+        }
+        // Restarting after a window-detach stop rebinds no
+        // rows, so nothing else would schedule neighbour
+        // precompute until the next scroll/bind.
+        scheduleHighlightPrecompute()
+    }
+
+    private fun applyPlayingState(
+        song: Song,
+        isPlaying: Boolean,
+        scheme: PlayerColorScheme
+    ) {
+        lastPlayingSong = song
+        lastColorScheme = scheme
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        val background = activity.surfaceColor()
+        val cacheKey = HighlightCacheKey(
+            song.id, preferredMode, background,
+            song.rawDateModified, activity.isNightMode
+        )
+        val resolvedColor = resolveHighlightColor(
+            scheme, song.id, preferredMode, background
+        )
+        if (resolvedColor != null &&
+            scheme.mode == preferredMode && scheme.songId == song.id
+        ) {
+            if (highlightColorCache.size >= HIGHLIGHT_CACHE_MAX &&
+                cacheKey !in highlightColorCache
+            ) {
+                // Evict only the oldest non-current
+                // entry: clear-all wiped every
+                // precomputed neighbour color.
+                highlightColorCache.keys.firstOrNull {
+                    it.songId != song.id
+                }?.let { highlightColorCache.remove(it) }
+            }
+            highlightColorCache[cacheKey] = resolvedColor
+        }
+        // Pending scheme: cached/precomputed real
+        // color, or null (default title/EQ color)
+        // if it is not ready yet — never blue
+        // interim in the theme modes, and never
+        // the previous song's color. Other modes
+        // resolve to blue directly above, as
+        // their final color.
+        val newColor = resolvedColor
+            ?: highlightColorCache[cacheKey]
+        if (song.id == playingSongId && isPlaying == isPlayingNow &&
+            newColor == highlightColor
+        ) {
+            return
+        }
+        val oldId = playingSongId
+        playingSongId = song.id
+        isPlayingNow = isPlaying
+        highlightColor = newColor
+        updatePlayingRows(oldId, playingSongId)
+    }
+
+    private fun cancelScheduledPrecompute() {
+        attachedRecyclerViews.forEach {
+            it.removeCallbacks(precomputeRunnable)
+        }
+        precomputeScheduled = false
+    }
+
+    private fun stopPlayingIndicator() {
+        cancelScheduledPrecompute()
+        playingStateJob?.cancel()
+        playingStateJob = null
+        indicatorScope = null
+        precomputeJobs.values.forEach { it.cancel() }
+        precomputeJobs.clear()
+        // A job cancelled before its body dispatched never
+        // runs its finally; without this its dedupe key
+        // would block precompute for that song forever on
+        // a reused adapter instance.
+        precomputingKeys.clear()
+        if (modeListenerRegistered) {
+            Preferences.unregisterOnSharedPreferenceChangeListener(
+                modeChangeListener
+            )
+            modeListenerRegistered = false
         }
     }
 
     override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        cancelScheduledPrecompute()
+        windowAttachListeners.remove(recyclerView)?.let {
+            recyclerView.removeOnAttachStateChangeListener(it)
+        }
         attachedRecyclerViews.remove(recyclerView)
         if (attachedRecyclerViews.isEmpty()) {
-            playingStateJob?.cancel()
-            playingStateJob = null
-            indicatorScope = null
-            precomputeScheduled = false
-            precomputeJobs.values.forEach { it.cancel() }
-            precomputeJobs.clear()
-            // A job cancelled before its body dispatched never
-            // runs its finally; without this its dedupe key
-            // would block precompute for that song forever on
-            // a reused adapter instance.
-            precomputingKeys.clear()
-            if (modeListenerRegistered) {
-                Preferences.unregisterOnSharedPreferenceChangeListener(
-                    modeChangeListener
-                )
-                modeListenerRegistered = false
-            }
+            stopPlayingIndicator()
+        } else {
+            scheduleHighlightPrecompute()
         }
         super.onDetachedFromRecyclerView(recyclerView)
     }
@@ -369,21 +485,34 @@ class SearchAdapter(
      * that replaced the Songs logic broke the Songs indicator
      * while Search/Queue kept working.
      */
-    private fun scheduleHighlightPrecompute() {
+    private fun scheduleHighlightPrecompute(exclude: RecyclerView? = null) {
         if (precomputeScheduled) return
-        val recyclerView = attachedRecyclerViews.firstOrNull() ?: return
+        // Only queue on a view that is in a window: a runnable
+        // queued on a detached view only runs when it
+        // re-attaches (if ever) and blocks scheduling for the
+        // showing view meanwhile. Window attach schedules
+        // again, so nothing is lost by skipping here.
+        val recyclerView = attachedRecyclerViews.firstOrNull {
+            it !== exclude && it.isAttachedToWindow
+        } ?: return
         precomputeScheduled = true
         // Debounced: binds during a scroll keep arriving, so wait
         // until the list settles instead of extracting palettes
         // for every row that flies past.
-        recyclerView.postDelayed({
-            precomputeScheduled = false
-            precomputeVisibleHighlights()
-        }, PRECOMPUTE_DELAY_MS)
+        recyclerView.postDelayed(precomputeRunnable, PRECOMPUTE_DELAY_MS)
     }
 
     private fun precomputeVisibleHighlights() {
-        val scope = indicatorScope ?: return
+        // A scope whose lifecycle ended while this adapter
+        // lives on another view would swallow the precompute
+        // jobs (cancelled scope, body never runs, dedupe key
+        // stuck): fall back to a showing view's scope.
+        val scope = indicatorScope?.takeIf { it.isActive }
+            ?: attachedRecyclerViews.firstOrNull { it.isAttachedToWindow }
+                ?.findViewTreeLifecycleOwner()?.lifecycleScope
+                ?.takeIf { it.isActive }
+                ?.also { indicatorScope = it }
+            ?: return
         val mode = Preferences.getNowPlayingColorSchemeMode(
             Preferences.nowPlayingScreen
         )
