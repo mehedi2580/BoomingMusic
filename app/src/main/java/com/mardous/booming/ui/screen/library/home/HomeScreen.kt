@@ -92,7 +92,12 @@ import com.mardous.booming.util.AppBarMode
 import com.mardous.booming.util.NOW_PLAYING_SCREEN
 import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -191,16 +196,56 @@ fun HomeScreen(
     // darkened in light mode and would be unreadable there.
     val cardBackground = context.surfaceColor()
     val albumBackground = Color.BLACK
-    val highlightColorCache = remember {
-        mutableMapOf<HomeHighlightCacheKey, Int>()
-    }
+    // Retained outside the composition (see the store at
+    // the bottom of this file): leaving and returning to
+    // Home, or rotating, used to drop every precomputed
+    // color and recompute the whole batch. Only colors and
+    // their keys are retained, never a Context or Song, and
+    // the cache stays capped by storeHomeHighlightColor.
+    val highlightColorCache = HomeHighlightColorStore.cache
     // Bumped when a precomputed color lands in the cache above
     // (a plain map write does not recompose), so a title
     // showing the pending default color repaints with the
     // real color right away.
     var highlightCacheVersion by remember { mutableStateOf(0) }
-    val precomputingHighlightKeys = remember {
+    // In-flight precompute jobs by cache key, so stale
+    // ones (old mode, superseded suggestions) can be
+    // cancelled instead of queueing ahead of the colors
+    // about to be shown. Composition-scoped like before:
+    // leaving Home cancels the jobs, only the color cache
+    // above is retained.
+    val precomputeJobs = remember {
+        mutableMapOf<HomeHighlightCacheKey, Job>()
+    }
+    // Bookkeeping for priority promotion and cap refill
+    // (this screen's own copy): the song each job
+    // computes for, its launch order, whether it holds a
+    // semaphore permit already, and whether it launched
+    // with priority. The backlog holds cap-dropped
+    // targets in launch order so a finishing job can
+    // refill the freed slot instead of the tail waiting
+    // for the next suggestions/mode change. Plain
+    // remembered maps, written from effects and job
+    // completions on the main thread, never read during
+    // composition.
+    val precomputeTargets = remember {
+        mutableMapOf<HomeHighlightCacheKey, Song>()
+    }
+    val precomputeSequences = remember {
+        mutableMapOf<HomeHighlightCacheKey, Long>()
+    }
+    val runningPrecomputeJobs = remember {
+        mutableMapOf<HomeHighlightCacheKey, Job>()
+    }
+    val priorityPrecomputeKeys = remember {
         mutableSetOf<HomeHighlightCacheKey>()
+    }
+    val precomputeBacklog = remember {
+        mutableMapOf<HomeHighlightCacheKey, Song>()
+    }
+    val nextPrecomputeSequence = remember { mutableStateOf(0L) }
+    val refillingPrecomputeBacklog = remember {
+        mutableStateOf(false)
     }
     // Palette extraction is CPU work; cap it so Home does not
     // flood Dispatchers.Default on open.
@@ -294,6 +339,29 @@ fun HomeScreen(
     } else {
         null
     }
+    // Cancel precompute jobs that are no longer wanted
+    // (old mode, superseded suggestions): left running,
+    // they hold semaphore permits and queue ahead of the
+    // current song/album color. This screen's own copy,
+    // like the rest of its indicator code.
+    fun cancelStaleHomePrecomputeJobs(
+        isStale: (HomeHighlightCacheKey) -> Boolean
+    ) {
+        val staleKeys = precomputeJobs.keys.filter(isStale)
+        for (key in staleKeys) {
+            precomputeJobs.remove(key)?.cancel()
+            precomputeTargets.remove(key)
+            precomputeSequences.remove(key)
+            runningPrecomputeJobs.remove(key)
+            priorityPrecomputeKeys.remove(key)
+        }
+        // Cap-dropped targets go stale on the same axis:
+        // refilling one after a mode/suggestions change
+        // would compute a color nobody is about to show.
+        precomputeBacklog.keys.filter(isStale).forEach {
+            precomputeBacklog.remove(it)
+        }
+    }
     // One precompute job: deduped by cache key, capped by
     // the semaphore, best-effort. Completion only recomposes
     // Home when the landed color is the one currently on
@@ -301,20 +369,128 @@ fun HomeScreen(
     // current (the song flow recomposes then), so bumping
     // for every item would recompose all of Home dozens of
     // times during the first precompute batch.
-    fun launchHomePrecompute(song: Song, cacheKey: HomeHighlightCacheKey) {
-        if (song.id == -1L ||
-            cacheKey in highlightColorCache ||
-            !precomputingHighlightKeys.add(cacheKey)
-        ) {
+    fun launchHomePrecompute(
+        song: Song,
+        cacheKey: HomeHighlightCacheKey,
+        priority: Boolean = false
+    ) {
+        if (song.id == -1L) {
             return
         }
-        coroutineScope.launch {
+        if (cacheKey in highlightColorCache) {
+            precomputeBacklog.remove(cacheKey)
+            return
+        }
+        if (cacheKey in precomputeJobs) {
+            // Already queued from an earlier batch:
+            // dedupe alone would keep its old FIFO
+            // position in the semaphore queue, behind
+            // every waiter launched before it. A priority
+            // request (current song/album) promotes it
+            // instead: cancel every still-queued
+            // non-priority waiter (ahead of it and behind
+            // it, or the relaunched job would queue behind
+            // the ones that were behind), relaunch it
+            // first, then relaunch the displaced waiters
+            // in their original order. Jobs already
+            // holding a permit, and the other priority job
+            // (song vs album), are never touched. After
+            // promotion it is the earliest queued
+            // non-priority waiter, so repeat batches do
+            // not promote (and churn) again.
+            if (!priority || cacheKey in runningPrecomputeJobs) {
+                return
+            }
+            val sequence = precomputeSequences[cacheKey] ?: return
+            val queuedKeys = precomputeJobs.keys.filter { key ->
+                key != cacheKey &&
+                    key !in runningPrecomputeJobs &&
+                    key !in priorityPrecomputeKeys
+            }
+            if (queuedKeys.none {
+                    (precomputeSequences[it] ?: Long.MAX_VALUE) <
+                        sequence
+                }
+            ) {
+                return
+            }
+            val displaced = queuedKeys
+                .sortedBy {
+                    precomputeSequences[it] ?: Long.MAX_VALUE
+                }
+                .mapNotNull { key ->
+                    precomputeTargets[key]?.let { key to it }
+                }
+            for (key in queuedKeys + cacheKey) {
+                precomputeJobs.remove(key)?.cancel()
+                precomputeTargets.remove(key)
+                precomputeSequences.remove(key)
+                priorityPrecomputeKeys.remove(key)
+            }
+            // Displaced waiters that hit the cap on
+            // relaunch belong ahead of the older
+            // cap-dropped backlog.
+            val olderBacklog = precomputeBacklog.toMap()
+            precomputeBacklog.clear()
+            launchHomePrecompute(song, cacheKey, priority = true)
+            for ((displacedKey, displacedSong) in displaced) {
+                launchHomePrecompute(displacedSong, displacedKey)
+            }
+            for ((key, backlogSong) in olderBacklog) {
+                if (key !in precomputeBacklog) {
+                    precomputeBacklog[key] = backlogSong
+                }
+            }
+            return
+        }
+        // Bound the queue, not just the concurrency: the
+        // semaphore caps running jobs, but a whole Home
+        // batch (dozens of items) could queue as waiters
+        // behind it, and a superseded batch queued ahead
+        // of the next one. The current song/album launch
+        // with priority so the cap can never block the
+        // color that is on screen; stale cancellation in
+        // the effects below keeps the total bounded.
+        // Dropped targets wait in the backlog and refill
+        // as jobs finish, instead of needing the next
+        // suggestions/mode change.
+        if (!priority &&
+            precomputeJobs.size >= HOME_PRECOMPUTE_MAX_JOBS
+        ) {
+            if (cacheKey !in precomputeBacklog) {
+                precomputeBacklog[cacheKey] = song
+            }
+            return
+        }
+        precomputeBacklog.remove(cacheKey)
+        // LAZY + assign-then-start, with completion cleanup:
+        // a job cancelled before its body dispatched never
+        // runs a finally, and its dedupe entry would block
+        // that color for the rest of this composition.
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val color = precomputeSemaphore.withPermit {
-                    computeHomeHighlightColor(
-                        context, song, cacheKey.mode, cacheKey.background
-                    )
+                    // Permit held from here: promotion must
+                    // not cancel this job as a mere waiter.
+                    runningPrecomputeJobs[cacheKey] =
+                        currentCoroutineContext()[Job]!!
+                    try {
+                        computeHomeHighlightColor(
+                            context, song,
+                            cacheKey.mode, cacheKey.background
+                        )
+                    } finally {
+                        if (runningPrecomputeJobs[cacheKey] ===
+                            currentCoroutineContext()[Job]
+                        ) {
+                            runningPrecomputeJobs.remove(cacheKey)
+                        }
+                    }
                 }
+                // Cancelled while palette work was blocking
+                // (stale mode/suggestions, or Home left): do
+                // not cache or repaint from a superseded job.
+                ensureActive()
                 if (color != null) {
                     storeHomeHighlightColor(
                         highlightColorCache, cacheKey, color,
@@ -333,10 +509,59 @@ fun HomeScreen(
             } catch (t: Throwable) {
                 // Best-effort: the pending default color
                 // and the scheme color still apply.
-            } finally {
-                precomputingHighlightKeys.remove(cacheKey)
             }
         }
+        precomputeJobs[cacheKey] = job
+        precomputeTargets[cacheKey] = song
+        precomputeSequences[cacheKey] = nextPrecomputeSequence.value++
+        if (priority) {
+            priorityPrecomputeKeys.add(cacheKey)
+        }
+        job.invokeOnCompletion {
+            // Identity-checked: a cancelled old job must not
+            // drop a newer job's dedupe entry. Then refill
+            // the freed cap slot from the backlog: launch
+            // the oldest cap-dropped targets that are
+            // still wanted (stale ones were pruned by the
+            // batch/mode change that superseded them),
+            // instead of the tail waiting for the next
+            // suggestions/mode change. Only cap-dropped
+            // targets ever enter the backlog, so a color
+            // that computed to null or failed is not
+            // retried here and refill cannot loop.
+            if (precomputeJobs[cacheKey] === job) {
+                precomputeJobs.remove(cacheKey)
+                precomputeTargets.remove(cacheKey)
+                precomputeSequences.remove(cacheKey)
+                priorityPrecomputeKeys.remove(cacheKey)
+            }
+            if (!refillingPrecomputeBacklog.value &&
+                coroutineScope.isActive
+            ) {
+                refillingPrecomputeBacklog.value = true
+                try {
+                    while (precomputeJobs.size <
+                        HOME_PRECOMPUTE_MAX_JOBS &&
+                        precomputeBacklog.isNotEmpty()
+                    ) {
+                        val (backlogKey, backlogSong) =
+                            precomputeBacklog.entries.first()
+                        precomputeBacklog.remove(backlogKey)
+                        if (backlogKey in highlightColorCache ||
+                            backlogKey in precomputeJobs
+                        ) {
+                            continue
+                        }
+                        launchHomePrecompute(
+                            backlogSong, backlogKey
+                        )
+                    }
+                } finally {
+                    refillingPrecomputeBacklog.value = false
+                }
+            }
+        }
+        job.start()
     }
     // Mode switch (or first composition) with a song already
     // current: precompute its Home colors in the new mode,
@@ -353,12 +578,26 @@ fun HomeScreen(
             preferredMode != PlayerColorScheme.Mode.VibrantColor &&
             preferredMode != PlayerColorScheme.Mode.VibrantColorEnhanced
         ) {
+            // Blue modes need no precompute: drop any
+            // theme-mode jobs still queued from before.
+            cancelStaleHomePrecomputeJobs { true }
             return@LaunchedEffect
         }
+        // Mode/background/night switch: cancel the old
+        // jobs right away, before launching the current
+        // song/album below, so the new mode's on-screen
+        // color is not stuck behind the stale queue. Album
+        // colors adjust against black, so only song-row
+        // jobs go stale on a card-background change.
+        cancelStaleHomePrecomputeJobs { key ->
+            key.mode != preferredMode ||
+                key.isNightMode != isNightMode ||
+                (!key.isAlbum && key.background != cardBackground)
+        }
         if (hasCurrentSong) {
-            launchHomePrecompute(currentSong, songCacheKey)
+            launchHomePrecompute(currentSong, songCacheKey, priority = true)
             if (currentSong.albumId != -1L) {
-                launchHomePrecompute(currentSong, albumCacheKey)
+                launchHomePrecompute(currentSong, albumCacheKey, priority = true)
             }
         }
     }
@@ -381,9 +620,31 @@ fun HomeScreen(
             preferredMode != PlayerColorScheme.Mode.VibrantColor &&
             preferredMode != PlayerColorScheme.Mode.VibrantColorEnhanced
         ) {
+            cancelStaleHomePrecomputeJobs { true }
             return@LaunchedEffect
         }
-        if (suggestions.isEmpty()) return@LaunchedEffect
+        if (suggestions.isEmpty()) {
+            // Transient empty (a loading refresh between
+            // two real batches): do not cancel the
+            // in-flight batch or prune its backlog, or
+            // every refresh would throw away queued work
+            // and recompute it when the same suggestions
+            // return. A genuinely new batch below still
+            // cancels whatever it supersedes. The current
+            // song/album priority launch still happens
+            // right away.
+            if (hasCurrentSong) {
+                launchHomePrecompute(
+                    currentSong, songCacheKey, priority = true
+                )
+                if (currentSong.albumId != -1L) {
+                    launchHomePrecompute(
+                        currentSong, albumCacheKey, priority = true
+                    )
+                }
+            }
+            return@LaunchedEffect
+        }
         // Let Home settle first instead of competing with the
         // first composition / cover loads.
         delay(150.milliseconds)
@@ -459,14 +720,32 @@ fun HomeScreen(
         // song right after opening Home must not queue behind
         // every Listen now album in the semaphore.
         val targets = mutableListOf<Pair<Song, HomeHighlightCacheKey>>()
+        // Current song/album first: their colors are the
+        // ones on screen, ahead of every section item.
+        if (hasCurrentSong) {
+            targets.add(currentSong to songCacheKey)
+            if (currentSong.albumId != -1L) {
+                targets.add(currentSong to albumCacheKey)
+            }
+        }
         val maxSectionSize = sectionTargets.maxOfOrNull { it.size } ?: 0
         for (index in 0 until maxSectionSize) {
             for (section in sectionTargets) {
                 section.getOrNull(index)?.let { targets.add(it) }
             }
         }
-        for ((song, cacheKey) in targets.distinctBy { it.second }) {
-            launchHomePrecompute(song, cacheKey)
+        val distinctTargets = targets.distinctBy { it.second }
+        // Cancel jobs this batch supersedes (suggestions
+        // or orientation changed) instead of letting them
+        // run ahead of this batch in the semaphore queue.
+        val desiredKeys = distinctTargets.map { it.second }.toSet()
+        cancelStaleHomePrecomputeJobs { it !in desiredKeys }
+        for ((song, cacheKey) in distinctTargets) {
+            launchHomePrecompute(
+                song, cacheKey,
+                priority = cacheKey == songCacheKey ||
+                    cacheKey == albumCacheKey
+            )
         }
     }
 
@@ -595,6 +874,13 @@ fun HomeScreen(
 private const val HOME_FALLBACK_BLUE = 0xFF55B7FE.toInt()
 private const val HOME_HIGHLIGHT_CACHE_MAX = 128
 private const val HOME_PRECOMPUTE_COVER_SIZE = 256
+// Cap on queued+running Home precompute jobs (the
+// semaphore separately caps concurrency at 3). Sized to
+// cover a full landscape Home batch; the current
+// song/album launch with priority and are never blocked
+// by it, so the cap only drops the off-screen tail of an
+// oversized batch.
+private const val HOME_PRECOMPUTE_MAX_JOBS = 48
 
 private data class HomeHighlightCacheKey(
     val id: Long,
@@ -604,6 +890,23 @@ private data class HomeHighlightCacheKey(
     val rawDateModified: Long,
     val isNightMode: Boolean
 )
+
+// Home's retained highlight-color cache, kept in this
+// file like the rest of Home's own indicator code. It
+// survives leaving/returning to Home and rotation, so
+// the batch is not recomputed on every visit. It holds
+// only Int colors keyed by song/album id, mode,
+// background and night mode — no Context, Activity, View
+// or Song — and storeHomeHighlightColor caps it at
+// HOME_HIGHLIGHT_CACHE_MAX entries, so it cannot leak or
+// grow without bound. Precompute jobs themselves stay
+// composition-scoped and are cancelled on leaving Home;
+// only finished colors are retained. All access is from
+// the main thread (composition, effects, and job
+// completions in the composition scope).
+private object HomeHighlightColorStore {
+    val cache = mutableMapOf<HomeHighlightCacheKey, Int>()
+}
 
 private fun storeHomeHighlightColor(
     cache: MutableMap<HomeHighlightCacheKey, Int>,

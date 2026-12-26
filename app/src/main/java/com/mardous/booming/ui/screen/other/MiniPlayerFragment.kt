@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -432,7 +433,14 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     private fun precomputeNeighbourTitleColors(queue: List<Song>, current: Int) {
-        if (queue.isEmpty() || current !in queue.indices) return
+        if (queue.isEmpty()) {
+            // No neighbours left to precompute for: drop
+            // any theme-mode jobs still queued instead of
+            // letting them run for a cleared queue.
+            cancelStalePrecomputeJobs { true }
+            return
+        }
+        if (current !in queue.indices) return
         val from = (current - 2).coerceAtLeast(0)
         val to = (current + 3).coerceAtMost(queue.size - 1)
         val seenIds = mutableSetOf<Long>()
@@ -464,24 +472,64 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         }
     }
 
+    // Cancel precompute jobs that are no longer wanted.
+    // Neighbour-set changes already cancel obsolete songs
+    // above; this covers the mode/background/night axis,
+    // which that filter does not: without it, old-mode
+    // neighbour jobs stayed queued ahead of the new mode's
+    // current-song color after a mode switch, and repeated
+    // switches could stack one neighbour set per mode.
+    // This fragment's own copy, like the rest of its
+    // title-color code.
+    private fun cancelStalePrecomputeJobs(
+        isStale: (TitleColorCacheKey) -> Boolean
+    ) {
+        val staleKeys = precomputeJobs.keys.filter(isStale)
+        for (key in staleKeys) {
+            precomputeJobs.remove(key)?.cancel()
+            precomputingKeys.remove(key)
+        }
+    }
+
     private fun precomputeTitleColor(song: Song) {
-        if (song.id == -1L || _binding == null || context == null) return
         val mode = Preferences.getNowPlayingColorSchemeMode(
             Preferences.nowPlayingScreen
         )
+        // Stale cancellation comes before the empty-song /
+        // no-view early return below: switching to a blue
+        // mode (or a new theme mode/background) with an
+        // empty queue still has to drop the old theme-mode
+        // neighbour jobs, or they keep running for colors
+        // that will never paint. Cancelling paints
+        // nothing, so this is safe without a binding; the
+        // background/night axis only needs a context, and
+        // without one the mode axis still applies.
         // Other modes paint exact blue as their final color, so
-        // there is nothing to precompute for them.
+        // there is nothing to precompute for them: drop any
+        // theme-mode jobs still queued from before.
         if (mode != PlayerColorScheme.Mode.MaterialYou &&
             mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
             mode != PlayerColorScheme.Mode.VibrantColor &&
             mode != PlayerColorScheme.Mode.VibrantColorEnhanced
         ) {
+            cancelStalePrecomputeJobs { true }
+            return
+        }
+        if (context == null) {
+            cancelStalePrecomputeJobs { it.mode != mode }
             return
         }
         val background = surfaceColor()
+        val isNightMode = requireContext().isNightMode
+        cancelStalePrecomputeJobs { key ->
+            key.mode != mode ||
+                key.background != background ||
+                key.isNightMode != isNightMode
+        }
+        if (song.id == -1L || _binding == null) return
         val cacheKey = TitleColorCacheKey(
             song.id, mode, background,
-            song.rawDateModified, requireContext().isNightMode
+            song.rawDateModified, isNightMode
         )
         if (cacheKey in titleColorCache || !precomputingKeys.add(cacheKey)) {
             return
@@ -502,6 +550,12 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             try {
                 val color = precomputeSemaphore.withPermit {
                     computeTitleColor(activityContext, song, mode, background)
+                }
+                // Cancelled while palette work was blocking
+                // (stale neighbour/mode): do not cache or
+                // repaint from a superseded job.
+                if (!currentCoroutineContext().isActive) {
+                    return@launch
                 }
                 if (color != null) {
                     // No clear-all eviction from precompute: it

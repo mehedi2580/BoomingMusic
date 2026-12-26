@@ -115,7 +115,12 @@ import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.LOCKED_QUEUE
 import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
@@ -180,8 +185,41 @@ fun QueueScreen(
     // the pending default color repaints with the real color
     // right away.
     var highlightCacheVersion by remember { mutableStateOf(0) }
-    val precomputingHighlightKeys = remember {
+    // In-flight precompute jobs by cache key, so stale
+    // ones (old mode, rows scrolled away from) can be
+    // cancelled instead of queueing ahead of the colors
+    // about to be shown.
+    val precomputeJobs = remember {
+        mutableMapOf<List<Any>, Job>()
+    }
+    // Bookkeeping for priority promotion and cap refill
+    // (this screen's own copy): what each job computes,
+    // its launch order, whether it holds a semaphore
+    // permit already, and whether it launched with
+    // priority. The backlog holds cap-dropped targets in
+    // launch order so a finishing job can refill the
+    // freed slot instead of the tail waiting for the next
+    // scroll/song change. Plain remembered maps, written
+    // from effects and job completions on the main
+    // thread, never read during composition.
+    val precomputeTargets = remember {
+        mutableMapOf<List<Any>, QueuePrecomputeTarget>()
+    }
+    val precomputeSequences = remember {
+        mutableMapOf<List<Any>, Long>()
+    }
+    val runningPrecomputeJobs = remember {
+        mutableMapOf<List<Any>, Job>()
+    }
+    val priorityPrecomputeKeys = remember {
         mutableSetOf<List<Any>>()
+    }
+    val precomputeBacklog = remember {
+        mutableMapOf<List<Any>, QueuePrecomputeTarget>()
+    }
+    val nextPrecomputeSequence = remember { mutableStateOf(0L) }
+    val refillingPrecomputeBacklog = remember {
+        mutableStateOf(false)
     }
     // Palette extraction is CPU work; cap it so a settled queue
     // does not flood Dispatchers.Default.
@@ -291,17 +329,290 @@ fun QueueScreen(
             listState.layoutInfo.visibleItemsInfo.map { it.index }
         }
     }
+    // Cancel precompute jobs that are no longer wanted
+    // (old mode, rows scrolled away from): left running,
+    // they hold semaphore permits and queue ahead of the
+    // current row's color. This screen's own copy, like
+    // the rest of its indicator code.
+    fun cancelStaleQueuePrecomputeJobs(
+        isStale: (List<Any>) -> Boolean
+    ) {
+        val staleKeys = precomputeJobs.keys.filter(isStale)
+        for (key in staleKeys) {
+            precomputeJobs.remove(key)?.cancel()
+            precomputeTargets.remove(key)
+            precomputeSequences.remove(key)
+            runningPrecomputeJobs.remove(key)
+            priorityPrecomputeKeys.remove(key)
+        }
+        // Cap-dropped targets go stale on the same axis:
+        // refilling one after a mode/scroll change would
+        // compute a color nobody is about to show.
+        precomputeBacklog.keys.filter(isStale).forEach {
+            precomputeBacklog.remove(it)
+        }
+    }
+    fun launchQueuePrecompute(
+        song: Song,
+        cacheKey: List<Any>,
+        mode: PlayerColorScheme.Mode,
+        background: Int,
+        priority: Boolean = false
+    ) {
+        if (song.id == -1L) {
+            return
+        }
+        if (cacheKey in highlightColorCache) {
+            precomputeBacklog.remove(cacheKey)
+            return
+        }
+        val target = QueuePrecomputeTarget(song, mode, background)
+        if (cacheKey in precomputeJobs) {
+            // Already queued from an earlier batch (as a
+            // visible row/neighbour): dedupe alone would
+            // keep its old FIFO position in the semaphore
+            // queue, so a skip/auto-advance would wait
+            // behind the whole batch. A priority request
+            // promotes it instead: cancel every
+            // still-queued non-priority waiter (ahead of
+            // it and behind it, or the relaunched job
+            // would queue behind the ones that were
+            // behind), relaunch the current song first,
+            // then relaunch the displaced waiters in
+            // their original order. Jobs already holding
+            // a permit are never touched. After promotion
+            // the current job is the earliest queued
+            // waiter, so repeat effect restarts do not
+            // promote (and churn) again.
+            if (!priority || cacheKey in runningPrecomputeJobs) {
+                return
+            }
+            val sequence = precomputeSequences[cacheKey] ?: return
+            val queuedKeys = precomputeJobs.keys.filter { key ->
+                key != cacheKey &&
+                    key !in runningPrecomputeJobs &&
+                    key !in priorityPrecomputeKeys
+            }
+            if (queuedKeys.none {
+                    (precomputeSequences[it] ?: Long.MAX_VALUE) <
+                        sequence
+                }
+            ) {
+                return
+            }
+            val displaced = queuedKeys
+                .sortedBy {
+                    precomputeSequences[it] ?: Long.MAX_VALUE
+                }
+                .mapNotNull { key ->
+                    precomputeTargets[key]?.let { key to it }
+                }
+            for (key in queuedKeys + cacheKey) {
+                precomputeJobs.remove(key)?.cancel()
+                precomputeTargets.remove(key)
+                precomputeSequences.remove(key)
+                priorityPrecomputeKeys.remove(key)
+            }
+            // Displaced waiters that hit the cap on
+            // relaunch belong ahead of the older
+            // cap-dropped backlog.
+            val olderBacklog = precomputeBacklog.toMap()
+            precomputeBacklog.clear()
+            launchQueuePrecompute(
+                song, cacheKey, mode, background, priority = true
+            )
+            for ((displacedKey, displacedTarget) in displaced) {
+                launchQueuePrecompute(
+                    displacedTarget.song, displacedKey,
+                    displacedTarget.mode, displacedTarget.background
+                )
+            }
+            for ((key, backlogTarget) in olderBacklog) {
+                if (key !in precomputeBacklog) {
+                    precomputeBacklog[key] = backlogTarget
+                }
+            }
+            return
+        }
+        // Bound the queue, not just the concurrency: the
+        // semaphore caps running jobs, but without this
+        // cap each settled scroll position could queue a
+        // fresh batch of waiters behind the previous one.
+        // The current song launches with priority so the
+        // cap can never block the color on screen; stale
+        // cancellation in the effect below keeps the total
+        // bounded. Dropped targets wait in the backlog
+        // and refill as jobs finish, instead of needing
+        // the next scroll/song change.
+        if (!priority &&
+            precomputeJobs.size >= QUEUE_PRECOMPUTE_MAX_JOBS
+        ) {
+            if (cacheKey !in precomputeBacklog) {
+                precomputeBacklog[cacheKey] = target
+            }
+            return
+        }
+        precomputeBacklog.remove(cacheKey)
+        // LAZY + assign-then-start, with completion cleanup:
+        // a job cancelled before its body dispatched never
+        // runs a finally, and its dedupe entry would block
+        // that color for the rest of this composition.
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val color = precomputeSemaphore.withPermit {
+                    // Permit held from here: promotion must
+                    // not cancel this job as a mere waiter.
+                    runningPrecomputeJobs[cacheKey] =
+                        currentCoroutineContext()[Job]!!
+                    try {
+                        computeQueueHighlightColor(
+                            context, song, mode, background
+                        )
+                    } finally {
+                        if (runningPrecomputeJobs[cacheKey] ===
+                            currentCoroutineContext()[Job]
+                        ) {
+                            runningPrecomputeJobs.remove(cacheKey)
+                        }
+                    }
+                }
+                // Cancelled while palette work was blocking
+                // (stale row/mode): do not cache or repaint
+                // from a superseded job.
+                ensureActive()
+                if (color != null) {
+                    // No clear-all eviction from precompute:
+                    // scrolling would thrash the cache.
+                    // Evict only the oldest entry when full
+                    // (never the current song's), so the
+                    // current row's precomputed color is
+                    // always stored and cannot flip back
+                    // to the pending default color.
+                    if (highlightColorCache.size >= 128 &&
+                        cacheKey !in highlightColorCache
+                    ) {
+                        highlightColorCache.keys.firstOrNull {
+                            it.firstOrNull() != latestCurrentSongId
+                        }?.let { highlightColorCache.remove(it) }
+                    }
+                    highlightColorCache[cacheKey] = color
+                    highlightCacheVersion++
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Best-effort: the pending default color
+                // and the scheme color still apply.
+            }
+        }
+        precomputeJobs[cacheKey] = job
+        precomputeTargets[cacheKey] = target
+        precomputeSequences[cacheKey] = nextPrecomputeSequence.value++
+        if (priority) {
+            priorityPrecomputeKeys.add(cacheKey)
+        }
+        job.invokeOnCompletion {
+            // Identity-checked: a cancelled old job must not
+            // drop a newer job's dedupe entry. Then refill
+            // the freed cap slot from the backlog; a
+            // stale-cancelled job was already removed
+            // above, so it only refills targets that are
+            // still wanted.
+            if (precomputeJobs[cacheKey] === job) {
+                precomputeJobs.remove(cacheKey)
+                precomputeTargets.remove(cacheKey)
+                precomputeSequences.remove(cacheKey)
+                priorityPrecomputeKeys.remove(cacheKey)
+            }
+            // Refill the freed cap slot from the backlog:
+            // launch the oldest cap-dropped targets that
+            // are still wanted (stale ones were pruned by
+            // the batch/mode change that superseded them),
+            // instead of the tail waiting for the next
+            // scroll/song change. Only cap-dropped targets
+            // ever enter the backlog, so a color that
+            // computed to null or failed is not retried
+            // here and refill cannot loop.
+            if (!refillingPrecomputeBacklog.value &&
+                coroutineScope.isActive
+            ) {
+                refillingPrecomputeBacklog.value = true
+                try {
+                    while (precomputeJobs.size <
+                        QUEUE_PRECOMPUTE_MAX_JOBS &&
+                        precomputeBacklog.isNotEmpty()
+                    ) {
+                        val (backlogKey, backlogTarget) =
+                            precomputeBacklog.entries.first()
+                        precomputeBacklog.remove(backlogKey)
+                        if (backlogKey in highlightColorCache ||
+                            backlogKey in precomputeJobs
+                        ) {
+                            continue
+                        }
+                        launchQueuePrecompute(
+                            backlogTarget.song, backlogKey,
+                            backlogTarget.mode,
+                            backlogTarget.background
+                        )
+                    }
+                } finally {
+                    refillingPrecomputeBacklog.value = false
+                }
+            }
+        }
+        job.start()
+    }
+    // Keyed on the current song (via its cache key, which
+    // also carries mode/background/night) and on whether
+    // the indicator is active, not just on scroll/queue:
+    // a skip or auto-advance while scrolled away from the
+    // current row must restart this effect so the new
+    // current song gets its immediate priority launch
+    // below instead of waiting for the next scroll. The
+    // keys cannot restart-loop: precompute completion
+    // only bumps highlightCacheVersion, and the cache key
+    // is a list compared by contents, so recomposition
+    // alone never changes a key. Restarting also cancels
+    // a batch still in its settle delay, so the batch
+    // below always runs with the fresh current
+    // song/key, never a stale captured one. This effect
+    // never scrolls; auto-locate is a separate effect.
     LaunchedEffect(
-        visibleQueueIndices, playQueue, preferredMode, indicatorBackground
+        visibleQueueIndices, playQueue, preferredMode,
+        indicatorBackground, highlightCacheKey, indicatorActive
     ) {
         // Other modes paint exact blue as their final color,
-        // so there is nothing to precompute for them.
+        // so there is nothing to precompute for them: drop
+        // any theme-mode jobs still queued from before.
         if (preferredMode != PlayerColorScheme.Mode.MaterialYou &&
             preferredMode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
             preferredMode != PlayerColorScheme.Mode.VibrantColor &&
             preferredMode != PlayerColorScheme.Mode.VibrantColorEnhanced
         ) {
+            cancelStaleQueuePrecomputeJobs { true }
             return@LaunchedEffect
+        }
+        // Mode/background/night switch: cancel the old jobs
+        // right away, before the settle delay below, so the
+        // new mode's current color is not stuck behind the
+        // stale queue. Cache keys are
+        // (songId, mode, background, rawDateModified, night).
+        cancelStaleQueuePrecomputeJobs { key ->
+            key.getOrNull(1) != preferredMode ||
+                key.getOrNull(2) != indicatorBackground ||
+                key.getOrNull(4) != context.isNightMode
+        }
+        // Current song first and immediately (dedupe makes
+        // repeat effect restarts on scroll cheap): its
+        // color is the one on screen and must not wait for
+        // the scroll to settle or queue behind visible rows.
+        if (indicatorActive && currentSong.id != -1L) {
+            launchQueuePrecompute(
+                currentSong, highlightCacheKey,
+                preferredMode, indicatorBackground,
+                priority = true
+            )
         }
         // Debounced by the effect restarting on scroll: wait
         // until the list settles instead of extracting palettes
@@ -311,53 +622,42 @@ fun QueueScreen(
         val from = (visibleQueueIndices.min() - 2).coerceAtLeast(0)
         val to = (visibleQueueIndices.max() + 3)
             .coerceAtMost(playQueue.size - 1)
+        // Priority order: current song, then visible rows
+        // in order, then neighbours.
+        val orderedSongs = mutableListOf<Song>()
         val seenIds = mutableSetOf<Long>()
+        fun addSong(song: Song?) {
+            if (song != null && song.id != -1L &&
+                seenIds.add(song.id)
+            ) {
+                orderedSongs.add(song)
+            }
+        }
+        if (indicatorActive) {
+            addSong(currentSong)
+        }
+        for (index in visibleQueueIndices.sorted()) {
+            addSong(playQueue.getOrNull(index))
+        }
         for (index in from..to) {
-            val song = playQueue.getOrNull(index) ?: continue
-            if (song.id == -1L || !seenIds.add(song.id)) continue
-            val cacheKey = listOf<Any>(
+            addSong(playQueue.getOrNull(index))
+        }
+        val desiredTargets = orderedSongs.map { song ->
+            song to listOf<Any>(
                 song.id, preferredMode, indicatorBackground,
                 song.rawDateModified, context.isNightMode
             )
-            if (cacheKey in highlightColorCache ||
-                !precomputingHighlightKeys.add(cacheKey)
-            ) {
-                continue
-            }
-            coroutineScope.launch {
-                try {
-                    val color = precomputeSemaphore.withPermit {
-                        computeQueueHighlightColor(
-                            context, song, preferredMode, indicatorBackground
-                        )
-                    }
-                    if (color != null) {
-                        // No clear-all eviction from precompute:
-                        // scrolling would thrash the cache.
-                        // Evict only the oldest entry when full
-                        // (never the current song's), so the
-                        // current row's precomputed color is
-                        // always stored and cannot flip back
-                        // to the pending default color.
-                        if (highlightColorCache.size >= 128 &&
-                            cacheKey !in highlightColorCache
-                        ) {
-                            highlightColorCache.keys.firstOrNull {
-                                it.firstOrNull() != latestCurrentSongId
-                            }?.let { highlightColorCache.remove(it) }
-                        }
-                        highlightColorCache[cacheKey] = color
-                        highlightCacheVersion++
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    // Best-effort: the pending default color
-                    // and the scheme color still apply.
-                } finally {
-                    precomputingHighlightKeys.remove(cacheKey)
-                }
-            }
+        }
+        // Cancel jobs this batch supersedes (scrolled away,
+        // queue changed) instead of letting them run ahead
+        // of this batch in the semaphore queue.
+        val desiredKeys = desiredTargets.map { it.second }.toSet()
+        cancelStaleQueuePrecomputeJobs { it !in desiredKeys }
+        for ((song, cacheKey) in desiredTargets) {
+            launchQueuePrecompute(
+                song, cacheKey, preferredMode, indicatorBackground,
+                priority = cacheKey == highlightCacheKey
+            )
         }
     }
     val reorderableListState = rememberReorderableLazyListState(listState) { from, to ->
@@ -971,6 +1271,23 @@ private suspend fun computeQueueHighlightColor(
 // in other modes / unusable scheme, never the pending
 // interim in Material You/Vibrant/Enhanced.
 private const val QUEUE_FALLBACK_BLUE = 0xFF55B7FE.toInt()
+// Cap on queued+running Queue precompute jobs (the
+// semaphore separately caps concurrency at 3). Sized to
+// cover the visible rows plus neighbours; the current
+// song launches with priority and is never blocked by
+// it, so the cap only drops the lowest-priority tail.
+private const val QUEUE_PRECOMPUTE_MAX_JOBS = 32
+
+// What one Queue precompute job computes, kept so a
+// queued job can be relaunched (priority promotion) or a
+// cap-dropped one refilled without recomputing its
+// inputs. Queue's own copy, like the rest of its
+// indicator code.
+private data class QueuePrecomputeTarget(
+    val song: Song,
+    val mode: PlayerColorScheme.Mode,
+    val background: Int
+)
 
 /**
  * Highlight color follows the player color mode: Material

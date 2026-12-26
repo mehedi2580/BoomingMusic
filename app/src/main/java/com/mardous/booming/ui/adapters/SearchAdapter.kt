@@ -120,11 +120,28 @@ class SearchAdapter(
     private var indicatorScope: kotlinx.coroutines.CoroutineScope? = null
     private val precomputingKeys = mutableSetOf<HighlightCacheKey>()
     private val precomputeJobs = mutableMapOf<HighlightCacheKey, Job>()
+    // Bookkeeping for priority promotion and cap refill
+    // (this adapter's own copy): what each job computes,
+    // its launch order, whether it holds a semaphore
+    // permit already, and whether it launched with
+    // priority. The backlog holds cap-dropped targets in
+    // launch order so a finishing job can refill the
+    // freed slot instead of the tail waiting for the next
+    // bind/scroll batch.
+    private val precomputeTargets =
+        mutableMapOf<HighlightCacheKey, PrecomputeTarget>()
+    private val precomputeSequences = mutableMapOf<HighlightCacheKey, Long>()
+    private val runningPrecomputeJobs =
+        mutableMapOf<HighlightCacheKey, Job>()
+    private val priorityPrecomputeKeys = mutableSetOf<HighlightCacheKey>()
+    private val precomputeBacklog =
+        mutableMapOf<HighlightCacheKey, PrecomputeTarget>()
+    private var nextPrecomputeSequence = 0L
+    private var refillingPrecomputeBacklog = false
     // Palette extraction is CPU work on Dispatchers.Default;
     // cap it so a settled list does not flood that pool and
     // compete with the player's own scheme generation.
     private val precomputeSemaphore = Semaphore(3)
-    private var precomputeScheduled = false
 
     private data class HighlightCacheKey(
         val songId: Long,
@@ -132,6 +149,13 @@ class SearchAdapter(
         val background: Int,
         val rawDateModified: Long,
         val isNightMode: Boolean
+    )
+
+    private data class PrecomputeTarget(
+        val scope: kotlinx.coroutines.CoroutineScope,
+        val song: Song,
+        val mode: PlayerColorScheme.Mode,
+        val background: Int
     )
     private val attachedRecyclerViews: MutableSet<RecyclerView> =
         Collections.newSetFromMap(WeakHashMap())
@@ -168,21 +192,25 @@ class SearchAdapter(
         WeakHashMap<RecyclerView, View.OnAttachStateChangeListener>()
     private var playingIndicatorStarted = false
     private val precomputeRunnable = Runnable {
-        precomputeScheduled = false
         precomputeVisibleHighlights()
     }
 
     private fun refreshHighlightColorForModeChange() {
-        // Schedule first: even if there is nothing to
+        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
+            Preferences.nowPlayingScreen
+        )
+        // Cancel old-mode precompute jobs right away, so the
+        // new mode's current/visible colors are not stuck
+        // behind a stale queue in the semaphore. In a blue
+        // (other) mode this cancels every theme-mode job.
+        cancelStalePrecomputeJobs { it.mode != preferredMode }
+        // Schedule next: even if there is nothing to
         // re-resolve yet, visible rows should precompute in
         // the new mode instead of waiting for the next bind.
         scheduleHighlightPrecompute()
         val song = lastPlayingSong ?: return
         val scheme = lastColorScheme ?: return
         if (song.id != playingSongId) return
-        val preferredMode = Preferences.getNowPlayingColorSchemeMode(
-            Preferences.nowPlayingScreen
-        )
         val background = activity.surfaceColor()
         val cacheKey = HighlightCacheKey(
             song.id, preferredMode, background,
@@ -368,7 +396,133 @@ class SearchAdapter(
         attachedRecyclerViews.forEach {
             it.removeCallbacks(precomputeRunnable)
         }
-        precomputeScheduled = false
+    }
+
+    // Cancel precompute jobs that are no longer wanted (old
+    // mode, or rows scrolled away from): left running, they
+    // hold semaphore permits and queue ahead of the colors
+    // that are actually about to be shown. Removing the
+    // dedupe key here lets the song recompute if it is
+    // wanted again; each job's finally is identity-checked,
+    // so a cancelled job cannot drop a newer job's entry.
+    // This adapter's own copy, like the rest of its
+    // indicator code.
+    private fun cancelStalePrecomputeJobs(
+        isStale: (HighlightCacheKey) -> Boolean
+    ) {
+        val staleKeys = precomputeJobs.keys.filter(isStale)
+        for (key in staleKeys) {
+            precomputeJobs.remove(key)?.cancel()
+            precomputingKeys.remove(key)
+            precomputeTargets.remove(key)
+            precomputeSequences.remove(key)
+            runningPrecomputeJobs.remove(key)
+            priorityPrecomputeKeys.remove(key)
+        }
+        // Cap-dropped targets go stale on the same axis:
+        // refilling one after a mode/scroll change would
+        // compute a color nobody is about to show.
+        precomputeBacklog.keys.filter(isStale).forEach {
+            precomputeBacklog.remove(it)
+        }
+    }
+
+    // The current song's job may already be queued from an
+    // earlier batch, behind every waiter launched before
+    // it (the semaphore queue is FIFO, so dedupe alone
+    // keeps that old position). Promote it: cancel every
+    // still-queued non-priority waiter (ahead of it and
+    // behind it, or the relaunched job would queue behind
+    // the ones that were behind), relaunch the current
+    // song first, then relaunch the displaced waiters in
+    // their original order. Jobs already holding a permit
+    // are never touched. After promotion the current job
+    // is the earliest queued waiter, so repeat batches do
+    // not promote (and churn) again.
+    private fun promotePrecomputeJob(
+        cacheKey: HighlightCacheKey,
+        target: PrecomputeTarget
+    ) {
+        if (cacheKey in runningPrecomputeJobs) return
+        val sequence = precomputeSequences[cacheKey] ?: return
+        val queuedKeys = precomputeJobs.keys.filter { key ->
+            key != cacheKey &&
+                key !in runningPrecomputeJobs &&
+                key !in priorityPrecomputeKeys
+        }
+        if (queuedKeys.none {
+                (precomputeSequences[it] ?: Long.MAX_VALUE) < sequence
+            }
+        ) {
+            return
+        }
+        val displaced = queuedKeys
+            .sortedBy { precomputeSequences[it] ?: Long.MAX_VALUE }
+            .mapNotNull { key ->
+                precomputeTargets[key]?.let { key to it }
+            }
+        for (key in queuedKeys + cacheKey) {
+            precomputeJobs.remove(key)?.cancel()
+            precomputingKeys.remove(key)
+            precomputeTargets.remove(key)
+            precomputeSequences.remove(key)
+            priorityPrecomputeKeys.remove(key)
+        }
+        // Displaced waiters that hit the cap on relaunch
+        // belong ahead of the older cap-dropped backlog.
+        val olderBacklog = precomputeBacklog.toMap()
+        precomputeBacklog.clear()
+        precomputeHighlight(
+            target.scope, target.song, target.mode,
+            target.background, priority = true
+        )
+        for ((_, displacedTarget) in displaced) {
+            precomputeHighlight(
+                displacedTarget.scope.takeIf { it.isActive }
+                    ?: target.scope,
+                displacedTarget.song,
+                displacedTarget.mode, displacedTarget.background
+            )
+        }
+        for ((key, backlogTarget) in olderBacklog) {
+            if (key !in precomputeBacklog) {
+                precomputeBacklog[key] = backlogTarget
+            }
+        }
+    }
+
+    // A job finished and freed a cap slot: launch the
+    // oldest cap-dropped targets that are still wanted
+    // (stale ones were pruned by cancelStalePrecomputeJobs
+    // on the batch/mode change that superseded them).
+    // Only cap-dropped targets ever enter the backlog, so
+    // a color that computed to null or failed is not
+    // retried here and refill cannot loop.
+    private fun refillPrecomputeBacklog() {
+        if (refillingPrecomputeBacklog) return
+        refillingPrecomputeBacklog = true
+        try {
+            while (precomputeJobs.size < PRECOMPUTE_MAX_JOBS &&
+                precomputeBacklog.isNotEmpty()
+            ) {
+                val (cacheKey, target) =
+                    precomputeBacklog.entries.first()
+                precomputeBacklog.remove(cacheKey)
+                if (cacheKey in highlightColorCache ||
+                    cacheKey in precomputeJobs
+                ) {
+                    continue
+                }
+                val scope = target.scope.takeIf { it.isActive }
+                    ?: indicatorScope?.takeIf { it.isActive }
+                    ?: continue
+                precomputeHighlight(
+                    scope, target.song, target.mode, target.background
+                )
+            }
+        } finally {
+            refillingPrecomputeBacklog = false
+        }
     }
 
     private fun stopPlayingIndicator() {
@@ -376,8 +530,16 @@ class SearchAdapter(
         playingStateJob?.cancel()
         playingStateJob = null
         indicatorScope = null
+        // Clear the backlog before cancelling, so the
+        // cancelled jobs' completion handlers refill
+        // nothing into a stopped indicator.
+        precomputeBacklog.clear()
         precomputeJobs.values.forEach { it.cancel() }
         precomputeJobs.clear()
+        precomputeTargets.clear()
+        precomputeSequences.clear()
+        runningPrecomputeJobs.clear()
+        priorityPrecomputeKeys.clear()
         // A job cancelled before its body dispatched never
         // runs its finally; without this its dedupe key
         // would block precompute for that song forever on
@@ -486,7 +648,6 @@ class SearchAdapter(
      * while Search/Queue kept working.
      */
     private fun scheduleHighlightPrecompute(exclude: RecyclerView? = null) {
-        if (precomputeScheduled) return
         // Only queue on a view that is in a window: a runnable
         // queued on a detached view only runs when it
         // re-attaches (if ever) and blocks scheduling for the
@@ -495,10 +656,13 @@ class SearchAdapter(
         val recyclerView = attachedRecyclerViews.firstOrNull {
             it !== exclude && it.isAttachedToWindow
         } ?: return
-        precomputeScheduled = true
-        // Debounced: binds during a scroll keep arriving, so wait
-        // until the list settles instead of extracting palettes
-        // for every row that flies past.
+        // True debounce: every bind/scroll activity resets
+        // the timer, so a batch only fires once activity has
+        // settled for the full delay. Before, the first bind
+        // armed a fixed timer and a fresh batch launched
+        // roughly every delay throughout a fling, queueing
+        // palette work for rows that had already flown past.
+        cancelScheduledPrecompute()
         recyclerView.postDelayed(precomputeRunnable, PRECOMPUTE_DELAY_MS)
     }
 
@@ -523,6 +687,9 @@ class SearchAdapter(
             mode != PlayerColorScheme.Mode.VibrantColor &&
             mode != PlayerColorScheme.Mode.VibrantColorEnhanced
         ) {
+            // Blue modes need no precompute: drop any
+            // theme-mode jobs still queued from before.
+            cancelStalePrecomputeJobs { true }
             return
         }
         val background = activity.surfaceColor()
@@ -546,11 +713,46 @@ class SearchAdapter(
         if (visiblePositions.isEmpty()) return
         val from = (visiblePositions.min() - 2).coerceAtLeast(0)
         val to = (visiblePositions.max() + 3).coerceAtMost(dataSet.size - 1)
+        // Priority order: the current song first (its color
+        // is the one on screen), then the visible rows in
+        // order, then the neighbours. Launching in plain
+        // position order queued the current song behind
+        // off-screen neighbours above it.
+        val orderedSongs = mutableListOf<Song>()
         val seenIds = mutableSetOf<Long>()
+        fun addSong(song: Song?) {
+            if (song != null && song.id != -1L &&
+                seenIds.add(song.id)
+            ) {
+                orderedSongs.add(song)
+            }
+        }
+        addSong(lastPlayingSong?.takeIf { it.id == playingSongId })
+        for (position in visiblePositions.sorted()) {
+            addSong(dataSet.getOrNull(position) as? Song)
+        }
         for (index in from..to) {
-            val song = dataSet.getOrNull(index) as? Song ?: continue
-            if (!seenIds.add(song.id)) continue
-            precomputeHighlight(scope, song, mode, background)
+            addSong(dataSet.getOrNull(index) as? Song)
+        }
+        // Cancel jobs for rows/modes this batch supersedes
+        // (scrolled away, dataset changed) instead of
+        // letting them run to completion ahead of this
+        // batch in the semaphore queue.
+        val desiredKeys = orderedSongs.map { song ->
+            HighlightCacheKey(
+                song.id, mode, background,
+                song.rawDateModified, activity.isNightMode
+            )
+        }.toSet()
+        cancelStalePrecomputeJobs { it !in desiredKeys }
+        for (song in orderedSongs) {
+            // The current song launches with priority: the
+            // cap can never drop it, and an already-queued
+            // job for it is promoted ahead of the waiters.
+            precomputeHighlight(
+                scope, song, mode, background,
+                priority = song.id == playingSongId
+            )
         }
     }
 
@@ -558,16 +760,47 @@ class SearchAdapter(
         scope: kotlinx.coroutines.CoroutineScope,
         song: Song,
         mode: PlayerColorScheme.Mode,
-        background: Int
+        background: Int,
+        priority: Boolean = false
     ) {
         if (song.id == -1L) return
         val cacheKey = HighlightCacheKey(
             song.id, mode, background,
             song.rawDateModified, activity.isNightMode
         )
-        if (cacheKey in highlightColorCache || !precomputingKeys.add(cacheKey)) {
+        if (cacheKey in highlightColorCache) {
+            precomputeBacklog.remove(cacheKey)
             return
         }
+        val target = PrecomputeTarget(scope, song, mode, background)
+        if (cacheKey in precomputeJobs) {
+            // Already queued from an earlier batch: a
+            // priority request promotes it instead of
+            // leaving it at its old FIFO position.
+            if (priority) {
+                promotePrecomputeJob(cacheKey, target)
+            }
+            return
+        }
+        // Bound the queue, not just the concurrency: the
+        // semaphore caps running jobs, but without this cap
+        // every batch could queue unbounded waiters behind
+        // it. Priority order above means the cap only ever
+        // drops the lowest-priority tail of a batch, and
+        // the current song launches with priority so the
+        // cap can never drop the color on screen. Dropped
+        // targets wait in the backlog and refill as jobs
+        // finish, instead of needing the next batch.
+        if (!priority && precomputeJobs.size >= PRECOMPUTE_MAX_JOBS) {
+            if (cacheKey !in precomputeBacklog) {
+                precomputeBacklog[cacheKey] = target
+            }
+            return
+        }
+        if (!precomputingKeys.add(cacheKey)) {
+            return
+        }
+        precomputeBacklog.remove(cacheKey)
         // LAZY + assign-then-start: the body could otherwise
         // finish (or throw) before the job is in the map, and
         // its identity-checked finally would leave the dedupe
@@ -575,7 +808,25 @@ class SearchAdapter(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val color = precomputeSemaphore.withPermit {
-                    computeHighlightColor(song, mode, background)
+                    // Permit held from here: promotion must
+                    // not cancel this job as a mere waiter.
+                    runningPrecomputeJobs[cacheKey] =
+                        currentCoroutineContext()[Job]!!
+                    try {
+                        computeHighlightColor(song, mode, background)
+                    } finally {
+                        if (runningPrecomputeJobs[cacheKey] ===
+                            currentCoroutineContext()[Job]
+                        ) {
+                            runningPrecomputeJobs.remove(cacheKey)
+                        }
+                    }
+                }
+                // Cancelled while palette work was blocking
+                // (stale row/mode): do not cache or repaint
+                // from a superseded job.
+                if (!currentCoroutineContext().isActive) {
+                    return@launch
                 }
                 if (color != null) {
                     // No clear-all eviction from precompute: a
@@ -625,10 +876,34 @@ class SearchAdapter(
                 ) {
                     precomputeJobs.remove(cacheKey)
                     precomputingKeys.remove(cacheKey)
+                    precomputeTargets.remove(cacheKey)
+                    precomputeSequences.remove(cacheKey)
+                    priorityPrecomputeKeys.remove(cacheKey)
                 }
             }
         }
         precomputeJobs[cacheKey] = job
+        precomputeTargets[cacheKey] = target
+        precomputeSequences[cacheKey] = nextPrecomputeSequence++
+        if (priority) {
+            priorityPrecomputeKeys.add(cacheKey)
+        }
+        job.invokeOnCompletion {
+            // Identity-checked cleanup for a job cancelled
+            // before its body dispatched (its finally never
+            // ran), then refill the freed cap slot from the
+            // backlog. A stale-cancelled job was already
+            // removed above, so it only refills targets
+            // that are still wanted.
+            if (precomputeJobs[cacheKey] === job) {
+                precomputeJobs.remove(cacheKey)
+                precomputingKeys.remove(cacheKey)
+                precomputeTargets.remove(cacheKey)
+                precomputeSequences.remove(cacheKey)
+                priorityPrecomputeKeys.remove(cacheKey)
+            }
+            refillPrecomputeBacklog()
+        }
         job.start()
     }
 
@@ -935,6 +1210,7 @@ class SearchAdapter(
         private const val PAYLOAD_PLAYING_STATE = "playing_state"
         private const val HIGHLIGHT_CACHE_MAX = 128
         private const val PRECOMPUTE_DELAY_MS = 150L
+        private const val PRECOMPUTE_MAX_JOBS = 48
         private const val PRECOMPUTE_COVER_SIZE = 256
         private const val HEADER = 0
         private const val ALBUM = 1
