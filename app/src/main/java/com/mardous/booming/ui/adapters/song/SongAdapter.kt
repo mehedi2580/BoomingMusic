@@ -605,7 +605,7 @@ open class SongAdapter(
                 visiblePositions.add(position)
                 val song = dataSet.getOrNull(position) ?: continue
                 if (song.id == oldId || song.id == newId) {
-                    bindPlayingIndicator(holder, song, isChecked(song))
+                    bindPlayingIndicator(holder, song)
                 }
             }
         }
@@ -675,13 +675,28 @@ open class SongAdapter(
         return createViewHolder(view, viewType)
     }
 
+    // Songs list own code: rebind the same holder in place
+    // instead of the item animator's change crossfade.
+    // Checking/unchecking (notifyItemChanged, no payload)
+    // otherwise fades a frozen snapshot of the old row
+    // (title color + EQ bars) over the rebound row — the
+    // multi-select ghost. Playing-state payload binds get
+    // the same in-place treatment.
+    override fun canReuseUpdatedViewHolder(
+        viewHolder: ViewHolder,
+        payloads: MutableList<Any>
+    ): Boolean {
+        return payloads.isEmpty() ||
+            payloads.contains(PAYLOAD_PLAYING_STATE)
+    }
+
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
         if (payloads.contains(PAYLOAD_PLAYING_STATE)) {
             // Playing-state-only update: title color + EQ, no image
             // reload or full rebind of the row.
             val song = dataSet.getOrNull(position)
             if (song != null) {
-                bindPlayingIndicator(holder, song, isChecked(song))
+                bindPlayingIndicator(holder, song)
                 return
             }
         }
@@ -1046,7 +1061,7 @@ open class SongAdapter(
         return adjusted
     }
 
-    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
+    private fun bindPlayingIndicator(holder: ViewHolder, song: Song) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
         // While the theme color is pending (highlightColor
         // null) the current song keeps the default title/EQ
@@ -1061,7 +1076,10 @@ open class SongAdapter(
             // reserved (INVISIBLE, never GONE) so the title
             // width does not shift when the EQ appears or
             // disappears on song change.
-            isInvisible = !(isCurrentSong && !isChecked)
+            // Songs list own code: checked (multi-select) rows
+            // keep the EQ too — selection must not hide or
+            // stop it; only non-current rows hide the EQ.
+            isInvisible = !isCurrentSong
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1096,7 +1114,7 @@ open class SongAdapter(
         holder.menu?.isGone = isChecked
         holder.title?.text = getSongTitle(song)
         holder.text?.text = getSongText(song)
-        bindPlayingIndicator(holder, song, isChecked)
+        bindPlayingIndicator(holder, song)
         // Check if imageContainer exists, so we can have a smooth transition without
         // CardView clipping, if it doesn't exist in current layout set transition name to image instead.
         if (holder.imageContainer != null) {

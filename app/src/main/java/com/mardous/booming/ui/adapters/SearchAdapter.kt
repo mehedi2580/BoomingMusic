@@ -596,7 +596,7 @@ class SearchAdapter(
                 visiblePositions.add(position)
                 val song = dataSet.getOrNull(position) as? Song ?: continue
                 if (song.id == oldId || song.id == newId) {
-                    bindPlayingIndicator(holder, song, isChecked(song))
+                    bindPlayingIndicator(holder, song)
                 }
             }
         }
@@ -993,7 +993,7 @@ class SearchAdapter(
         return adjusted
     }
 
-    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
+    private fun bindPlayingIndicator(holder: ViewHolder, song: Song) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
         // Null highlightColor = pending theme color: title
         // and EQ keep the default color until it is ready.
@@ -1005,7 +1005,10 @@ class SearchAdapter(
             // reserved (INVISIBLE, never GONE) so the title
             // width does not shift when the EQ appears or
             // disappears on song change.
-            isInvisible = !(isCurrentSong && !isChecked)
+            // Search list own code: checked (multi-select) rows
+            // keep the EQ too — selection must not hide or
+            // stop it; only non-current rows hide the EQ.
+            isInvisible = !isCurrentSong
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1047,11 +1050,26 @@ class SearchAdapter(
         }
     }
 
+    // Search list own code: rebind the same holder in place
+    // instead of the item animator's change crossfade.
+    // Checking/unchecking (notifyItemChanged, no payload)
+    // otherwise fades a frozen snapshot of the old row
+    // (title color + EQ bars) over the rebound row — the
+    // multi-select ghost. Playing-state payload binds get
+    // the same in-place treatment.
+    override fun canReuseUpdatedViewHolder(
+        viewHolder: ViewHolder,
+        payloads: MutableList<Any>
+    ): Boolean {
+        return payloads.isEmpty() ||
+            payloads.contains(PAYLOAD_PLAYING_STATE)
+    }
+
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
         if (payloads.contains(PAYLOAD_PLAYING_STATE)) {
             val song = dataSet.getOrNull(position) as? Song
             if (song != null) {
-                bindPlayingIndicator(holder, song, isChecked(song))
+                bindPlayingIndicator(holder, song)
                 return
             }
         }
@@ -1119,7 +1137,7 @@ class SearchAdapter(
                 holder.menu?.isGone = isChecked
                 holder.title?.text = song.title
                 holder.text?.text = song.songInfo()
-                bindPlayingIndicator(holder, song, isChecked)
+                bindPlayingIndicator(holder, song)
                 holder.image?.songImage(song)
                 scheduleHighlightPrecompute()
             }

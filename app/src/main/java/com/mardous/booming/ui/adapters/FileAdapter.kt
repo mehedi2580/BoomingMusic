@@ -601,7 +601,7 @@ class FileAdapter(
                 visiblePositions.add(position)
                 val song = files.getOrNull(position) as? Song ?: continue
                 if (song.id == oldId || song.id == newId) {
-                    bindPlayingIndicator(holder, song, isChecked(song))
+                    bindPlayingIndicator(holder, song)
                 }
             }
         }
@@ -998,7 +998,7 @@ class FileAdapter(
         return adjusted
     }
 
-    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
+    private fun bindPlayingIndicator(holder: ViewHolder, song: Song) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
         // Null highlightColor = pending theme color: title
         // and EQ keep the default color until it is ready.
@@ -1010,7 +1010,10 @@ class FileAdapter(
             // reserved (INVISIBLE, never GONE) so the title
             // width does not shift when the EQ appears or
             // disappears on song change.
-            isInvisible = !(isCurrentSong && !isChecked)
+            // Files list own code: checked (multi-select) rows
+            // keep the EQ too — selection must not hide or
+            // stop it; only non-current rows hide the EQ.
+            isInvisible = !isCurrentSong
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1052,11 +1055,26 @@ class FileAdapter(
         }
     }
 
+    // Files list own code: rebind the same holder in place
+    // instead of the item animator's change crossfade.
+    // Checking/unchecking (notifyItemChanged, no payload)
+    // otherwise fades a frozen snapshot of the old row
+    // (title color + EQ bars) over the rebound row — the
+    // multi-select ghost. Playing-state payload binds get
+    // the same in-place treatment.
+    override fun canReuseUpdatedViewHolder(
+        viewHolder: ViewHolder,
+        payloads: MutableList<Any>
+    ): Boolean {
+        return payloads.isEmpty() ||
+            payloads.contains(PAYLOAD_PLAYING_STATE)
+    }
+
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
         if (payloads.contains(PAYLOAD_PLAYING_STATE)) {
             val song = files.getOrNull(position) as? Song
             if (song != null) {
-                bindPlayingIndicator(holder, song, isChecked(song))
+                bindPlayingIndicator(holder, song)
                 return
             }
         }
@@ -1080,7 +1098,7 @@ class FileAdapter(
         holder.title?.text = getFileTitle(file)
         holder.text?.text = getFileText(holder, file)
         if (file is Song) {
-            bindPlayingIndicator(holder, file, isChecked)
+            bindPlayingIndicator(holder, file)
             scheduleHighlightPrecompute()
         } else {
             clearPlayingIndicator(holder)
