@@ -32,7 +32,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.RecyclerView
 import coil3.load
 import com.mardous.booming.R
@@ -233,28 +232,6 @@ class SearchAdapter(
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
-        // Search list own code: canReuseUpdatedViewHolder
-        // belongs to the ItemAnimator, not the adapter, so
-        // install this list's own animator here. Rebinding
-        // the same holder in place for check/uncheck
-        // (notifyItemChanged, no payload) and playing-state
-        // payloads avoids the change crossfade ghost (a
-        // frozen snapshot of the old title color + EQ bars
-        // fading over the rebound row). Only the stock
-        // DefaultItemAnimator is replaced; a custom animator
-        // set by the screen (or none) is left untouched.
-        if (recyclerView.itemAnimator?.javaClass == DefaultItemAnimator::class.java) {
-            recyclerView.itemAnimator = object : DefaultItemAnimator() {
-                override fun canReuseUpdatedViewHolder(
-                    viewHolder: RecyclerView.ViewHolder,
-                    payloads: MutableList<Any>
-                ): Boolean {
-                    return payloads.isEmpty() ||
-                        payloads.contains(PAYLOAD_PLAYING_STATE) ||
-                        super.canReuseUpdatedViewHolder(viewHolder, payloads)
-                }
-            }
-        }
         attachedRecyclerViews.add(recyclerView)
         if (recyclerView !in windowAttachListeners) {
             // The listener captures only this adapter, never the
@@ -619,7 +596,7 @@ class SearchAdapter(
                 visiblePositions.add(position)
                 val song = dataSet.getOrNull(position) as? Song ?: continue
                 if (song.id == oldId || song.id == newId) {
-                    bindPlayingIndicator(holder, song)
+                    bindPlayingIndicator(holder, song, isChecked(song))
                 }
             }
         }
@@ -1016,7 +993,7 @@ class SearchAdapter(
         return adjusted
     }
 
-    private fun bindPlayingIndicator(holder: ViewHolder, song: Song) {
+    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
         // Null highlightColor = pending theme color: title
         // and EQ keep the default color until it is ready.
@@ -1028,10 +1005,7 @@ class SearchAdapter(
             // reserved (INVISIBLE, never GONE) so the title
             // width does not shift when the EQ appears or
             // disappears on song change.
-            // Search list own code: checked (multi-select) rows
-            // keep the EQ too — selection must not hide or
-            // stop it; only non-current rows hide the EQ.
-            isInvisible = !isCurrentSong
+            isInvisible = !(isCurrentSong && !isChecked)
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1077,7 +1051,7 @@ class SearchAdapter(
         if (payloads.contains(PAYLOAD_PLAYING_STATE)) {
             val song = dataSet.getOrNull(position) as? Song
             if (song != null) {
-                bindPlayingIndicator(holder, song)
+                bindPlayingIndicator(holder, song, isChecked(song))
                 return
             }
         }
@@ -1145,7 +1119,7 @@ class SearchAdapter(
                 holder.menu?.isGone = isChecked
                 holder.title?.text = song.title
                 holder.text?.text = song.songInfo()
-                bindPlayingIndicator(holder, song)
+                bindPlayingIndicator(holder, song, isChecked)
                 holder.image?.songImage(song)
                 scheduleHighlightPrecompute()
             }

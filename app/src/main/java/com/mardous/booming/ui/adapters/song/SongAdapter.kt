@@ -35,7 +35,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.R
 import com.mardous.booming.coil.DEFAULT_SONG_IMAGE
@@ -234,28 +233,6 @@ open class SongAdapter(
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
-        // Songs list own code: canReuseUpdatedViewHolder
-        // belongs to the ItemAnimator, not the adapter, so
-        // install this list's own animator here. Rebinding
-        // the same holder in place for check/uncheck
-        // (notifyItemChanged, no payload) and playing-state
-        // payloads avoids the change crossfade ghost (a
-        // frozen snapshot of the old title color + EQ bars
-        // fading over the rebound row). Only the stock
-        // DefaultItemAnimator is replaced; a custom animator
-        // set by the screen (or none) is left untouched.
-        if (recyclerView.itemAnimator?.javaClass == DefaultItemAnimator::class.java) {
-            recyclerView.itemAnimator = object : DefaultItemAnimator() {
-                override fun canReuseUpdatedViewHolder(
-                    viewHolder: RecyclerView.ViewHolder,
-                    payloads: MutableList<Any>
-                ): Boolean {
-                    return payloads.isEmpty() ||
-                        payloads.contains(PAYLOAD_PLAYING_STATE) ||
-                        super.canReuseUpdatedViewHolder(viewHolder, payloads)
-                }
-            }
-        }
         attachedRecyclerViews.add(recyclerView)
         if (recyclerView !in windowAttachListeners) {
             // The listener captures only this adapter, never the
@@ -628,7 +605,7 @@ open class SongAdapter(
                 visiblePositions.add(position)
                 val song = dataSet.getOrNull(position) ?: continue
                 if (song.id == oldId || song.id == newId) {
-                    bindPlayingIndicator(holder, song)
+                    bindPlayingIndicator(holder, song, isChecked(song))
                 }
             }
         }
@@ -704,7 +681,7 @@ open class SongAdapter(
             // reload or full rebind of the row.
             val song = dataSet.getOrNull(position)
             if (song != null) {
-                bindPlayingIndicator(holder, song)
+                bindPlayingIndicator(holder, song, isChecked(song))
                 return
             }
         }
@@ -1069,7 +1046,7 @@ open class SongAdapter(
         return adjusted
     }
 
-    private fun bindPlayingIndicator(holder: ViewHolder, song: Song) {
+    private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
         val isCurrentSong = song.id != -1L && song.id == playingSongId
         // While the theme color is pending (highlightColor
         // null) the current song keeps the default title/EQ
@@ -1084,10 +1061,7 @@ open class SongAdapter(
             // reserved (INVISIBLE, never GONE) so the title
             // width does not shift when the EQ appears or
             // disappears on song change.
-            // Songs list own code: checked (multi-select) rows
-            // keep the EQ too — selection must not hide or
-            // stop it; only non-current rows hide the EQ.
-            isInvisible = !isCurrentSong
+            isInvisible = !(isCurrentSong && !isChecked)
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1122,7 +1096,7 @@ open class SongAdapter(
         holder.menu?.isGone = isChecked
         holder.title?.text = getSongTitle(song)
         holder.text?.text = getSongText(song)
-        bindPlayingIndicator(holder, song)
+        bindPlayingIndicator(holder, song, isChecked)
         // Check if imageContainer exists, so we can have a smooth transition without
         // CardView clipping, if it doesn't exist in current layout set transition name to image instead.
         if (holder.imageContainer != null) {
