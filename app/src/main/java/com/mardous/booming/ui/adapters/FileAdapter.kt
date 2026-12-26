@@ -28,6 +28,7 @@ import android.view.ViewGroup
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -1005,7 +1006,11 @@ class FileAdapter(
         val titleColor = color ?: holder.defaultTitleColor
         titleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
-            isVisible = isCurrentSong && !isChecked
+            // Files list own code: the EQ slot is always
+            // reserved (INVISIBLE, never GONE) so the title
+            // width does not shift when the EQ appears or
+            // disappears on song change.
+            isInvisible = !(isCurrentSong && !isChecked)
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1036,7 +1041,10 @@ class FileAdapter(
     private fun clearPlayingIndicator(holder: ViewHolder) {
         holder.defaultTitleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
-            isVisible = false
+            // Files list own code: folder/other rows reserve
+            // the same EQ slot, so song and folder rows line
+            // up and nothing shifts between them.
+            isInvisible = true
             // Recycled/non-song row: reset to all-small bars so
             // it can never scroll back frozen mid-height.
             showSmallBars()

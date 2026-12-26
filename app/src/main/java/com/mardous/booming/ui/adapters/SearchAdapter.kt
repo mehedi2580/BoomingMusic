@@ -27,7 +27,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
-import androidx.core.view.isVisible
+import androidx.core.view.isInvisible
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
@@ -1001,7 +1001,11 @@ class SearchAdapter(
         val titleColor = color ?: holder.defaultTitleColor
         titleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
-            isVisible = isCurrentSong && !isChecked
+            // Search list own code: the EQ slot is always
+            // reserved (INVISIBLE, never GONE) so the title
+            // width does not shift when the EQ appears or
+            // disappears on song change.
+            isInvisible = !(isCurrentSong && !isChecked)
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
@@ -1032,7 +1036,10 @@ class SearchAdapter(
     private fun clearPlayingIndicator(holder: ViewHolder) {
         holder.defaultTitleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
-            isVisible = false
+            // Search list own code: non-song rows reserve the
+            // same EQ slot, so song and album/artist rows line
+            // up and nothing shifts between them.
+            isInvisible = true
             // Recycled/non-song row: reset to all-small bars so
             // it can never scroll back frozen mid-height.
             showSmallBars()

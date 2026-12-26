@@ -1025,28 +1025,40 @@ fun QueueScreen(
                                         )
                                     }
 
-                                    if (isActiveCurrentSong) {
-                                        Spacer(Modifier.width(8.dp))
-                                        AnimatedEqBars(
-                                            color = highlightColor?.let { Color(it) }
-                                                ?: contentColor,
-                                            // Queue own code: only
-                                            // actually-playing
-                                            // animates; paused,
-                                            // buffering and the
-                                            // song-change transition
-                                            // settle to all-small
-                                            // bars, then grow
-                                            // smoothly on play.
-                                            isPlaying = indicatorState ==
-                                                PlayingIndicatorState.PLAYING,
-                                            barCount = 4,
-                                            barWidth = 3.dp,
-                                            gap = 2.dp,
-                                            modifier = Modifier.size(
-                                                width = 18.dp, height = 16.dp
+                                    // Queue own code: the EQ slot is
+                                    // always reserved at a fixed
+                                    // size, so the title width does
+                                    // not shift when the EQ appears
+                                    // or disappears on song change.
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        modifier = Modifier.size(
+                                            width = 18.dp, height = 16.dp
+                                        ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isActiveCurrentSong) {
+                                            AnimatedEqBars(
+                                                color = highlightColor?.let { Color(it) }
+                                                    ?: contentColor,
+                                                // Queue own code: only
+                                                // actually-playing
+                                                // animates; paused,
+                                                // buffering and the
+                                                // song-change transition
+                                                // settle to all-small
+                                                // bars, then grow
+                                                // smoothly on play.
+                                                isPlaying = indicatorState ==
+                                                    PlayingIndicatorState.PLAYING,
+                                                barCount = 4,
+                                                barWidth = 3.dp,
+                                                gap = 2.dp,
+                                                modifier = Modifier.size(
+                                                    width = 18.dp, height = 16.dp
+                                                )
                                             )
-                                        )
+                                        }
                                     }
 
                                     Spacer(Modifier.width(8.dp))

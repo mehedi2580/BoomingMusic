@@ -29,6 +29,7 @@ import androidx.annotation.LayoutRes
 import androidx.annotation.MenuRes
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -1056,7 +1057,11 @@ open class SongAdapter(
         val titleColor = color ?: holder.defaultTitleColor
         titleColor?.let { holder.title?.setTextColor(it) }
         holder.playingEq?.apply {
-            isVisible = isCurrentSong && !isChecked
+            // Songs list own code: the EQ slot is always
+            // reserved (INVISIBLE, never GONE) so the title
+            // width does not shift when the EQ appears or
+            // disappears on song change.
+            isInvisible = !(isCurrentSong && !isChecked)
             contentDescription = when {
                 !isCurrentSong -> null
                 isPlayingNow -> "Now playing"
