@@ -36,6 +36,7 @@ import coil3.request.SuccessResult
 import coil3.toBitmap
 import com.mardous.booming.R
 import com.mardous.booming.coil.songImage
+import com.mardous.booming.core.MediaEventBus
 import com.mardous.booming.core.model.PaletteColor
 import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.core.model.player.ProgressBarStyle
@@ -67,6 +68,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import kotlin.math.abs
 
@@ -75,6 +77,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     SharedPreferences.OnSharedPreferenceChangeListener {
 
     private val playerViewModel: PlayerViewModel by activityViewModel()
+    private val mediaEventBus: MediaEventBus by inject()
 
     private var _binding: FragmentMiniPlayerBinding? = null
     private val binding get() = _binding!!
@@ -101,6 +104,12 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private var lastCoverSongId: Long = Long.MIN_VALUE
     private var lastCoverDateModified: Long = Long.MIN_VALUE
     private var lastCoverAlbumId: Long = Long.MIN_VALUE
+    // Last cover-edit version this fragment handled; -1 until
+    // the first emission, which is only a baseline (a freshly
+    // created fragment loads current art anyway). The version
+    // is state, so an edit saved while the tag editor activity
+    // had this fragment stopped is still seen on return.
+    private var lastSeenCoverArtVersion = -1L
     // Real title colors by song+mode+background, so replaying a
     // song (or skipping to a precomputed neighbour) paints its
     // actual color immediately instead of waiting for scheme
@@ -177,6 +186,89 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 precomputeNeighbourTitleColors(
                     queueState.queue, queueState.position.current
                 )
+            }
+        }
+        viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
+            // Tag edit changed the cover in place: the queue
+            // song keeps its old dateModified, so the cover
+            // reload check above and the title-color cache
+            // (keyed by that date) would both keep the old
+            // art/color. The tag editor clears the image
+            // caches before posting this event; drop this
+            // fragment's own caches, reload the cover, and
+            // recompute the title color from the new art
+            // (pending default until it is ready, never the
+            // old song color). This fragment's own copy,
+            // like the rest of its title-color code.
+            mediaEventBus.coverArtChange.collect { change ->
+                if (lastSeenCoverArtVersion == -1L) {
+                    lastSeenCoverArtVersion = change.version
+                    return@collect
+                }
+                if (change.version == lastSeenCoverArtVersion) {
+                    return@collect
+                }
+                lastSeenCoverArtVersion = change.version
+                val currentBinding = _binding ?: return@collect
+                // Editing some other song/album must not
+                // blink this title (the cache clear already
+                // covers its next bind).
+                val editedCurrent =
+                    playerViewModel.currentSong.id in change.songIds ||
+                        (change.albumId != -1L &&
+                            playerViewModel.currentSong.albumId ==
+                            change.albumId)
+                if (!editedCurrent) return@collect
+                titleColorCache.clear()
+                cancelStalePrecomputeJobs { true }
+                lastCoverSongId = Long.MIN_VALUE
+                lastCoverDateModified = Long.MIN_VALUE
+                lastCoverAlbumId = Long.MIN_VALUE
+                val currentSong = playerViewModel.currentSong
+                if (currentSong.id != -1L) {
+                    lastCoverSongId = currentSong.id
+                    lastCoverDateModified = currentSong.rawDateModified
+                    lastCoverAlbumId = currentSong.albumId
+                    disposable =
+                        currentBinding.image.songImage(currentSong)
+                    val mode = Preferences.getNowPlayingColorSchemeMode(
+                        Preferences.nowPlayingScreen
+                    )
+                    if (mode == PlayerColorScheme.Mode.MaterialYou ||
+                        mode == PlayerColorScheme.Mode.MaterialYouEnhanced ||
+                        mode == PlayerColorScheme.Mode.VibrantColor ||
+                        mode == PlayerColorScheme.Mode.VibrantColorEnhanced
+                    ) {
+                        // Theme color must come from the new
+                        // art, not the still-published old
+                        // scheme: pending default, then the
+                        // recompute (or the new scheme)
+                        // paints the real color.
+                        defaultTitleColor?.let {
+                            currentBinding.songTitle.setTextColor(it)
+                        }
+                        if (playerViewModel.position.current in
+                            playerViewModel.queue.indices
+                        ) {
+                            precomputeNeighbourTitleColors(
+                                playerViewModel.queue,
+                                playerViewModel.position.current
+                            )
+                        } else {
+                            // No valid queue position: still
+                            // recompute the current song so the
+                            // title does not stay at the pending
+                            // default.
+                            precomputeTitleColor(currentSong)
+                        }
+                    } else {
+                        // Blue modes: exact blue is final,
+                        // cover change does not affect it.
+                        applyTitleColor(
+                            currentSong, playerViewModel.colorScheme
+                        )
+                    }
+                }
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {

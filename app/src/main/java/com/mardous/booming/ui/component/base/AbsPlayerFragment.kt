@@ -1860,7 +1860,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                     size(256)
                     precision(Precision.INEXACT)
                     scale(Scale.FILL)
-                    memoryCacheKey("nowplaying:song:${song.id}")
+                    // Date in the key: a cover edited in place
+                    // (same song id) must not hit the old art.
+                    memoryCacheKey(
+                        "nowplaying:song:${song.id}:${song.rawDateModified}"
+                    )
                     crossfade(1000)
                     transformations(BlurTransformation(
                         context = it.context,

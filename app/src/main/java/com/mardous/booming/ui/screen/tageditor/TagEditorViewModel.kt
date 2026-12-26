@@ -9,6 +9,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.liveData
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
 import com.kyant.taglib.Picture
 import com.mardous.booming.coil.CustomArtistImageManager
 import com.mardous.booming.core.MediaEventBus
@@ -43,6 +44,13 @@ class TagEditorViewModel(
     private var artist: Artist? = null
     private val metadataWriter = MetadataWriter()
 
+    // The user picked a new cover (or removed it) in this editor
+    // session, so a successful save must drop the cached art:
+    // the queue/list song objects still carry the old
+    // dateModified, so their cover cache keys are unchanged and
+    // Coil would keep serving the old cover everywhere.
+    private var pictureChanged = false
+
     private val _tagResult = MutableLiveData<TagEditorResult>()
     val tagResult: LiveData<TagEditorResult> = _tagResult
 
@@ -52,10 +60,16 @@ class TagEditorViewModel(
     val uris get() = target.contents.map { it.uri }
 
     fun setPictureBitmap(pictureBitmap: Bitmap?) {
+        if (pictureBitmap != null) {
+            pictureChanged = true
+        }
         metadataWriter.picture(pictureBitmap)
     }
 
     fun setPictureDeleted(pictureDeleted: Boolean) {
+        if (pictureDeleted) {
+            pictureChanged = true
+        }
         metadataWriter.pictureDeleted(pictureDeleted)
     }
 
@@ -68,6 +82,23 @@ class TagEditorViewModel(
         if (result.isSuccess) {
             val writeResult = result.getOrThrow()
             if (writeResult.successIds.isNotEmpty()) {
+                if (pictureChanged) {
+                    // Clear before posting the event, so every
+                    // screen that reloads on it (player cover,
+                    // mini player, lists) reads the new art from
+                    // the file instead of the stale cache entry
+                    // keyed by the old dateModified. Title-only
+                    // saves skip this: clearing the disk cache
+                    // forces every cover to re-extract.
+                    val imageLoader = SingletonImageLoader.get(context)
+                    imageLoader.memoryCache?.clear()
+                    imageLoader.diskCache?.clear()
+                    pictureChanged = false
+                    mediaEventBus.postCoverArtChanged(
+                        songIds = writeResult.successIds.toSet(),
+                        albumId = target.artworkId
+                    )
+                }
                 mediaEventBus.postEvent(MediaEvent.MediaContentChanged)
                 repository.updatePlaylistsContainingIds(writeResult.successIds)
             }
