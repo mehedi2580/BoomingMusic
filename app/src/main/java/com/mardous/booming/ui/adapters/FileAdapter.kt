@@ -34,6 +34,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.RecyclerView
 import coil3.load
 import com.mardous.booming.R
@@ -237,6 +238,28 @@ class FileAdapter(
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
+        // Files list own code: canReuseUpdatedViewHolder
+        // belongs to the ItemAnimator, not the adapter, so
+        // install this list's own animator here. Rebinding
+        // the same holder in place for check/uncheck
+        // (notifyItemChanged, no payload) and playing-state
+        // payloads avoids the change crossfade ghost (a
+        // frozen snapshot of the old title color + EQ bars
+        // fading over the rebound row). Only the stock
+        // DefaultItemAnimator is replaced; a custom animator
+        // set by the screen (or none) is left untouched.
+        if (recyclerView.itemAnimator?.javaClass == DefaultItemAnimator::class.java) {
+            recyclerView.itemAnimator = object : DefaultItemAnimator() {
+                override fun canReuseUpdatedViewHolder(
+                    viewHolder: RecyclerView.ViewHolder,
+                    payloads: MutableList<Any>
+                ): Boolean {
+                    return payloads.isEmpty() ||
+                        payloads.contains(PAYLOAD_PLAYING_STATE) ||
+                        super.canReuseUpdatedViewHolder(viewHolder, payloads)
+                }
+            }
+        }
         attachedRecyclerViews.add(recyclerView)
         if (recyclerView !in windowAttachListeners) {
             // The listener captures only this adapter, never the
@@ -1053,21 +1076,6 @@ class FileAdapter(
             showSmallBars()
             contentDescription = null
         }
-    }
-
-    // Files list own code: rebind the same holder in place
-    // instead of the item animator's change crossfade.
-    // Checking/unchecking (notifyItemChanged, no payload)
-    // otherwise fades a frozen snapshot of the old row
-    // (title color + EQ bars) over the rebound row — the
-    // multi-select ghost. Playing-state payload binds get
-    // the same in-place treatment.
-    override fun canReuseUpdatedViewHolder(
-        viewHolder: ViewHolder,
-        payloads: MutableList<Any>
-    ): Boolean {
-        return payloads.isEmpty() ||
-            payloads.contains(PAYLOAD_PLAYING_STATE)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
