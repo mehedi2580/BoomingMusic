@@ -212,14 +212,38 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 lastSeenCoverArtVersion = change.version
                 val currentBinding = _binding ?: return@collect
                 // Editing some other song/album must not
-                // blink this title (the cache clear already
-                // covers its next bind).
+                // blink this title, but an edited neighbour
+                // still has to drop its cached color (keyed
+                // by the old dateModified, so it would paint
+                // the old cover's color when skipped to) and
+                // preload again from the new art. Album mates
+                // in the queue share the rewritten album art,
+                // so they are evicted too. This paints
+                // nothing: precompute only repaints a song
+                // that has become current.
                 val editedCurrent =
                     playerViewModel.currentSong.id in change.songIds ||
                         (change.albumId != -1L &&
                             playerViewModel.currentSong.albumId ==
                             change.albumId)
-                if (!editedCurrent) return@collect
+                if (!editedCurrent) {
+                    val editedIds = change.songIds.toMutableSet()
+                    if (change.albumId != -1L) {
+                        for (queued in playerViewModel.queue) {
+                            if (queued.albumId == change.albumId) {
+                                editedIds.add(queued.id)
+                            }
+                        }
+                    }
+                    titleColorCache.keys.removeAll {
+                        it.songId in editedIds
+                    }
+                    cancelStalePrecomputeJobs {
+                        it.songId in editedIds
+                    }
+                    precomputeCurrentAndNeighbours()
+                    return@collect
+                }
                 titleColorCache.clear()
                 cancelStalePrecomputeJobs { true }
                 lastCoverSongId = Long.MIN_VALUE
@@ -248,20 +272,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                         defaultTitleColor?.let {
                             currentBinding.songTitle.setTextColor(it)
                         }
-                        if (playerViewModel.position.current in
-                            playerViewModel.queue.indices
-                        ) {
-                            precomputeNeighbourTitleColors(
-                                playerViewModel.queue,
-                                playerViewModel.position.current
-                            )
-                        } else {
-                            // No valid queue position: still
-                            // recompute the current song so the
-                            // title does not stay at the pending
-                            // default.
-                            precomputeTitleColor(currentSong)
-                        }
+                        precomputeCurrentAndNeighbours()
                     } else {
                         // Blue modes: exact blue is final,
                         // cover change does not affect it.
@@ -315,8 +326,15 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             setUpProgressStyle()
             // The color mode may have changed in Settings while
             // paused; re-apply instead of keeping the old mode's
-            // title color until the next song change.
+            // title color until the next song change, and
+            // preload the neighbours in the (possibly new) mode
+            // too: no queue emission follows a mode switch, so
+            // without this the next skip after returning from
+            // Settings would paint the pending default color
+            // while its scheme generates. Dedupe inside makes
+            // repeat resumes cheap.
             applyTitleColor(playerViewModel.currentSong, playerViewModel.colorScheme)
+            precomputeCurrentAndNeighbours()
         }
     }
 
@@ -351,15 +369,18 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // Color mode (per now-playing style) or the style itself
         // changed: repaint the title for the new mode right away
         // instead of waiting for the regenerated scheme, and
-        // precompute the current song in the new mode so the
-        // pending default color is as short as possible.
+        // preload the current song and its neighbours in the
+        // new mode. Precomputing only the current song left
+        // the neighbours with no color in the new mode, so the
+        // first skip after a mode switch painted the pending
+        // default color while that song's scheme generated.
         if (key == NOW_PLAYING_SCREEN ||
             key == Preferences.getNowPlayingColorSchemeKey(Preferences.nowPlayingScreen)
         ) {
             if (_binding != null) {
                 val currentSong = playerViewModel.currentSong
                 applyTitleColor(currentSong, playerViewModel.colorScheme)
-                precomputeTitleColor(currentSong)
+                precomputeCurrentAndNeighbours()
             }
         }
     }
@@ -559,6 +580,28 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             if (hsl[2] == 0f || hsl[2] == 1f) break
         }
         return adjusted
+    }
+
+    // Preload the current song and its queue neighbours in
+    // the current mode. Queue emissions already do this, but
+    // a mode switch, a return from Settings, or a cover edit
+    // produces no queue emission, so those paths call this
+    // directly. With no valid queue position the current
+    // song alone is still precomputed, so its title does
+    // not stay at the pending default color. This
+    // fragment's own copy, like the rest of its title-color
+    // code.
+    private fun precomputeCurrentAndNeighbours() {
+        if (playerViewModel.position.current in
+            playerViewModel.queue.indices
+        ) {
+            precomputeNeighbourTitleColors(
+                playerViewModel.queue,
+                playerViewModel.position.current
+            )
+        } else {
+            precomputeTitleColor(playerViewModel.currentSong)
+        }
     }
 
     private fun precomputeNeighbourTitleColors(queue: List<Song>, current: Int) {
