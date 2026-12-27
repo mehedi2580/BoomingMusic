@@ -304,11 +304,12 @@ class PlaybackService :
             .setId(packageName)
             .setSessionActivity(createSessionActivityIntent())
             .setBitmapLoader(CacheBitmapLoader(CoilBitmapLoader(this@PlaybackService)))
-            // When the user opens the play queue in Android Auto, the scroll
-            // position might be lost because the queue is constantly being
-            // rebuilt. Disabling this seems to fix the issue without causing
-            // any other apparent unexpected behavior (androidx/media#2192)
-            .setPeriodicPositionUpdateEnabled(false)
+            // Periodic position updates keep the SystemUI media seekbar in
+            // its standard layout from the start. With them disabled, MIUI
+            // first renders the seekbar full-width and only switches to the
+            // inset layout after the first playback-state update, e.g. when
+            // the user scrubs, so the bar visibly shrinks.
+            .setPeriodicPositionUpdateEnabled(true)
             .build()
 
         setForegroundServiceTimeoutMs(FOREGROUND_SERVICE_TIMEOUT)
