@@ -298,6 +298,13 @@ class PlaybackService :
 
         player.exoPlayer.applyShuffleOrder(ImprovedShuffleOrder(0, 0, Random.nextLong()))
         player.setSequentialTimelineEnabled(sequentialTimeline)
+        // Saved repeat/shuffle modes go on the player before the
+        // listener and session exist, so the media button
+        // preferences built below (and handed to any controller
+        // connecting while restoration is still running) already
+        // carry the restored modes instead of the defaults.
+        persistentStorage = PersistentStorage(this, serviceScope, player)
+        persistentStorage.applySavedModes()
         player.addListener(this)
 
         mediaSession = MediaLibrarySession.Builder(this, player, this)
@@ -331,7 +338,6 @@ class PlaybackService :
 
         mediaStoreObserver.init(this)
 
-        persistentStorage = PersistentStorage(this, serviceScope, player)
         persistentStorage.restoreState { items, shuffleOrder ->
             player.setMediaItems(items.mediaItems, items.startIndex, items.startPositionMs)
             player.prepare()
@@ -1089,14 +1095,17 @@ class PlaybackService :
 
     private fun refreshMediaButtonCustomLayout() {
         // Always the same layout, even with an empty timeline, so the
-        // SystemUI panel never switches layout mid-playback.
+        // SystemUI panel never switches layout mid-playback. Every
+        // connected controller gets the refresh, not just remote
+        // ones: onConnectAsync hands the preferences to all of them,
+        // so skipping non-remote controllers left their repeat/
+        // shuffle buttons showing (and sending) stale modes after
+        // a mode change.
         mediaSession?.connectedControllers?.forEach { controllerInfo ->
-            if (mediaSession?.isRemoteController(controllerInfo) == true) {
-                mediaSession?.setMediaButtonPreferences(
-                    controllerInfo,
-                    ImmutableList.of(repeatCommand, shuffleCommand)
-                )
-            }
+            mediaSession?.setMediaButtonPreferences(
+                controllerInfo,
+                ImmutableList.of(repeatCommand, shuffleCommand)
+            )
         }
     }
 

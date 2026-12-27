@@ -93,6 +93,29 @@ class PersistentStorage(
     }
 
     /**
+     * Applies the saved repeat/shuffle modes synchronously, before
+     * the media session and its media button preferences are built.
+     * Restoration proper is asynchronous; without this a controller
+     * connecting during restoration (SystemUI included) received
+     * pre-restore modes, so its repeat/shuffle buttons showed and
+     * sent the wrong mode until restoration finished. Call before
+     * the player listener is registered so this does not trigger
+     * save/widget refreshes. [restoreState] still applies the
+     * final modes afterwards (shuffle can turn back off there if
+     * the saved shuffle order is no longer valid).
+     */
+    fun applySavedModes() {
+        player.repeatMode = savedRepeatMode()
+        player.shuffleModeEnabled = preferences.getBoolean(SHUFFLE_MODE, false)
+    }
+
+    private fun savedRepeatMode(): Int =
+        when (val saved = preferences.getInt(REPEAT_MODE, Player.REPEAT_MODE_OFF)) {
+            Player.REPEAT_MODE_ALL, Player.REPEAT_MODE_ONE -> saved
+            else -> Player.REPEAT_MODE_OFF
+        }
+
+    /**
      * Restores the last known player state:
      * - Reads saved playlist and playback state from disk.
      * - Reconstructs MediaItems using Repository.
@@ -166,7 +189,7 @@ class PersistentStorage(
                     )
                 }
 
-                val repeatMode = preferences.getInt(REPEAT_MODE, Player.REPEAT_MODE_OFF)
+                val repeatMode = savedRepeatMode()
                 val shuffleModeEnabled = preferences.getBoolean(SHUFFLE_MODE, false)
 
                 // Load serialized shuffle order
