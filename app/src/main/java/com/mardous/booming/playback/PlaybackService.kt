@@ -304,11 +304,12 @@ class PlaybackService :
             .setId(packageName)
             .setSessionActivity(createSessionActivityIntent())
             .setBitmapLoader(CacheBitmapLoader(CoilBitmapLoader(this@PlaybackService)))
-            // Periodic position updates keep the SystemUI media seekbar in
-            // its standard layout from the start. With them disabled, MIUI
-            // first renders the seekbar full-width and only switches to the
-            // inset layout after the first playback-state update, e.g. when
-            // the user scrubs, so the bar visibly shrinks.
+            // Set the button layout up front so SystemUI renders the media
+            // panel in its final layout from the start. Previously the
+            // repeat/shuffle preferences were first applied from
+            // onPlaybackStateChanged, so the first seek (buffering -> ready)
+            // changed the panel layout and MIUI shrank the seekbar.
+            .setMediaButtonPreferences(ImmutableList.of(repeatCommand, shuffleCommand))
             .setPeriodicPositionUpdateEnabled(true)
             .build()
 
@@ -408,10 +409,15 @@ class PlaybackService :
             availableSessionCommands.add(SessionCommand(Playback.SET_STOP_POSITION, Bundle.EMPTY))
         }
         return Futures.immediateFuture(
-            MediaSession.ConnectionResult.accept(
-                availableSessionCommands.build(),
-                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
-            )
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                .setAvailableSessionCommands(availableSessionCommands.build())
+                .setAvailablePlayerCommands(
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                )
+                .setMediaButtonPreferences(
+                    ImmutableList.of(repeatCommand, shuffleCommand)
+                )
+                .build()
         )
     }
 
@@ -1078,15 +1084,14 @@ class PlaybackService :
     }
 
     private fun refreshMediaButtonCustomLayout() {
-        val hasTimeline = !player.currentTimeline.isEmpty
+        // Always the same layout, even with an empty timeline, so the
+        // SystemUI panel never switches layout mid-playback.
         mediaSession?.connectedControllers?.forEach { controllerInfo ->
             if (mediaSession?.isRemoteController(controllerInfo) == true) {
-                val buttonLayout = if (hasTimeline) {
+                mediaSession?.setMediaButtonPreferences(
+                    controllerInfo,
                     ImmutableList.of(repeatCommand, shuffleCommand)
-                } else {
-                    emptyList()
-                }
-                mediaSession?.setMediaButtonPreferences(controllerInfo, buttonLayout)
+                )
             }
         }
     }
