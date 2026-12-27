@@ -715,9 +715,14 @@ class PlaybackService :
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+            // Persist the edited order right away, not in the queue
+            // build's completion: a newer build superseding this one
+            // drops the completion, and the edit was lost on restart.
+            // saveState delays and reads the latest player state, so
+            // calling it now still saves the final order.
+            persistentStorage.saveState(true)
             buildPlayQueue(player) { songs, position ->
                 queueStateHolder.submitQueue(songs, position)
-                persistentStorage.saveState(true)
             }
         }
     }
