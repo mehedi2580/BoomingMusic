@@ -135,8 +135,17 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
         view.layoutDirection = View.LAYOUT_DIRECTION_LTR
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             playerViewModel.colorSchemeFlow.collect { scheme ->
+                // Unspecified carries transparent colours; accepting
+                // it would blank the repeat/shuffle icons until the
+                // next toggle. Keep the last real colours instead.
+                if (scheme == PlayerColorScheme.Unspecified) return@collect
                 lastPlaybackControlsColor = scheme.onSurfaceColor
                 lastDisabledPlaybackControlsColor = scheme.onSurfaceVariantColor
+                // Saved repeat/shuffle state can emit before the
+                // scheme is ready, painting with the initial 0
+                // colour. Repaint now that real colours exist.
+                onUpdateRepeatMode(playerViewModel.repeatMode)
+                onUpdateShuffleMode(playerViewModel.shuffleModeEnabled)
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
@@ -320,10 +329,12 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
             // and then be overwritten by the animator, which used
             // to land on the pre-toggle color.
             if (playerFragment?.isTintAnimationRunningFor(it) != true) {
-                it.applyColor(
-                    getPlaybackControlsColor(repeatMode != Player.REPEAT_MODE_OFF),
-                    isIconButton = true
-                )
+                val color = getPlaybackControlsColor(repeatMode != Player.REPEAT_MODE_OFF)
+                // 0 means no scheme yet; painting it would blank
+                // the icon. The scheme collector repaints on arrival.
+                if (color != 0) {
+                    it.applyColor(color, isIconButton = true)
+                }
             }
         }
     }
@@ -331,10 +342,10 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
     open fun onUpdateShuffleMode(shuffleModeEnabled: Boolean) {
         shuffleButton?.let {
             if (playerFragment?.isTintAnimationRunningFor(it) != true) {
-                it.applyColor(
-                    getPlaybackControlsColor(shuffleModeEnabled),
-                    isIconButton = true
-                )
+                val color = getPlaybackControlsColor(shuffleModeEnabled)
+                if (color != 0) {
+                    it.applyColor(color, isIconButton = true)
+                }
             }
         }
     }
