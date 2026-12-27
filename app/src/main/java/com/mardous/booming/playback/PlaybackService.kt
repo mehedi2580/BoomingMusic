@@ -298,12 +298,25 @@ class PlaybackService :
 
         player.exoPlayer.applyShuffleOrder(ImprovedShuffleOrder(0, 0, Random.nextLong()))
         player.setSequentialTimelineEnabled(sequentialTimeline)
+        // Saved repeat/shuffle modes go on the player before the
+        // listener and session exist, so the media button
+        // preferences built below (and handed to any controller
+        // connecting while restoration is still running) already
+        // carry the restored modes instead of the defaults.
+        persistentStorage = PersistentStorage(this, serviceScope, player)
+        persistentStorage.applySavedModes()
         player.addListener(this)
 
         mediaSession = MediaLibrarySession.Builder(this, player, this)
             .setId(packageName)
             .setSessionActivity(createSessionActivityIntent())
             .setBitmapLoader(CacheBitmapLoader(CoilBitmapLoader(this@PlaybackService)))
+            // Set the button layout up front so SystemUI renders the media
+            // panel in its final layout from the start. Previously the
+            // repeat/shuffle preferences were first applied from
+            // onPlaybackStateChanged, so the first seek (buffering -> ready)
+            // changed the panel layout and MIUI shrank the seekbar.
+            .setMediaButtonPreferences(ImmutableList.of(repeatCommand, shuffleCommand))
             // When the user opens the play queue in Android Auto, the scroll
             // position might be lost because the queue is constantly being
             // rebuilt. Disabling this seems to fix the issue without causing
@@ -325,7 +338,6 @@ class PlaybackService :
 
         mediaStoreObserver.init(this)
 
-        persistentStorage = PersistentStorage(this, serviceScope, player)
         persistentStorage.restoreState { items, shuffleOrder ->
             player.setMediaItems(items.mediaItems, items.startIndex, items.startPositionMs)
             player.prepare()
@@ -407,10 +419,15 @@ class PlaybackService :
             availableSessionCommands.add(SessionCommand(Playback.SET_STOP_POSITION, Bundle.EMPTY))
         }
         return Futures.immediateFuture(
-            MediaSession.ConnectionResult.accept(
-                availableSessionCommands.build(),
-                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
-            )
+            MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                .setAvailableSessionCommands(availableSessionCommands.build())
+                .setAvailablePlayerCommands(
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                )
+                .setMediaButtonPreferences(
+                    ImmutableList.of(repeatCommand, shuffleCommand)
+                )
+                .build()
         )
     }
 
@@ -1077,16 +1094,18 @@ class PlaybackService :
     }
 
     private fun refreshMediaButtonCustomLayout() {
-        val hasTimeline = !player.currentTimeline.isEmpty
+        // Always the same layout, even with an empty timeline, so the
+        // SystemUI panel never switches layout mid-playback. Every
+        // connected controller gets the refresh, not just remote
+        // ones: onConnectAsync hands the preferences to all of them,
+        // so skipping non-remote controllers left their repeat/
+        // shuffle buttons showing (and sending) stale modes after
+        // a mode change.
         mediaSession?.connectedControllers?.forEach { controllerInfo ->
-            if (mediaSession?.isRemoteController(controllerInfo) == true) {
-                val buttonLayout = if (hasTimeline) {
-                    ImmutableList.of(repeatCommand, shuffleCommand)
-                } else {
-                    emptyList()
-                }
-                mediaSession?.setMediaButtonPreferences(controllerInfo, buttonLayout)
-            }
+            mediaSession?.setMediaButtonPreferences(
+                controllerInfo,
+                ImmutableList.of(repeatCommand, shuffleCommand)
+            )
         }
     }
 
