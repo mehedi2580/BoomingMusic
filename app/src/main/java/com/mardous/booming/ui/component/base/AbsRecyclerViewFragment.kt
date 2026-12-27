@@ -69,6 +69,12 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
     abstract val isShuffleVisible: Boolean
     abstract val titleRes: Int
 
+    // Screens keep their shuffle button unless they opt into a setting that can hide it.
+    protected open val isShuffleButtonEnabled: Boolean
+        get() = isShuffleVisible
+
+    private var shuffleButtonHiddenBySetting = false
+
     protected val sharedPreferences: SharedPreferences by inject()
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -91,19 +97,24 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
             binding.recyclerView.onVerticalScroll(
                 viewLifecycleOwner,
                 onScrollDown = { binding.shuffleButton.hide() },
-                onScrollUp = { binding.shuffleButton.show() }
+                onScrollUp = {
+                    if (isShuffleButtonEnabled) {
+                        binding.shuffleButton.show()
+                    }
+                }
             )
             binding.shuffleButton.apply {
                 setOnClickListener {
-                    onShuffleClicked()
+                    if (isShuffleButtonEnabled) {
+                        onShuffleClicked()
+                    }
                 }
                 setOnLongClickListener {
-                    onShuffleLongClick()
+                    isShuffleButtonEnabled && onShuffleLongClick()
                 }
             }
-        } else {
-            binding.shuffleButton.isVisible = false
         }
+        applyShuffleButtonVisibility()
 
         libraryViewModel.getMiniPlayerMargin().observe(viewLifecycleOwner) {
             binding.recyclerView.updatePadding(bottom = it.totalMargin)
@@ -133,7 +144,7 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
                     setText(getString(R.string.shuffle_button_tip))
                 }
                 _binding?.shuffleButton?.let {
-                    if (it.isVisible && balloon?.isShowing == false) {
+                    if (isShuffleButtonEnabled && it.isVisible && balloon?.isShowing == false) {
                         balloon.showAlignTop(it, yOff = (-8).dp(resources))
                     }
                 }
@@ -243,12 +254,29 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
     override fun onResume() {
         super.onResume()
         checkForMargins()
+        applyShuffleButtonVisibility()
+    }
+
+    private fun applyShuffleButtonVisibility() {
+        val binding = _binding ?: return
+        when {
+            !isShuffleVisible -> binding.shuffleButton.isVisible = false
+            !isShuffleButtonEnabled -> {
+                binding.shuffleButton.isVisible = false
+                shuffleButtonHiddenBySetting = true
+            }
+            shuffleButtonHiddenBySetting -> {
+                shuffleButtonHiddenBySetting = false
+                binding.shuffleButton.show()
+            }
+        }
     }
 
     override fun onDestroyView() {
         _binding?.recyclerView?.layoutManager = null
         _binding?.recyclerView?.adapter = null
         _binding = null
+        shuffleButtonHiddenBySetting = false
         super.onDestroyView()
         layoutManager = null
         adapter = null

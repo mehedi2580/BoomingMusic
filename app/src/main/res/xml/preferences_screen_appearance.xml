@@ -100,6 +100,15 @@
             app:widgetLayout="@layout/preference_switch"
             app:key="larger_header_image"/>
 
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="true"
+            app:title="@string/show_shuffle_button_title"
+            app:summary="@string/show_shuffle_button_summary"
+            app:defaultValue="true"
+            app:layout="@layout/list_item_view"
+            app:widgetLayout="@layout/preference_switch"
+            app:key="show_shuffle_button"/>
+
     </PreferenceCategory>
 
 </androidx.preference.PreferenceScreen>
