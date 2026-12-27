@@ -310,7 +310,11 @@ class PlaybackService :
             // onPlaybackStateChanged, so the first seek (buffering -> ready)
             // changed the panel layout and MIUI shrank the seekbar.
             .setMediaButtonPreferences(ImmutableList.of(repeatCommand, shuffleCommand))
-            .setPeriodicPositionUpdateEnabled(true)
+            // When the user opens the play queue in Android Auto, the scroll
+            // position might be lost because the queue is constantly being
+            // rebuilt. Disabling this seems to fix the issue without causing
+            // any other apparent unexpected behavior (androidx/media#2192)
+            .setPeriodicPositionUpdateEnabled(false)
             .build()
 
         setForegroundServiceTimeoutMs(FOREGROUND_SERVICE_TIMEOUT)
