@@ -1478,8 +1478,16 @@ fun QueueScreen(
                             // clipped to it. Below that, the
                             // semi-transparent dark glass fill.
                             // Reading the scroll tick redraws the
-                            // backdrop as the list moves.
-                            queueScrollTick
+                            // backdrop as the list moves. Only
+                            // while showing: during the exit the
+                            // recorded layer is frozen, and
+                            // reading the tick made every layout
+                            // shift of the song-change frame
+                            // redraw (and re-blur) the full-size
+                            // backdrop layer, freezing a frame.
+                            if (showQueueTrackLocateButton) {
+                                queueScrollTick
+                            }
                             if (android.os.Build.VERSION.SDK_INT >=
                                 android.os.Build.VERSION_CODES.S
                             ) {

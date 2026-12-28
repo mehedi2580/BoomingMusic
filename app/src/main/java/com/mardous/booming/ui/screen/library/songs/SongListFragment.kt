@@ -109,6 +109,24 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     private var trackLocatePaddingDroppedForLanding = false
     private var trackLocateButtonAnimator: ValueAnimator? = null
     private var trackLocateAnimationGeneration = 0
+    // Animation state read by the one reusable animator's
+    // update listener, so starting a show/hide allocates
+    // nothing on the tap frame (a fresh ValueAnimator plus
+    // two PathInterpolators per transition was part of the
+    // one-frame freeze when a visible song was tapped).
+    private var trackLocateAnimShow = false
+    private var trackLocateAnimGeneration = 0
+    private var trackLocateAnimStartY = 0f
+    private var trackLocateAnimTargetY = 0f
+    private var trackLocateAnimStartAlpha = 0f
+    private var trackLocateAnimTargetAlpha = 0f
+    private var trackLocateAnimStartScale = 1f
+    private var trackLocateAnimTargetScale = 1f
+    private val trackLocateEnterInterpolator =
+        PathInterpolator(0f, 0f, 0.2f, 1f)
+    private val trackLocateExitInterpolator =
+        PathInterpolator(0.4f, 0f, 1f, 1f)
+    private var trackLocateUpdatePosted = false
     private var trackLocatePreferenceListener:
         SharedPreferences.OnSharedPreferenceChangeListener? = null
 
@@ -126,6 +144,15 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         val button = SongsTrackLocateButton(requireContext()).apply {
             backdropSource = recyclerView
             visibility = View.GONE
+            // Hardware layer from the start, never toggled:
+            // switching the layer type on at hide-start made
+            // the first exit frame allocate and rasterize the
+            // layer (blurred backdrop included) on top of the
+            // song-change work, which froze one frame. Kept
+            // while visible, the layer is already built when
+            // the exit starts, so every animation frame is
+            // compositor transform/alpha only.
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setOnClickListener { scrollToCurrentSong() }
         }
         container.addView(
@@ -260,13 +287,24 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         // First layout may land after the checks above (returning
         // to a scrolled-away list): re-check once rows exist.
         recyclerView.post { updateTrackLocateButton() }
-        recyclerView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            updateTrackLocateButton()
-        }
+        // No layout-change listener: it fired on every list
+        // relayout (including the tap frame's adapter rebind
+        // and padding change) and re-ran the visibility scan
+        // each time. Scroll, mini-player margin, adapter and
+        // song/scheme emissions already cover every change
+        // that can flip the show rule.
     }
 
     private fun postTrackLocateUpdate() {
-        recyclerView.post { updateTrackLocateButton() }
+        // Adapter notifications arrive in bursts on a song
+        // change; coalesce them into one check per frame
+        // instead of rescanning visibility for each one.
+        if (trackLocateUpdatePosted) return
+        trackLocateUpdatePosted = true
+        recyclerView.post {
+            trackLocateUpdatePosted = false
+            updateTrackLocateButton()
+        }
     }
 
     /**
@@ -455,12 +493,16 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         button: SongsTrackLocateButton,
         show: Boolean
     ) {
-        val generation = ++trackLocateAnimationGeneration
+        // Cancel before overwriting the animation state, so
+        // a cancel callback cannot apply the new transition's
+        // values at the old run's fraction.
         trackLocateButtonAnimator?.cancel()
+        trackLocateAnimGeneration = ++trackLocateAnimationGeneration
         val offsetPx = 10.dp(resources).toFloat()
-        val targetY = if (show) 0f else offsetPx
-        val targetAlpha = if (show) 1f else 0f
-        val targetScale = if (show) 1f else 0.92f
+        trackLocateAnimShow = show
+        trackLocateAnimTargetY = if (show) 0f else offsetPx
+        trackLocateAnimTargetAlpha = if (show) 1f else 0f
+        trackLocateAnimTargetScale = if (show) 1f else 0.92f
         if (show) {
             // Live backdrop again, and the latest stored icon
             // color (kept off the button while it was hidden
@@ -484,56 +526,71 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         // handler itself refuses while the setting is off or
         // multi-select is active.
         button.isClickable = true
-        // Render the button (frozen backdrop + icon) into a
-        // hardware layer for the animation, so every frame is
-        // compositor transform/alpha only — no redraw, no
-        // re-blur — and the animation can hold the display's
-        // refresh rate. Restored when it settles so the live
-        // backdrop follows the list again.
-        button.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        val startY = button.translationY
-        val startAlpha = button.alpha
-        val startScale = button.scaleX
-        val interpolator = if (show) {
-            PathInterpolator(0f, 0f, 0.2f, 1f)
-        } else {
-            PathInterpolator(0.4f, 0f, 1f, 1f)
-        }
-        trackLocateButtonAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 170
-            addUpdateListener { animator ->
-                if (generation != trackLocateAnimationGeneration) {
-                    return@addUpdateListener
-                }
-                val fraction = interpolator.getInterpolation(
-                    animator.animatedFraction
-                )
-                button.translationY =
-                    startY + (targetY - startY) * fraction
-                button.alpha =
-                    startAlpha + (targetAlpha - startAlpha) * fraction
-                val scale =
-                    startScale + (targetScale - startScale) * fraction
-                button.scaleX = scale
-                button.scaleY = scale
-                if (animator.animatedFraction >= 1f) {
-                    button.translationY = targetY
-                    button.alpha = targetAlpha
-                    button.scaleX = targetScale
-                    button.scaleY = targetScale
-                    button.setLayerType(View.LAYER_TYPE_NONE, null)
-                    if (!show && !trackLocateVisible) {
-                        button.visibility = View.GONE
-                        // Drop the extra list room in one step
-                        // now the button is gone, instead of
-                        // tweening it through the exit.
-                        trackLocateExtraPaddingPx = 24.dp(resources)
-                        applyTrackLocateBottomPadding()
+        trackLocateAnimStartY = button.translationY
+        trackLocateAnimStartAlpha = button.alpha
+        trackLocateAnimStartScale = button.scaleX
+        // One reusable animator, created once: allocating a
+        // ValueAnimator and interpolators on the tap frame,
+        // together with the layer-type switch this used to
+        // do, froze the first exit frame. The hardware layer
+        // is set at creation and prebuilt while the button
+        // is visible, so frames here are transform/alpha
+        // only, with no capture, allocation or relayout.
+        val animator = trackLocateButtonAnimator
+            ?: ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 170
+                addUpdateListener { anim ->
+                    // A newer transition cancels and restarts
+                    // this same animator, so stale frames from
+                    // the interrupted run must not apply.
+                    if (trackLocateAnimGeneration != trackLocateAnimationGeneration) {
+                        return@addUpdateListener
+                    }
+                    val interpolator = if (trackLocateAnimShow) {
+                        trackLocateEnterInterpolator
+                    } else {
+                        trackLocateExitInterpolator
+                    }
+                    val fraction = interpolator.getInterpolation(
+                        anim.animatedFraction
+                    )
+                    button.translationY = trackLocateAnimStartY +
+                        (trackLocateAnimTargetY -
+                            trackLocateAnimStartY) * fraction
+                    button.alpha = trackLocateAnimStartAlpha +
+                        (trackLocateAnimTargetAlpha -
+                            trackLocateAnimStartAlpha) * fraction
+                    val scale = trackLocateAnimStartScale +
+                        (trackLocateAnimTargetScale -
+                            trackLocateAnimStartScale) * fraction
+                    button.scaleX = scale
+                    button.scaleY = scale
+                    if (anim.animatedFraction >= 1f) {
+                        button.translationY = trackLocateAnimTargetY
+                        button.alpha = trackLocateAnimTargetAlpha
+                        button.scaleX = trackLocateAnimTargetScale
+                        button.scaleY = trackLocateAnimTargetScale
+                        if (!trackLocateAnimShow &&
+                            !trackLocateVisible
+                        ) {
+                            button.visibility = View.GONE
+                            // Drop the extra list room one frame
+                            // later, not in this final animation
+                            // frame: the padding change re-lays
+                            // out the list and used to hitch the
+                            // last exit frame.
+                            button.post {
+                                if (!trackLocateVisible) {
+                                    trackLocateExtraPaddingPx =
+                                        24.dp(resources)
+                                    applyTrackLocateBottomPadding()
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            start()
-        }
+            }.also { trackLocateButtonAnimator = it }
+        animator.start()
     }
 
     private fun scrollToCurrentSong() {
