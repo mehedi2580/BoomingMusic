@@ -26,7 +26,6 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.content.res.AppCompatResources
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
@@ -215,7 +214,7 @@ class FileAdapter(
             return
         }
         val record = listOf(
-            "1",
+            "2",
             song.id.toString(),
             filesPersistedField(song.data),
             filesPersistedField(song.volumeName.orEmpty()),
@@ -245,7 +244,7 @@ class FileAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "1" &&
+            parts.size == 12 && parts[0] == "2" &&
                 parts[1].toLong() == song.id &&
                 filesPersistedUnfield(parts[2]) == song.data &&
                 filesPersistedUnfield(parts[3]) ==
@@ -287,7 +286,7 @@ class FileAdapter(
     // Fallback when this list was not open last session:
     // derive this list's own title color from the Mini
     // Player's saved scheme colors for the same song,
-    // with this list's own contrast adjustment.
+    // with this list's own exact color.
     private fun restorePersistedFilesTitleColorFromMini(
         song: Song,
         cacheKey: HighlightCacheKey
@@ -297,7 +296,7 @@ class FileAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "1" &&
+            parts.size == 19 && parts[0] == "2" &&
                 parts[1].toLong() == song.id &&
                 filesPersistedUnfield(parts[2]) == song.data &&
                 filesPersistedUnfield(parts[3]) ==
@@ -329,9 +328,7 @@ class FileAdapter(
             ) {
                 return
             }
-            val color = adjustHighlightContrast(
-                raw, cacheKey.background
-            )
+            val color = exactFilesHighlightColor(raw)
             storeFilesHighlightColor(
                 cacheKey, color, filesIdentityOf(song)
             )
@@ -1251,7 +1248,7 @@ class FileAdapter(
         if (scheme.mode != preferredMode || scheme.songId != songId) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
-        return adjustHighlightContrast(raw, background)
+        return exactFilesHighlightColor(raw)
     }
 
     /**
@@ -1578,54 +1575,16 @@ class FileAdapter(
         return resolveHighlightColor(scheme, song.id, mode, background)
     }
 
-    // Background the highlight is contrast-checked against:
-    // surfaceContainerLow, the elevated-card color. It is the
-    // harder case than the plain list surface in both themes
-    // (darker in light, lighter in dark), so a title readable
-    // against it stays readable on surface rows too.
+    // Background kept in the cache key so colors are
+    // not reused across surface/theme changes.
     private fun highlightBackground(): Int = activity.resolveColor(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun adjustHighlightContrast(raw: Int, background: Int): Int {
-        // Title text is normal-size, so 3.0 (large text / graphics)
-        // still read weak: adjust to 4.5 against the actual row
-        // background. Already-readable colors return untouched, so
-        // the player title color itself is kept whenever it reads
-        // well here. A translucent scheme color would blend into
-        // the background and lose contrast, so it is made opaque
-        // first (scheme colors are opaque in practice).
-        val opaque = ColorUtils.setAlphaComponent(raw, 255)
-        if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-            return opaque
-        }
-        // Move lightness in whichever direction has more headroom
-        // against this background (the old luminance > 0.5 split
-        // picked the weaker direction on mid-tone backgrounds and
-        // could never reach the target there). Black or white
-        // always reaches at least ~4.58 against any background,
-        // so 4.5 is always reachable. Hue and saturation are
-        // kept, so the color stays recognizably the cover color,
-        // only darker on light backgrounds / lighter on dark ones.
-        val darken = ColorUtils.calculateContrast(android.graphics.Color.BLACK, background) >=
-            ColorUtils.calculateContrast(android.graphics.Color.WHITE, background)
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(opaque, hsl)
-        var adjusted = opaque
-        var steps = 0
-        while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-            steps < 50
-        ) {
-            hsl[2] = if (darken) {
-                (hsl[2] - 0.02f).coerceAtLeast(0f)
-            } else {
-                (hsl[2] + 0.02f).coerceAtMost(1f)
-            }
-            adjusted = ColorUtils.HSLToColor(hsl)
-            steps++
-            if (hsl[2] == 0f || hsl[2] == 1f) break
-        }
-        return adjusted
+    private fun exactFilesHighlightColor(raw: Int): Int {
+        // Files own code: exact scheme color,
+        // no contrast adjustment.
+        return raw
     }
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {

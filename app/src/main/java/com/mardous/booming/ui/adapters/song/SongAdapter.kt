@@ -27,7 +27,6 @@ import android.view.ViewGroup
 import androidx.annotation.CallSuper
 import androidx.annotation.LayoutRes
 import androidx.annotation.MenuRes
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
@@ -211,7 +210,7 @@ open class SongAdapter(
             return
         }
         val record = listOf(
-            "1",
+            "2",
             song.id.toString(),
             songsPersistedField(song.data),
             songsPersistedField(song.volumeName.orEmpty()),
@@ -241,7 +240,7 @@ open class SongAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "1" &&
+            parts.size == 12 && parts[0] == "2" &&
                 parts[1].toLong() == song.id &&
                 songsPersistedUnfield(parts[2]) == song.data &&
                 songsPersistedUnfield(parts[3]) ==
@@ -283,7 +282,7 @@ open class SongAdapter(
     // Fallback when this list was not open last session:
     // derive this list's own title color from the Mini
     // Player's saved scheme colors for the same song,
-    // with this list's own contrast adjustment.
+    // with this list's own exact color.
     private fun restorePersistedSongsTitleColorFromMini(
         song: Song,
         cacheKey: HighlightCacheKey
@@ -293,7 +292,7 @@ open class SongAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "1" &&
+            parts.size == 19 && parts[0] == "2" &&
                 parts[1].toLong() == song.id &&
                 songsPersistedUnfield(parts[2]) == song.data &&
                 songsPersistedUnfield(parts[3]) ==
@@ -325,9 +324,7 @@ open class SongAdapter(
             ) {
                 return
             }
-            val color = adjustHighlightContrast(
-                raw, cacheKey.background
-            )
+            val color = exactSongsHighlightColor(raw)
             storeSongsHighlightColor(
                 cacheKey, color, songsIdentityOf(song)
             )
@@ -1227,8 +1224,8 @@ open class SongAdapter(
      * Highlight color follows the player color mode: Material You
      * (and Enhanced) uses the Material You primary color, Vibrant
      * (and Enhanced) uses the player title color (palette primary
-     * text color), every other mode uses blue. Adjusted so it stays
-     * readable against the list background in light and dark themes.
+     * text color), every other mode uses blue. Exact scheme
+     * color, with no contrast adjustment.
      *
      * Null means "scheme for this song not ready yet": the caller
      * shows the cached color or the default color until it arrives,
@@ -1254,9 +1251,9 @@ open class SongAdapter(
         if (scheme.mode != preferredMode || scheme.songId != songId) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         // Exact fallback blue, matching the other blue paths;
-        // only real scheme colors go through contrast adjustment.
+        // real scheme colors stay exact.
         if (!usable) return FALLBACK_BLUE
-        return adjustHighlightContrast(raw, background)
+        return exactSongsHighlightColor(raw)
     }
 
     private companion object {
@@ -1618,54 +1615,16 @@ open class SongAdapter(
         return resolveHighlightColor(scheme, song.id, mode, background)
     }
 
-    // Background the highlight is contrast-checked against:
-    // surfaceContainerLow, the elevated-card color. It is the
-    // harder case than the plain list surface in both themes
-    // (darker in light, lighter in dark), so a title readable
-    // against it stays readable on surface rows too.
+    // Background kept in the cache key so colors are
+    // not reused across surface/theme changes.
     private fun highlightBackground(): Int = activity.resolveColor(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun adjustHighlightContrast(raw: Int, background: Int): Int {
-        // Title text is normal-size, so 3.0 (large text / graphics)
-        // still read weak: adjust to 4.5 against the actual row
-        // background. Already-readable colors return untouched, so
-        // the player title color itself is kept whenever it reads
-        // well here. A translucent scheme color would blend into
-        // the background and lose contrast, so it is made opaque
-        // first (scheme colors are opaque in practice).
-        val opaque = ColorUtils.setAlphaComponent(raw, 255)
-        if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-            return opaque
-        }
-        // Move lightness in whichever direction has more headroom
-        // against this background (the old luminance > 0.5 split
-        // picked the weaker direction on mid-tone backgrounds and
-        // could never reach the target there). Black or white
-        // always reaches at least ~4.58 against any background,
-        // so 4.5 is always reachable. Hue and saturation are
-        // kept, so the color stays recognizably the cover color,
-        // only darker on light backgrounds / lighter on dark ones.
-        val darken = ColorUtils.calculateContrast(android.graphics.Color.BLACK, background) >=
-            ColorUtils.calculateContrast(android.graphics.Color.WHITE, background)
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(opaque, hsl)
-        var adjusted = opaque
-        var steps = 0
-        while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-            steps < 50
-        ) {
-            hsl[2] = if (darken) {
-                (hsl[2] - 0.02f).coerceAtLeast(0f)
-            } else {
-                (hsl[2] + 0.02f).coerceAtMost(1f)
-            }
-            adjusted = ColorUtils.HSLToColor(hsl)
-            steps++
-            if (hsl[2] == 0f || hsl[2] == 1f) break
-        }
-        return adjusted
+    private fun exactSongsHighlightColor(raw: Int): Int {
+        // Songs own code: exact scheme color,
+        // no contrast adjustment.
+        return raw
     }
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {

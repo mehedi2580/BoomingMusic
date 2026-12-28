@@ -168,10 +168,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // Main-player control colors, keyed like the title
     // cache plus the now-playing style, because the
     // per-element mapping depends on the style. Kept
-    // separate because the title adjusts to 4.5 contrast
-    // against the mini surface, while controls keep the
-    // exact scheme colors unless one falls below the
-    // 3.0 graphics minimum there.
+    // separate because the per-element mapping differs
+    // from the title pick. Both stay exact scheme colors.
     private var lastCoverSongId: Long = Long.MIN_VALUE
     private var lastCoverDateModified: Long = Long.MIN_VALUE
     private var lastCoverAlbumId: Long = Long.MIN_VALUE
@@ -229,7 +227,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             return
         }
         val record = listOf(
-            "1",
+            "2",
             song.id.toString(),
             miniPersistedField(song.data),
             miniPersistedField(song.volumeName.orEmpty()),
@@ -271,7 +269,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "1" &&
+            parts.size == 19 && parts[0] == "2" &&
                 parts[1].toLong() == song.id &&
                 miniPersistedUnfield(parts[2]) == song.data &&
                 miniPersistedUnfield(parts[3]) ==
@@ -539,7 +537,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // title/emphasis and skip/play are on-surface, and
     // the ring track is on-surface-variant. Storing just
     // these keeps derivation exact -- same inputs, same
-    // contrast guards, same outputs as the live scheme.
+    // exact colors, same outputs as the live scheme.
     private data class MiniSchemeColors(
         val primaryColor: Int,
         val onSurfaceColor: Int,
@@ -1111,13 +1109,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
      * Gradient/FullCover (Vibrant only) paint everything
      * on-surface. Emphasis is Material You primary or
      * Vibrant on-surface, Enhanced following its base
-     * scheme. Colors stay exact unless one would be hard
-     * to see on the Mini surface: skip/play/ring below
-     * 3.0 contrast against [background] (the WCAG
-     * non-text graphics minimum) get the same
-     * hue-preserving lightness adjustment as the title,
-     * only as far as 3.0. The ring track stays exact --
-     * it is meant to be subtle. Null means the scheme
+     * scheme. Colors stay exact, with no contrast
+     * adjustment. Null means the scheme
      * for this song/mode is not ready yet.
      */
     private fun resolveControlColors(
@@ -1193,28 +1186,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             colors.ringColor, colors.ringTrackColor
         ).all { color -> color != 0 && Color.alpha(color) != 0 }
         if (!usable) return null
-        return colors.copy(
-            skipColor = adjustControlContrast(
-                colors.skipColor, background
-            ),
-            playPauseColor = adjustControlContrast(
-                colors.playPauseColor, background
-            ),
-            ringColor = adjustControlContrast(
-                colors.ringColor, background
-            )
-        )
-    }
-
-    // Exact main-player color unless it falls below 3.0
-    // contrast on the Mini surface, where a halka
-    // pink/yellow icon would nearly vanish. Only then is
-    // lightness moved (hue/saturation kept) until 3.0.
-    private fun adjustControlContrast(raw: Int, background: Int): Int {
-        if (ColorUtils.calculateContrast(raw, background) >= 3.0) {
-            return raw
-        }
-        return adjustContrast(raw, background, 3.0)
+        // Mini Player own code: exact scheme colors,
+        // no contrast adjustment.
+        return colors
     }
 
     private fun controlColorsFromCache(
@@ -1284,8 +1258,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     // Control colors from cached scheme source colors: no
-    // cover load, no palette work, exact same mapping and
-    // contrast guard as the live scheme path. Null when
+    // cover load, no palette work, exact same mapping
+    // as the live scheme path. Null when
     // the scheme source is not cached (evicted or never
     // computed), where palette precompute stays the
     // fallback.
@@ -1306,7 +1280,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     }
 
     // Title color from cached scheme source colors, same
-    // raw pick and 4.5 guard as resolveTitleColor.
+    // exact raw pick as resolveTitleColor.
     private fun deriveTitleColor(
         cacheKey: TitleColorCacheKey,
         background: Int
@@ -1322,7 +1296,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             else -> return null
         }
         if (raw == 0 || Color.alpha(raw) == 0) return null
-        return adjustContrast(raw, background, 4.5)
+        return raw
     }
 
     private fun paintControlColors(colors: MiniControlColors) {
@@ -1402,64 +1376,18 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         ) return null
         val usable = raw != 0 && Color.alpha(raw) != 0
         // Exact fallback blue, matching the other blue paths;
-        // only real scheme colors go through contrast adjustment.
+        // real scheme colors stay exact.
         if (!usable) return FALLBACK_BLUE
-        return adjustContrast(raw, background, 4.5)
+        return raw
     }
 
-    // Background the title color is contrast-checked against:
-    // surfaceContainerLow (the bottom-sheet/mini-player surface
-    // tone). It is the harder case than the plain surface in
-    // both themes (darker in light, lighter in dark), so a
-    // title readable against it stays readable either way.
+    // Background kept in the cache key so colors are
+    // not reused across surface/theme changes.
     private fun titleBackgroundColor(): Int = requireContext().resolveColor(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun adjustContrast(
-        raw: Int,
-        background: Int,
-        target: Double
-    ): Int {
-        // Title text is normal-size, so its target is 4.5;
-        // control icons/ring use the 3.0 graphics minimum.
-        // Already-readable colors return untouched, so the
-        // player color itself is kept whenever it reads
-        // well here. A translucent scheme color would blend into
-        // the background and lose contrast, so it is made opaque
-        // first (scheme colors are opaque in practice).
-        val opaque = ColorUtils.setAlphaComponent(raw, 255)
-        if (ColorUtils.calculateContrast(opaque, background) >= target) {
-            return opaque
-        }
-        // Move lightness in whichever direction has more headroom
-        // against this background (the old luminance > 0.5 split
-        // picked the weaker direction on mid-tone backgrounds and
-        // could never reach the target there). Black or white
-        // always reaches at least ~4.58 against any background,
-        // so the target is always reachable. Hue and saturation are
-        // kept, so the color stays recognizably the cover color,
-        // only darker on light backgrounds / lighter on dark ones.
-        val darken = ColorUtils.calculateContrast(Color.BLACK, background) >=
-            ColorUtils.calculateContrast(Color.WHITE, background)
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(opaque, hsl)
-        var adjusted = opaque
-        var steps = 0
-        while (ColorUtils.calculateContrast(adjusted, background) < target &&
-            steps < 50
-        ) {
-            hsl[2] = if (darken) {
-                (hsl[2] - 0.02f).coerceAtLeast(0f)
-            } else {
-                (hsl[2] + 0.02f).coerceAtMost(1f)
-            }
-            adjusted = ColorUtils.HSLToColor(hsl)
-            steps++
-            if (hsl[2] == 0f || hsl[2] == 1f) break
-        }
-        return adjusted
-    }
+
 
     // Preload the current song and its queue neighbours in
     // the current mode. Queue emissions already do this, but
@@ -2013,8 +1941,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             scheme, song, mode, background
         ) ?: return null
         // Per-element main-player colors from the same
-        // generated scheme and style mapping, with the
-        // same 3.0 contrast guard as the live path.
+        // generated scheme and style mapping, exact like
+        // the live path.
         val controlColors = resolveControlColors(
             scheme, song, mode, style, background
         )

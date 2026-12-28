@@ -113,7 +113,6 @@ import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.playback.QUEUE_DEBOUNCE
 import com.mardous.booming.ui.adapters.PlayingIndicatorState
 import com.mardous.booming.ui.adapters.playingIndicatorState
-import androidx.core.graphics.ColorUtils
 import com.mardous.booming.ui.component.compose.BottomSheetDialogSurface
 import com.mardous.booming.ui.component.compose.MediaImage
 import com.mardous.booming.ui.component.compose.ObserveAsEvent
@@ -1554,7 +1553,7 @@ private fun savePersistedQueueTitleColor(
         return
     }
     val record = listOf(
-        "1",
+        "2",
         song.id.toString(),
         queuePersistedField(song.data),
         queuePersistedField(song.volumeName.orEmpty()),
@@ -1592,7 +1591,7 @@ private fun restorePersistedQueueTitleColor(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 12 && parts[0] == "1" &&
+        parts.size == 12 && parts[0] == "2" &&
             parts[1].toLong() == song.id &&
             queuePersistedUnfield(parts[2]) == song.data &&
             queuePersistedUnfield(parts[3]) ==
@@ -1637,7 +1636,7 @@ private fun restorePersistedQueueTitleColor(
 
 // Fallback when Queue was not open last session: derive
 // Queue's own title color from the Mini Player's saved
-// scheme colors, with Queue's own contrast adjustment.
+// scheme colors, with Queue's own exact color.
 private fun restorePersistedQueueTitleColorFromMini(
     context: android.content.Context,
     song: Song,
@@ -1651,7 +1650,7 @@ private fun restorePersistedQueueTitleColorFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 19 && parts[0] == "1" &&
+        parts.size == 19 && parts[0] == "2" &&
             parts[1].toLong() == song.id &&
             queuePersistedUnfield(parts[2]) == song.data &&
             queuePersistedUnfield(parts[3]) ==
@@ -1681,7 +1680,7 @@ private fun restorePersistedQueueTitleColorFromMini(
         ) {
             return
         }
-        val color = adjustQueueHighlightContrast(raw, background)
+        val color = exactQueueHighlightColor(raw)
         storeQueueHighlightColor(cache, cacheKey, color, song.id)
         savePersistedQueueTitleColor(
             context, song, mode, background, color
@@ -1729,50 +1728,15 @@ private fun resolveQueueHighlightColor(
     if (scheme.mode != preferredMode || scheme.songId != songId) return null
     val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
     // Exact blue, matching the other blue paths; only real
-    // scheme colors go through contrast adjustment.
+    // scheme colors stay exact.
     if (!usable) return QUEUE_FALLBACK_BLUE
-    return adjustQueueHighlightContrast(raw, background)
+    return exactQueueHighlightColor(raw)
 }
 
-private fun adjustQueueHighlightContrast(raw: Int, background: Int): Int {
-    // Title text is normal-size, so 3.0 (large text / graphics)
-    // still read weak: adjust to 4.5 against the actual row
-    // background. Already-readable colors return untouched, so
-    // the player title color itself is kept whenever it reads
-    // well here. A translucent scheme color would blend into
-    // the background and lose contrast, so it is made opaque
-    // first (scheme colors are opaque in practice).
-    val opaque = ColorUtils.setAlphaComponent(raw, 255)
-    if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-        return opaque
-    }
-    // Move lightness in whichever direction has more headroom
-    // against this background (the old luminance > 0.5 split
-    // picked the weaker direction on mid-tone backgrounds and
-    // could never reach the target there). Black or white
-    // always reaches at least ~4.58 against any background,
-    // so 4.5 is always reachable. Hue and saturation are
-    // kept, so the color stays recognizably the cover color,
-    // only darker on light backgrounds / lighter on dark ones.
-    val darken = ColorUtils.calculateContrast(android.graphics.Color.BLACK, background) >=
-        ColorUtils.calculateContrast(android.graphics.Color.WHITE, background)
-    val hsl = FloatArray(3)
-    ColorUtils.colorToHSL(opaque, hsl)
-    var adjusted = opaque
-    var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-        steps < 50
-    ) {
-        hsl[2] = if (darken) {
-            (hsl[2] - 0.02f).coerceAtLeast(0f)
-        } else {
-            (hsl[2] + 0.02f).coerceAtMost(1f)
-        }
-        adjusted = ColorUtils.HSLToColor(hsl)
-        steps++
-        if (hsl[2] == 0f || hsl[2] == 1f) break
-    }
-    return adjusted
+private fun exactQueueHighlightColor(raw: Int): Int {
+    // Queue own code: exact scheme color,
+    // no contrast adjustment.
+    return raw
 }
 
 /**

@@ -60,7 +60,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import coil3.SingletonImageLoader
@@ -191,19 +190,10 @@ fun HomeScreen(
     val preferredMode = remember(preferenceChangeVersion, nowPlayingStyle) {
         Preferences.getNowPlayingColorSchemeMode(nowPlayingStyle)
     }
-    // Song-row titles sit on a surfaceContainerLow card, so
-    // they adjust against that exact card color (the same
-    // tone the lists/Mini Player check against). Album names
-    // sit on the cover's black gradient, so they adjust
-    // against the gradient's worst case instead: the
-    // card-adjusted color is darkened in light mode and
-    // would be unreadable there.
+    // Backgrounds kept in cache keys so colors are not
+    // reused across surface/theme changes. Title colors
+    // themselves stay exact, with no contrast adjustment.
     val cardBackground = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
-    // Album gradient at the title's position (the gradient
-    // only reaches 80% black at the card's bottom edge, the
-    // title sits above it) over a white cover: adjusting
-    // against pure black left the title weak over bright
-    // covers.
     val albumBackground = 0xFF666666.toInt()
     // Retained outside the composition (see the store at
     // the bottom of this file): leaving and returning to
@@ -686,7 +676,7 @@ fun HomeScreen(
         // jobs right away, before launching the current
         // song/album below, so the new mode's on-screen
         // color is not stuck behind the stale queue. Album
-        // colors adjust against a constant, so only song-row
+        // colors use a constant background key, so only song-row
         // jobs go stale on a card-background change.
         cancelStaleHomePrecomputeJobs { key ->
             key.mode != preferredMode ||
@@ -1326,7 +1316,7 @@ private fun savePersistedHomeTitleColors(
         return
     }
     val record = listOf(
-        "1",
+        "2",
         song.id.toString(),
         homePersistedField(song.data),
         homePersistedField(song.volumeName.orEmpty()),
@@ -1371,7 +1361,7 @@ private fun restorePersistedHomeTitleColors(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 14 && parts[0] == "1" &&
+        parts.size == 14 && parts[0] == "2" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1427,7 +1417,7 @@ private fun restorePersistedHomeTitleColors(
 // Fallback when Home was not open last session: derive
 // Home's own song/album title colors from the Mini
 // Player's saved scheme colors, with Home's own
-// contrast adjustment.
+// exact color.
 private fun restorePersistedHomeTitleColorsFromMini(
     context: android.content.Context,
     song: Song,
@@ -1443,7 +1433,7 @@ private fun restorePersistedHomeTitleColorsFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 19 && parts[0] == "1" &&
+        parts.size == 19 && parts[0] == "2" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1469,12 +1459,8 @@ private fun restorePersistedHomeTitleColorsFromMini(
             else -> return
         }
         if (raw == 0 || Color.alpha(raw) == 0) return
-        val songColor = adjustHomeHighlightContrast(
-            raw, cardBackground
-        )
-        val albumColor = adjustHomeHighlightContrast(
-            raw, albumBackground
-        )
+        val songColor = exactHomeHighlightColor(raw)
+        val albumColor = exactHomeHighlightColor(raw)
         val protectedKeys = setOf(songCacheKey, albumCacheKey)
         storeHomeHighlightColor(
             cache, songCacheKey, songColor, protectedKeys
@@ -1529,50 +1515,15 @@ private fun resolveHomeHighlightColor(
     if (scheme.mode != preferredMode || scheme.songId != songId) return null
     val usable = raw != 0 && Color.alpha(raw) != 0
     // Exact fallback blue, matching the other blue paths;
-    // only real scheme colors go through contrast adjustment.
+    // real scheme colors stay exact.
     if (!usable) return HOME_FALLBACK_BLUE
-    return adjustHomeHighlightContrast(raw, background)
+    return exactHomeHighlightColor(raw)
 }
 
-private fun adjustHomeHighlightContrast(raw: Int, background: Int): Int {
-    // Title text is normal-size, so 3.0 (large text / graphics)
-    // still read weak: adjust to 4.5 against the actual row
-    // background. Already-readable colors return untouched, so
-    // the player title color itself is kept whenever it reads
-    // well here. A translucent scheme color would blend into
-    // the background and lose contrast, so it is made opaque
-    // first (scheme colors are opaque in practice).
-    val opaque = ColorUtils.setAlphaComponent(raw, 255)
-    if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-        return opaque
-    }
-    // Move lightness in whichever direction has more headroom
-    // against this background (the old luminance > 0.5 split
-    // picked the weaker direction on mid-tone backgrounds and
-    // could never reach the target there). Black or white
-    // always reaches at least ~4.58 against any background,
-    // so 4.5 is always reachable. Hue and saturation are
-    // kept, so the color stays recognizably the cover color,
-    // only darker on light backgrounds / lighter on dark ones.
-    val darken = ColorUtils.calculateContrast(Color.BLACK, background) >=
-        ColorUtils.calculateContrast(Color.WHITE, background)
-    val hsl = FloatArray(3)
-    ColorUtils.colorToHSL(opaque, hsl)
-    var adjusted = opaque
-    var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-        steps < 50
-    ) {
-        hsl[2] = if (darken) {
-            (hsl[2] - 0.02f).coerceAtLeast(0f)
-        } else {
-            (hsl[2] + 0.02f).coerceAtMost(1f)
-        }
-        adjusted = ColorUtils.HSLToColor(hsl)
-        steps++
-        if (hsl[2] == 0f || hsl[2] == 1f) break
-    }
-    return adjusted
+private fun exactHomeHighlightColor(raw: Int): Int {
+    // Home own code: exact scheme color,
+    // no contrast adjustment.
+    return raw
 }
 
 /**
