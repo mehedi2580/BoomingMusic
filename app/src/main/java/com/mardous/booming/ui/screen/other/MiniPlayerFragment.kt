@@ -450,10 +450,13 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private val precomputingKeys = mutableSetOf<ControlColorCacheKey>()
     private val precomputeJobs =
         mutableMapOf<ControlColorCacheKey, Job>()
-    // Palette extraction is CPU work; cap it so neighbour
-    // precompute does not compete with the player's own scheme
-    // generation.
-    private val precomputeSemaphore = Semaphore(3)
+    // Palette extraction is CPU work; run visible songs in
+    // parallel with a bounded cap so the last visible row
+    // is not stuck behind the whole batch, without letting
+    // precompute swamp the player's own scheme generation.
+    // The clicked/current song bypasses this semaphore at
+    // priority, so it always stays first.
+    private val precomputeSemaphore = Semaphore(6)
     // Keys whose job is the clicked/current song running
     // at priority (see precomputeTitleColor): a second
     // priority request for the same key dedupes instead
@@ -1525,13 +1528,26 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         }
         val seenIdentities =
             mutableSetOf<Triple<Long, String, String?>>()
-        for (song in visibleListSongs) {
-            if (seenIdentities.add(
-                    Triple(song.id, song.data, song.volumeName)
-                )
-            ) {
-                precomputeTitleColor(song)
+        val dedupedVisible = visibleListSongs.filter { song ->
+            seenIdentities.add(
+                Triple(song.id, song.data, song.volumeName)
+            )
+        }
+        // Dispatch from both ends towards the middle
+        // (first, last, second, second-last, ...): with
+        // bounded parallel permits the last visible row
+        // starts in the first wave instead of queueing
+        // behind every row above it, so tapping it is
+        // just as instant as tapping the first row.
+        var start = 0
+        var end = dedupedVisible.lastIndex
+        while (start <= end) {
+            precomputeTitleColor(dedupedVisible[start])
+            if (end != start) {
+                precomputeTitleColor(dedupedVisible[end])
             }
+            start++
+            end--
         }
     }
 
