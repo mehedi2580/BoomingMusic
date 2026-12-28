@@ -431,6 +431,19 @@ fun QueueScreen(
     val queueLocateButtonCoordinatesRef = remember {
         arrayOfNulls<LayoutCoordinates>(1)
     }
+    // Scroll position as one value that changes in both
+    // directions. The backdrop recording and the button both
+    // read it in their draw phases below, so the recorded
+    // list is refreshed and redrawn blurred whichever way
+    // the list moves. Without the recording side reading it,
+    // scrolling back up left the layer holding recycled rows
+    // and the button went clear instead of blurred.
+    val queueScrollTick by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex * 100000 +
+                listState.firstVisibleItemScrollOffset
+        }
+    }
 
     // Precompute the real highlight color for the visible queue
     // rows (plus a few neighbours, for next/auto-advance) before
@@ -1091,6 +1104,11 @@ fun QueueScreen(
                             android.os.Build.VERSION.SDK_INT >=
                             android.os.Build.VERSION_CODES.S
                         ) {
+                            // Reading the tick here re-records
+                            // the backdrop on every scroll step
+                            // in both directions; the button
+                            // reads the same tick to redraw.
+                            queueScrollTick
                             queueBackdropLayer.record {
                                 this@drawWithContent.drawContent()
                             }
@@ -1418,12 +1436,6 @@ fun QueueScreen(
                         queueBlurRadiusPx,
                         TileMode.Clamp
                     )
-                }
-                val queueScrollTick by remember {
-                    derivedStateOf {
-                        listState.firstVisibleItemIndex * 100000 +
-                            listState.firstVisibleItemScrollOffset
-                    }
                 }
                 Box(
                     modifier = Modifier
