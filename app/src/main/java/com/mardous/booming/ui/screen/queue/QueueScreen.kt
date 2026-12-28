@@ -1393,9 +1393,6 @@ fun QueueScreen(
                         TileMode.Clamp
                     )
                 }
-                val queueLocateClipPath = remember {
-                    androidx.compose.ui.graphics.Path()
-                }
                 val queueScrollTick by remember {
                     derivedStateOf {
                         listState.firstVisibleItemIndex * 100000 +
@@ -1442,14 +1439,7 @@ fun QueueScreen(
                                     )
                                     queueBackdropLayer.renderEffect =
                                         queueLocateBlurEffect
-                                    queueLocateClipPath.reset()
-                                    queueLocateClipPath.addOval(
-                                        androidx.compose.ui.geometry.Rect(
-                                            Offset.Zero, size
-                                        )
-                                    )
                                     withTransform({
-                                        clipPath(queueLocateClipPath)
                                         translate(-offset.x, -offset.y)
                                     }) {
                                         drawLayer(queueBackdropLayer)
