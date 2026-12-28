@@ -838,13 +838,21 @@ fun HomeScreen(
         }
         val distinctTargets = targets.distinctBy { it.second }
         // Visible-first Home items for the Mini Player's own
-        // instant-color precompute (see MediaEventBus),
-        // capped so a long suggestion tail cannot flood it.
+        // instant-color precompute (see MediaEventBus).
+        // Publish past the first screenful too: scrolling
+        // Home brings later suggestion songs into view, and
+        // tapping one must paint instantly like the first
+        // items. Capped at the Mini cache's 128-entry LRU
+        // size so a long suggestion tail cannot flood it;
+        // the interleaved order keeps visible items first.
+        // Home's own title-color precompute below already
+        // covers every distinct target in its separate
+        // cache, so title text past item 32 is instant too.
         mediaEventBus.postVisibleSongsForMiniPlayer(
             MediaEventBus.VisibleSongsScreen.Home,
             distinctTargets.map { it.first }
                 .distinctBy { Triple(it.id, it.data, it.volumeName) }
-                .take(32)
+                .take(128)
         )
         // Cancel jobs this batch supersedes (suggestions
         // or orientation changed) instead of letting them
