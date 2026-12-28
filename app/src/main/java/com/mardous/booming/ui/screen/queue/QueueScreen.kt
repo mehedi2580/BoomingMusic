@@ -20,17 +20,13 @@ package com.mardous.booming.ui.screen.queue
 import android.annotation.SuppressLint
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -389,43 +385,12 @@ fun QueueScreen(
 
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
 
-    // Queue's own track locate button is permanent in the
-    // sense that the Songs setting does not hide it, but it
-    // keeps the old Queue show rule: only while the current
-    // row is off-screen, and never with no current entry.
+    // The locate button keeps the old Queue show rule (only
+    // while the current row is off-screen), and never shows
+    // with no current entry.
     val showQueueTrackLocateButton =
         showLocateCurrentTrack &&
             displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
-    // Bottom room for the button, changed in one step instead
-    // of tweened: animating the list's content padding
-    // re-lays-out and recomposes the whole list on every
-    // animation frame, which is what made the hide stutter.
-    // The room appears with the button and is dropped only
-    // after the exit has settled, so the slide/fade itself
-    // runs on transform/alpha alone.
-    var listBottomPadding by remember {
-        mutableStateOf(if (showQueueTrackLocateButton) 96.dp else 16.dp)
-    }
-    LaunchedEffect(showQueueTrackLocateButton) {
-        if (showQueueTrackLocateButton) {
-            listBottomPadding = 96.dp
-        } else {
-            delay(200)
-            listBottomPadding = 16.dp
-        }
-    }
-    // A tracker click drops the bottom room before scrolling
-    // (see the button's click handler) so the landing layout
-    // is final and the row is not shifted after reaching the
-    // top. If that scroll settles with the button still up
-    // (interrupted), give the room back.
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress &&
-            showQueueTrackLocateButton
-        ) {
-            listBottomPadding = 96.dp
-        }
-    }
     // Backdrop blur for the circular button, following the
     // existing Now Playing Blur intensity slider (5..25 ->
     // ~3..16dp). Read through Preferences so a wrong-typed
@@ -971,15 +936,9 @@ fun QueueScreen(
         // button follows the playing entry during a drag and
         // after a song change, not only on scroll.
         snapshotFlow {
-            Pair(
-                listState.layoutInfo.visibleItemsInfo,
-                latestDisplayedCurrentIndex
-            )
+            listState.layoutInfo.visibleItemsInfo to latestDisplayedCurrentIndex
         }.collect { (itemInfos, currentIndex) ->
-            val shouldShow = itemInfos.none { it.index == currentIndex }
-            if (shouldShow != showLocateCurrentTrack) {
-                showLocateCurrentTrack = shouldShow
-            }
+            showLocateCurrentTrack = itemInfos.none { it.index == currentIndex }
         }
     }
 
@@ -1146,7 +1105,7 @@ fun QueueScreen(
             ) {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(8.dp) + PaddingValues(bottom = listBottomPadding),
+                    contentPadding = PaddingValues(8.dp) + PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     itemsIndexed(
@@ -1384,48 +1343,23 @@ fun QueueScreen(
             }
             }
 
-            // Short fade + 10dp rise + slight scale, the
-            // same spec as the Songs button's own copy:
-            // transform/alpha only, so the animation holds
-            // the display refresh rate.
-            val trackLocateOffsetPx = with(LocalDensity.current) {
-                10.dp.roundToPx()
-            }
             androidx.compose.animation.AnimatedVisibility(
                 visible = showQueueTrackLocateButton,
-                enter = fadeIn(
-                    tween(170, easing = LinearOutSlowInEasing)
-                ) + slideInVertically(
-                    tween(170, easing = LinearOutSlowInEasing)
-                ) { trackLocateOffsetPx } + scaleIn(
-                    tween(170, easing = LinearOutSlowInEasing),
-                    initialScale = 0.92f
-                ),
-                exit = fadeOut(
-                    tween(170, easing = FastOutLinearInEasing)
-                ) + slideOutVertically(
-                    tween(170, easing = FastOutLinearInEasing)
-                ) { trackLocateOffsetPx } + scaleOut(
-                    tween(170, easing = FastOutLinearInEasing),
-                    targetScale = 0.92f
-                ),
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier
                     .padding(bottom = 16.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                // Queue's own copy of the track locate button:
-                // circular frosted glass with the sharp target
-                // icon, replacing the old text button, shown
-                // under the old off-screen rule. Icon
-                // color follows the same rule as Songs: exact
-                // playing-song color in Material You / Vibrant
-                // Color and their Enhanced variants, white in
-                // every other mode.
-                // Null while the new song's scheme is pending.
-                // The tint freezes on the last real color then,
+                // Circular frosted-glass button with the sharp
+                // target icon, replacing the old text button.
+                // Icon color: exact playing-song color in
+                // Material You / Vibrant Color and their
+                // Enhanced variants, white in every other mode.
+                // Null while the new song's scheme is pending;
+                // the tint freezes on the last real color then,
                 // and for the whole exit, instead of flashing
-                // white when a visible song is tapped (the
-                // Songs button keeps its own copy of this).
+                // white when a visible song is tapped.
                 val computedLocateIconColor = queueTrackLocateIconColor(
                     colorScheme, currentSong, preferredMode
                 )
@@ -1545,17 +1479,7 @@ fun QueueScreen(
                             // rows actually on screen during a drag.
                             val target = displayedCurrentIndex
                             if (target in displayedQueue.indices) {
-                                // Drop the button's bottom room
-                                // before scrolling, like Songs:
-                                // dropping it after the landing
-                                // re-lays-out the list under the
-                                // row that just reached the top
-                                // and shifts it down. The drop
-                                // on hide then changes nothing.
-                                listBottomPadding = 16.dp
                                 coroutineScope.launch {
-                                    // Old Queue scroll rule: far
-                                    // targets jump, near ones glide.
                                     if (kotlin.math.abs(
                                             target -
                                                 listState.firstVisibleItemIndex
