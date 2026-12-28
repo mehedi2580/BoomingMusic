@@ -1841,7 +1841,6 @@ private fun storeQueueHighlightColor(
     }
 }
 
-
 /**
  * Queue's own track locate icon color: exact playing-song
  * color in Material You / Vibrant Color and their Enhanced
