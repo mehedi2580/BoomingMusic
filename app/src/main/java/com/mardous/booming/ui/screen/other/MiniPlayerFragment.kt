@@ -172,8 +172,6 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // against the mini surface, while controls keep the
     // exact scheme colors unless one falls below the
     // 3.0 graphics minimum there.
-    private val controlColorCache =
-        mutableMapOf<ControlColorCacheKey, MiniControlColors>()
     private var lastCoverSongId: Long = Long.MIN_VALUE
     private var lastCoverDateModified: Long = Long.MIN_VALUE
     private var lastCoverAlbumId: Long = Long.MIN_VALUE
@@ -185,21 +183,12 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // fragment stopped are unioned on return, not just the
     // latest one.
     private var lastSeenCoverArtVersion = -1L
-    // Real title colors by song+mode+background, so replaying a
-    // song (or skipping to a precomputed neighbour) paints its
-    // actual color immediately instead of waiting for scheme
-    // generation again.
-    private val titleColorCache = mutableMapOf<TitleColorCacheKey, Int>()
-    // Exact scheme source colors alongside the title cache,
-    // keyed identically (identity + mode + background +
-    // date + night). Title/control colors for any style
-    // derive from these without reloading the cover
-    // palette, so a style switch (or a control-cache miss
-    // with the title already cached) no longer repeats
-    // palette work. Same 128 LRU cap and cover-edit
-    // eviction as the title/control caches.
-    private val schemeColorCache =
-        mutableMapOf<TitleColorCacheKey, MiniSchemeColors>()
+    // One cache entry per song: title, control and scheme
+    // colors for every mode/style variant live inside that
+    // song's entry, so the 128 LRU cap retains 128 songs
+    // instead of 128 scattered variant entries.
+    private val miniColorCache =
+        mutableMapOf<MiniSongCacheKey, MiniSongColorEntry>()
 
     // Mini Player own persisted last-song colors: exact
     // title/control/scheme colors for the last played or
@@ -270,9 +259,10 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         cacheKey: TitleColorCacheKey,
         style: NowPlayingScreen
     ) {
-        if (cacheKey in titleColorCache &&
-            ControlColorCacheKey(cacheKey, style) in
-            controlColorCache
+        if (hasMiniTitleColor(cacheKey) &&
+            hasMiniControlColor(
+                ControlColorCacheKey(cacheKey, style)
+            )
         ) {
             return
         }
@@ -372,12 +362,77 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // eviction removes least-recently-used entries only,
     // never the just-stored entry, and always enforces the
     // 128 cap.
+    private fun miniSongKey(
+        cacheKey: TitleColorCacheKey
+    ) = MiniSongCacheKey(
+        cacheKey.songId, cacheKey.dataPath,
+        cacheKey.volumeName, cacheKey.rawDateModified
+    )
+
+    private fun miniVariantKey(
+        cacheKey: TitleColorCacheKey
+    ) = MiniColorVariantKey(
+        cacheKey.mode, cacheKey.background,
+        cacheKey.isNightMode, cacheKey.systemContrast
+    )
+
+    private fun touchMiniSong(
+        songKey: MiniSongCacheKey
+    ): MiniSongColorEntry? {
+        val entry = miniColorCache.remove(songKey)
+            ?: return null
+        miniColorCache[songKey] = entry
+        return entry
+    }
+
+    private fun miniEntryForStore(
+        cacheKey: TitleColorCacheKey,
+        protectedSongId: Long
+    ): MiniSongColorEntry {
+        val songKey = miniSongKey(cacheKey)
+        val entry = touchMiniSong(songKey)
+            ?: MiniSongColorEntry().also {
+                miniColorCache[songKey] = it
+            }
+        while (miniColorCache.size > TITLE_COLOR_CACHE_MAX) {
+            val eldest = miniColorCache.keys.firstOrNull {
+                it != songKey && it.songId != protectedSongId
+            } ?: miniColorCache.keys.firstOrNull {
+                it != songKey
+            } ?: break
+            miniColorCache.remove(eldest)
+        }
+        return entry
+    }
+
+    private fun hasMiniTitleColor(
+        cacheKey: TitleColorCacheKey
+    ): Boolean = miniColorCache[miniSongKey(cacheKey)]
+        ?.titleColors?.containsKey(miniVariantKey(cacheKey))
+        == true
+
+    private fun hasMiniControlColor(
+        cacheKey: ControlColorCacheKey
+    ): Boolean = miniColorCache[
+        miniSongKey(cacheKey.titleKey)
+    ]?.controlColors?.containsKey(
+        MiniControlVariantKey(
+            miniVariantKey(cacheKey.titleKey), cacheKey.style
+        )
+    ) == true
+
+    private fun hasMiniSchemeColors(
+        cacheKey: TitleColorCacheKey
+    ): Boolean = miniColorCache[miniSongKey(cacheKey)]
+        ?.schemeColors?.containsKey(miniVariantKey(cacheKey))
+        == true
+
     private fun miniTitleColorFromCache(
         cacheKey: TitleColorCacheKey
     ): Int? {
-        val color = titleColorCache.remove(cacheKey) ?: return null
-        titleColorCache[cacheKey] = color
-        return color
+        val entry = touchMiniSong(miniSongKey(cacheKey))
+            ?: return null
+        return entry.titleColors[miniVariantKey(cacheKey)]
     }
 
     private fun storeMiniTitleColor(
@@ -385,16 +440,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         color: Int,
         protectedSongId: Long
     ) {
-        titleColorCache.remove(cacheKey)
-        titleColorCache[cacheKey] = color
-        while (titleColorCache.size > TITLE_COLOR_CACHE_MAX) {
-            val eldest = titleColorCache.keys.firstOrNull {
-                it != cacheKey && it.songId != protectedSongId
-            } ?: titleColorCache.keys.firstOrNull {
-                it != cacheKey
-            } ?: break
-            titleColorCache.remove(eldest)
-        }
+        miniEntryForStore(cacheKey, protectedSongId)
+            .titleColors[miniVariantKey(cacheKey)] = color
     }
     // Dedupe key includes the style: a style change
     // during an in-flight precompute must start its own
@@ -439,6 +486,36 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         val titleKey: TitleColorCacheKey,
         val style: NowPlayingScreen
     )
+
+    private data class MiniSongCacheKey(
+        val songId: Long,
+        val dataPath: String,
+        val volumeName: String?,
+        val rawDateModified: Long
+    )
+
+    private data class MiniColorVariantKey(
+        val mode: PlayerColorScheme.Mode,
+        val background: Int,
+        val isNightMode: Boolean,
+        val systemContrast: Float
+    )
+
+    private data class MiniControlVariantKey(
+        val variant: MiniColorVariantKey,
+        val style: NowPlayingScreen
+    )
+
+    private class MiniSongColorEntry {
+        val titleColors =
+            mutableMapOf<MiniColorVariantKey, Int>()
+        val controlColors = mutableMapOf<
+            MiniControlVariantKey, MiniControlColors
+            >()
+        val schemeColors = mutableMapOf<
+            MiniColorVariantKey, MiniSchemeColors
+            >()
+    }
 
     // Per-element Mini control colors mirroring the main
     // player: skip (previous/next) buttons, play/pause
@@ -603,13 +680,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 clearPersistedMiniColorsForCoverEdit(
                     songIds, albumIds
                 )
-                titleColorCache.keys.removeAll {
-                    it.songId in editedIds
-                }
-                controlColorCache.keys.removeAll {
-                    it.titleKey.songId in editedIds
-                }
-                schemeColorCache.keys.removeAll {
+                miniColorCache.keys.removeAll {
                     it.songId in editedIds
                 }
                 cancelStalePrecomputeJobs {
@@ -926,7 +997,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 currentBinding.songTitle.setTextColor(color)
             }
         }
-        if (resolvedColor == null && cacheKey !in titleColorCache) {
+        if (resolvedColor == null && !hasMiniTitleColor(cacheKey)) {
             // First-time song with no cached color yet: compute
             // it now (in parallel with scheme generation) so
             // the pending default ends as soon as either is
@@ -1008,7 +1079,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 restoreDefaultControlColors()
             }
             controlsPending = true
-            if (cacheKey !in controlColorCache) {
+            if (!hasMiniControlColor(cacheKey)) {
                 precomputeTitleColor(song, priority = true)
             }
             return
@@ -1146,9 +1217,15 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private fun controlColorsFromCache(
         cacheKey: ControlColorCacheKey
     ): MiniControlColors? {
-        val color = controlColorCache.remove(cacheKey) ?: return null
-        controlColorCache[cacheKey] = color
-        return color
+        val entry = touchMiniSong(
+            miniSongKey(cacheKey.titleKey)
+        ) ?: return null
+        return entry.controlColors[
+            MiniControlVariantKey(
+                miniVariantKey(cacheKey.titleKey),
+                cacheKey.style
+            )
+        ]
     }
 
     private fun storeControlColor(
@@ -1156,25 +1233,21 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         colors: MiniControlColors,
         protectedSongId: Long
     ) {
-        controlColorCache.remove(cacheKey)
-        controlColorCache[cacheKey] = colors
-        while (controlColorCache.size > TITLE_COLOR_CACHE_MAX) {
-            val eldest = controlColorCache.keys.firstOrNull {
-                it != cacheKey &&
-                    it.titleKey.songId != protectedSongId
-            } ?: controlColorCache.keys.firstOrNull {
-                it != cacheKey
-            } ?: break
-            controlColorCache.remove(eldest)
-        }
+        miniEntryForStore(cacheKey.titleKey, protectedSongId)
+            .controlColors[
+                MiniControlVariantKey(
+                    miniVariantKey(cacheKey.titleKey),
+                    cacheKey.style
+                )
+            ] = colors
     }
 
     private fun schemeColorsFromCache(
         cacheKey: TitleColorCacheKey
     ): MiniSchemeColors? {
-        val colors = schemeColorCache.remove(cacheKey) ?: return null
-        schemeColorCache[cacheKey] = colors
-        return colors
+        val entry = touchMiniSong(miniSongKey(cacheKey))
+            ?: return null
+        return entry.schemeColors[miniVariantKey(cacheKey)]
     }
 
     private fun storeSchemeColors(
@@ -1203,16 +1276,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             colors.onSurfaceVariantColor
         ).all { color -> color != 0 && Color.alpha(color) != 0 }
         if (!usable) return
-        schemeColorCache.remove(cacheKey)
-        schemeColorCache[cacheKey] = colors
-        while (schemeColorCache.size > TITLE_COLOR_CACHE_MAX) {
-            val eldest = schemeColorCache.keys.firstOrNull {
-                it != cacheKey && it.songId != protectedSongId
-            } ?: schemeColorCache.keys.firstOrNull {
-                it != cacheKey
-            } ?: break
-            schemeColorCache.remove(eldest)
-        }
+        miniEntryForStore(cacheKey, protectedSongId)
+            .schemeColors[miniVariantKey(cacheKey)] = colors
     }
 
     // Control colors from cached scheme source colors: no
@@ -1626,8 +1691,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             song.rawDateModified, isNightMode, systemContrast
         )
         val controlCacheKey = ControlColorCacheKey(cacheKey, style)
-        if (cacheKey in titleColorCache &&
-            controlCacheKey in controlColorCache
+        if (hasMiniTitleColor(cacheKey) &&
+            hasMiniControlColor(controlCacheKey)
         ) {
             return
         }
@@ -1636,8 +1701,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // of title/control is missing synchronously
         // instead of reloading the cover palette. Only a
         // scheme-cache miss falls through to palette work.
-        if (cacheKey in schemeColorCache) {
-            val derivedTitle = if (cacheKey in titleColorCache) {
+        if (hasMiniSchemeColors(cacheKey)) {
+            val derivedTitle = if (hasMiniTitleColor(cacheKey)) {
                 miniTitleColorFromCache(cacheKey)
             } else {
                 deriveTitleColor(cacheKey, background)?.also {
