@@ -100,6 +100,13 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     // show/hide stutter. Kept as a value so mini-player margin
     // or layout padding changes can re-apply it.
     private var trackLocateExtraPaddingPx = 0
+    // True while a tracker-click scroll is in flight: the
+    // extra bottom room is dropped before the scroll starts
+    // (see scrollToCurrentSong), so the landing layout is
+    // already final and nothing re-lays-out under the row
+    // after it reaches the top. While this is set, the
+    // still-visible button must not restore the room.
+    private var trackLocatePaddingDroppedForLanding = false
     private var trackLocateButtonAnimator: ValueAnimator? = null
     private var trackLocateAnimationGeneration = 0
     private var trackLocatePreferenceListener:
@@ -188,6 +195,26 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                 // backdrop for no visible gain.
                 if (trackLocateVisible) button.invalidate()
                 updateTrackLocateButton()
+            }
+
+            override fun onScrollStateChanged(
+                recyclerView: RecyclerView,
+                newState: Int
+            ) {
+                // The tracker scroll settled (or was
+                // interrupted) with the button still up: the
+                // landing is over, so give the list its extra
+                // bottom room back. On a normal landing the
+                // button is already hidden here and the room
+                // stays dropped.
+                if (newState == RecyclerView.SCROLL_STATE_IDLE &&
+                    trackLocatePaddingDroppedForLanding &&
+                    trackLocateVisible
+                ) {
+                    trackLocatePaddingDroppedForLanding = false
+                    trackLocateExtraPaddingPx = 104.dp(resources)
+                    applyTrackLocateBottomPadding()
+                }
             }
         })
         // Multi-select toggles notify item changes; re-check so
@@ -334,12 +361,25 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             isIndexOffScreen(layoutManager, index)
         if (shouldShow == trackLocateVisible) {
             // Layout changes (grid/view type) can wipe the
-            // extra bottom padding; put it back. No backdrop
-            // invalidate here: the scroll listener already
-            // follows the list, and re-recording on every
-            // layout/scheme emission fought the animation.
+            // extra bottom padding; put it back — unless a
+            // tracker-click scroll dropped it on purpose so
+            // the landing row is not shifted afterwards. No
+            // backdrop invalidate here: the scroll listener
+            // already follows the list, and re-recording on
+            // every layout/scheme emission fought the
+            // animation.
+            if (shouldShow && !trackLocatePaddingDroppedForLanding) {
+                trackLocateExtraPaddingPx = 104.dp(resources)
+            }
             applyTrackLocateBottomPadding()
             return
+        }
+        if (!shouldShow) {
+            // Hide transition: the landing (or the tap that
+            // hid the button) is done; the exit-end padding
+            // drop is now a no-op because the room was
+            // already dropped before the scroll.
+            trackLocatePaddingDroppedForLanding = false
         }
         trackLocateVisible = shouldShow
         animateTrackLocateBottomPadding(shouldShow)
@@ -502,6 +542,17 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         val index = currentSongIndexInSongs()
         val layoutManager = layoutManager ?: return
         if (index < 0) return
+        // Drop the button's extra bottom room now, before the
+        // scroll starts. Dropping it after the landing (when
+        // the exit settled) re-laid-out the list under the
+        // row that had just reached the top and shifted it
+        // down by about a row, leaving another song on top.
+        // With the room already gone the scroll lands on the
+        // final layout and the row stays put; the exit-end
+        // drop then changes nothing.
+        trackLocatePaddingDroppedForLanding = true
+        trackLocateExtraPaddingPx = 24.dp(resources)
+        applyTrackLocateBottomPadding()
         // Same scroll rule as the Queue: more than 20 rows away
         // jumps straight there, nearer glides smoothly.
         val firstVisible = layoutManager.findFirstVisibleItemPosition()
@@ -509,7 +560,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             kotlin.math.abs(index - firstVisible) >
             20 * layoutManager.spanCount.coerceAtLeast(1)
         ) {
-            layoutManager.scrollToPosition(index)
+            layoutManager.scrollToPositionWithOffset(index, 0)
         } else {
             // Top-align like Queue's animateScrollToItem;
             // smoothScrollToPosition would bottom-align a

@@ -411,6 +411,18 @@ fun QueueScreen(
             listBottomPadding = 16.dp
         }
     }
+    // A tracker click drops the bottom room before scrolling
+    // (see the button's click handler) so the landing layout
+    // is final and the row is not shifted after reaching the
+    // top. If that scroll settles with the button still up
+    // (interrupted), give the room back.
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress &&
+            showQueueTrackLocateButton
+        ) {
+            listBottomPadding = 96.dp
+        }
+    }
     // Backdrop blur for the circular button, following the
     // existing Now Playing Blur intensity slider (5..25 ->
     // ~3..16dp). Read through Preferences so a wrong-typed
@@ -1521,6 +1533,15 @@ fun QueueScreen(
                             // rows actually on screen during a drag.
                             val target = displayedCurrentIndex
                             if (target in displayedQueue.indices) {
+                                // Drop the button's bottom room
+                                // before scrolling, like Songs:
+                                // dropping it after the landing
+                                // re-lays-out the list under the
+                                // row that just reached the top
+                                // and shifts it down. The delayed
+                                // drop on hide then changes
+                                // nothing.
+                                listBottomPadding = 16.dp
                                 coroutineScope.launch {
                                     // Old Queue scroll rule: far
                                     // targets jump, near ones glide.
