@@ -405,25 +405,31 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
 
     private fun hasMiniTitleColor(
         cacheKey: TitleColorCacheKey
-    ): Boolean = miniColorCache[miniSongKey(cacheKey)]
-        ?.titleColors?.containsKey(miniVariantKey(cacheKey))
-        == true
+    ): Boolean {
+        return miniColorCache[miniSongKey(cacheKey)]
+            ?.titleColors
+            ?.containsKey(miniVariantKey(cacheKey)) == true
+    }
 
     private fun hasMiniControlColor(
         cacheKey: ControlColorCacheKey
-    ): Boolean = miniColorCache[
-        miniSongKey(cacheKey.titleKey)
-    ]?.controlColors?.containsKey(
-        MiniControlVariantKey(
-            miniVariantKey(cacheKey.titleKey), cacheKey.style
-        )
-    ) == true
+    ): Boolean {
+        return miniColorCache[
+            miniSongKey(cacheKey.titleKey)
+        ]?.controlColors?.containsKey(
+            MiniControlVariantKey(
+                miniVariantKey(cacheKey.titleKey), cacheKey.style
+            )
+        ) == true
+    }
 
     private fun hasMiniSchemeColors(
         cacheKey: TitleColorCacheKey
-    ): Boolean = miniColorCache[miniSongKey(cacheKey)]
-        ?.schemeColors?.containsKey(miniVariantKey(cacheKey))
-        == true
+    ): Boolean {
+        return miniColorCache[miniSongKey(cacheKey)]
+            ?.schemeColors
+            ?.containsKey(miniVariantKey(cacheKey)) == true
+    }
 
     private fun miniTitleColorFromCache(
         cacheKey: TitleColorCacheKey
