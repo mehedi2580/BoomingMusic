@@ -91,17 +91,45 @@ object Preferences : KoinComponent {
         }
     }
 
-    // Any in-place cover edit invalidates every screen's
-    // saved last-song color, including screens that are
-    // not open to hear about the edit themselves.
-    fun removeAllPersistedColorRecords() {
-        preferences.edit {
-            remove("mini_player_last_song_colors")
-            remove("songs_last_song_title_color")
-            remove("search_last_song_title_color")
-            remove("files_last_song_title_color")
-            remove("queue_last_song_title_color")
-            remove("home_last_song_title_colors")
+    // An in-place cover edit invalidates only saved
+    // last-song colors for the edited song/album,
+    // including screens that are not open to hear about
+    // the edit themselves. Unrelated saved colors stay,
+    // so their instant paint survives. Every record
+    // starts version|songId|path|volume|albumId, so the
+    // affected check needs no screen-specific decoding.
+    // Synchronous commit: this runs before the cover
+    // write commits, and process death during that write
+    // must not resurrect the old cover's saved color.
+    fun removePersistedColorRecordsForCoverEdit(
+        songIds: Set<Long>,
+        albumIds: Set<Long>
+    ) {
+        if (songIds.isEmpty() && albumIds.isEmpty()) return
+        val keys = listOf(
+            "mini_player_last_song_colors",
+            "songs_last_song_title_color",
+            "search_last_song_title_color",
+            "files_last_song_title_color",
+            "queue_last_song_title_color",
+            "home_last_song_title_colors"
+        )
+        preferences.edit(commit = true) {
+            for (key in keys) {
+                val record = preferences.all[key] as? String
+                    ?: continue
+                val parts = record.split("|")
+                val affected = try {
+                    parts.size >= 5 &&
+                        (parts[1].toLong() in songIds ||
+                            parts[4].toLong() in albumIds)
+                } catch (t: Throwable) {
+                    true
+                }
+                if (affected) {
+                    remove(key)
+                }
+            }
         }
     }
 

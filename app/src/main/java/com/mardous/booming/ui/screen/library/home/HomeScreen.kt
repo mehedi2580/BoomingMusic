@@ -274,6 +274,8 @@ fun HomeScreen(
         background = cardBackground,
         rawDateModified = currentSong.rawDateModified,
         isNightMode = isNightMode,
+        systemContrast = context.systemContrast,
+        volumeName = currentSong.volumeName,
         // MediaStore ids can collide across volumes; the
         // file path keeps another volume's same-id song
         // from hitting this color.
@@ -292,6 +294,8 @@ fun HomeScreen(
         background = albumBackground,
         rawDateModified = 0L,
         isNightMode = isNightMode,
+        systemContrast = context.systemContrast,
+        volumeName = currentSong.volumeName,
         // Album identity is the volume the computing
         // track lives on (same album id, other volume =
         // different album).
@@ -340,14 +344,14 @@ fun HomeScreen(
     }
     val resolvedSongColor = if (hasCurrentSong && !schemeIsStale) {
         resolveHomeHighlightColor(
-            colorScheme, currentSong.id, preferredMode, cardBackground
+            colorScheme, currentSong, preferredMode, cardBackground
         )
     } else {
         null
     }
     val resolvedAlbumColor = if (hasCurrentSong && !schemeIsStale) {
         resolveHomeHighlightColor(
-            colorScheme, currentSong.id, preferredMode, albumBackground
+            colorScheme, currentSong, preferredMode, albumBackground
         )
     } else {
         null
@@ -356,7 +360,10 @@ fun HomeScreen(
         songCacheKey, albumCacheKey, resolvedSongColor, resolvedAlbumColor
     ) {
         if (colorScheme.mode == preferredMode &&
-            colorScheme.songId == currentSong.id
+            colorScheme.songId == currentSong.id &&
+            colorScheme.songDataPath == currentSong.data &&
+            colorScheme.songVolumeName ==
+            currentSong.volumeName
         ) {
             val protectedKeys = setOf(songCacheKey, albumCacheKey)
             resolvedSongColor?.let {
@@ -759,6 +766,8 @@ fun HomeScreen(
                                 background = albumBackground,
                                 rawDateModified = 0L,
                                 isNightMode = isNightMode,
+                                systemContrast = context.systemContrast,
+                                volumeName = firstSong.volumeName,
                                 identity = firstSong.volumeName.orEmpty()
                             )
                         )
@@ -775,6 +784,8 @@ fun HomeScreen(
                                 background = cardBackground,
                                 rawDateModified = song.rawDateModified,
                                 isNightMode = isNightMode,
+                                systemContrast = context.systemContrast,
+                                volumeName = song.volumeName,
                                 identity = song.data
                             )
                         )
@@ -795,6 +806,8 @@ fun HomeScreen(
                                     background = cardBackground,
                                     rawDateModified = song.rawDateModified,
                                     isNightMode = isNightMode,
+                                    systemContrast = context.systemContrast,
+                                    volumeName = song.volumeName,
                                     identity = song.data
                                 )
                             )
@@ -982,6 +995,8 @@ fun HomeScreen(
                                     background = albumBackground,
                                     rawDateModified = 0L,
                                     isNightMode = latestIsNightMode,
+                                    systemContrast = context.systemContrast,
+                                    volumeName = firstSong.volumeName,
                                     identity = firstSong.volumeName
                                         .orEmpty()
                                 )
@@ -1004,6 +1019,8 @@ fun HomeScreen(
                                     rawDateModified =
                                         item.rawDateModified,
                                     isNightMode = latestIsNightMode,
+                                    systemContrast = context.systemContrast,
+                                    volumeName = item.volumeName,
                                     identity = item.data
                                 )
                             )
@@ -1029,6 +1046,9 @@ fun HomeScreen(
                                             item.rawDateModified,
                                         isNightMode =
                                             latestIsNightMode,
+                                        systemContrast =
+                                            context.systemContrast,
+                                        volumeName = item.volumeName,
                                         identity = item.data
                                     )
                                 )
@@ -1191,6 +1211,8 @@ private data class HomeHighlightCacheKey(
     val background: Int,
     val rawDateModified: Long,
     val isNightMode: Boolean,
+    val systemContrast: Float,
+    val volumeName: String?,
     // Identity beyond the id, which can collide across
     // volumes: song entries carry the song's data (file
     // path), album entries the computing track's
@@ -1512,7 +1534,11 @@ private fun resolveHomeHighlightColor(
         PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
         else -> return HOME_FALLBACK_BLUE
     }
-    if (scheme.mode != preferredMode || scheme.songId != songId) return null
+    if (scheme.mode != preferredMode ||
+        scheme.songId != song.id ||
+        scheme.songDataPath != song.data ||
+        scheme.songVolumeName != song.volumeName
+    ) return null
     val usable = raw != 0 && Color.alpha(raw) != 0
     // Exact fallback blue, matching the other blue paths;
     // real scheme colors stay exact.

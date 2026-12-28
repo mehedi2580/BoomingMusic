@@ -279,7 +279,8 @@ fun QueueScreen(
         Preferences.nowPlayingScreen
     )
     // Cache key: (songId, mode, background,
-    // rawDateModified, night, data). Data last: MediaStore
+    // rawDateModified, night, data, volume, contrast).
+    // MediaStore
     // ids can collide across volumes, so the file path
     // keeps another volume's same-id song from hitting
     // this color; key[0] stays the song id for cover-edit
@@ -287,7 +288,8 @@ fun QueueScreen(
     val highlightCacheKey = listOf<Any>(
         currentSong.id, preferredMode, indicatorBackground,
         currentSong.rawDateModified, context.isNightMode,
-        currentSong.data
+        currentSong.data, currentSong.volumeName.orEmpty(),
+        context.systemContrast
     )
     // Latest values for precompute completions and the
     // cover-edit collector, which must act on the
@@ -332,7 +334,7 @@ fun QueueScreen(
         !schemeIsStale
     ) {
         resolveQueueHighlightColor(
-            colorScheme, currentSong.id, preferredMode, indicatorBackground
+            colorScheme, currentSong, preferredMode, indicatorBackground
         )
     } else {
         null
@@ -340,7 +342,10 @@ fun QueueScreen(
     LaunchedEffect(highlightCacheKey, resolvedHighlightColor) {
         if (resolvedHighlightColor != null &&
             colorScheme.mode == preferredMode &&
-            colorScheme.songId == currentSong.id
+            colorScheme.songId == currentSong.id &&
+            colorScheme.songDataPath == currentSong.data &&
+            colorScheme.songVolumeName ==
+            currentSong.volumeName
         ) {
             storeQueueHighlightColor(
                 highlightColorCache, highlightCacheKey,
@@ -852,7 +857,8 @@ fun QueueScreen(
         cancelStaleQueuePrecomputeJobs { key ->
             key.getOrNull(1) != preferredMode ||
                 key.getOrNull(2) != indicatorBackground ||
-                key.getOrNull(4) != context.isNightMode
+                key.getOrNull(4) != context.isNightMode ||
+                key.getOrNull(7) != context.systemContrast
         }
         // Current song first and immediately (dedupe makes
         // repeat effect restarts on scroll cheap): its
@@ -876,13 +882,16 @@ fun QueueScreen(
         // Priority order: current song, then visible rows
         // in order, then neighbours.
         val orderedSongs = mutableListOf<Song>()
-        // Identity is id + data: same-id songs from
-        // different volumes are distinct colors, while
+        // Identity is id + data + volume: same-id songs
+        // from different volumes are distinct colors, while
         // duplicate copies of one file still dedupe.
-        val seenIdentities = mutableSetOf<Pair<Long, String>>()
+        val seenIdentities =
+            mutableSetOf<Triple<Long, String, String?>>()
         fun addSong(song: Song?) {
             if (song != null && song.id != -1L &&
-                seenIdentities.add(song.id to song.data)
+                seenIdentities.add(
+                    Triple(song.id, song.data, song.volumeName)
+                )
             ) {
                 orderedSongs.add(song)
             }
@@ -906,7 +915,8 @@ fun QueueScreen(
             song to listOf<Any>(
                 song.id, preferredMode, indicatorBackground,
                 song.rawDateModified, context.isNightMode,
-                song.data
+                song.data, song.volumeName.orEmpty(),
+                context.systemContrast
             )
         }
         // Cancel jobs this batch supersedes (scrolled away,
@@ -1863,8 +1873,8 @@ private fun queueTrackLocateIconColor(
     }
     val schemeMatchesSong = scheme.mode == preferredMode &&
         scheme.songId == song.id &&
-        (scheme.songDataPath.isEmpty() || song.data.isEmpty() ||
-            scheme.songDataPath == song.data)
+        scheme.songDataPath == song.data &&
+        scheme.songVolumeName == song.volumeName
     return if (schemeMatchesSong &&
         android.graphics.Color.alpha(raw) != 0
     ) {
@@ -1876,7 +1886,7 @@ private fun queueTrackLocateIconColor(
 
 private fun resolveQueueHighlightColor(
     scheme: PlayerColorScheme,
-    songId: Long,
+    song: Song,
     preferredMode: PlayerColorScheme.Mode,
     background: Int
 ): Int? {
@@ -1887,7 +1897,11 @@ private fun resolveQueueHighlightColor(
         PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
         else -> return QUEUE_FALLBACK_BLUE
     }
-    if (scheme.mode != preferredMode || scheme.songId != songId) return null
+    if (scheme.mode != preferredMode ||
+        scheme.songId != song.id ||
+        scheme.songDataPath != song.data ||
+        scheme.songVolumeName != song.volumeName
+    ) return null
     val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
     // Exact blue, matching the other blue paths; only real
     // scheme colors stay exact.

@@ -23,6 +23,7 @@ import com.mardous.booming.data.remote.musicbrainz.artworkUrl
 import com.mardous.booming.data.remote.musicbrainz.model.MusicBrainzRecording
 import com.mardous.booming.data.repository.Repository
 import com.mardous.booming.extensions.utilities.capitalize
+import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +95,23 @@ class TagEditorViewModel(
             captureCoverCacheSongs()
         } else {
             emptyList()
+        }
+        if (pictureWillWrite) {
+            // Invalidate saved last-song colors before the
+            // cover write commits: if the process ends
+            // during the write, reopening must not restore
+            // the old cover's color. Only records for the
+            // edited songs/albums are removed; unrelated
+            // saved colors keep their instant paint.
+            Preferences.removePersistedColorRecordsForCoverEdit(
+                songIds = oldCoverSongs.map { it.id }.toSet() +
+                    target.contents.map { it.id },
+                albumIds = oldCoverSongs.map { it.albumId }
+                    .filter { it > -1L }.toSet() +
+                    setOfNotNull(
+                        target.artworkId.takeIf { it > -1L }
+                    )
+            )
         }
         val result = runCatching {
             metadataWriter.propertyMap(propertyMap)

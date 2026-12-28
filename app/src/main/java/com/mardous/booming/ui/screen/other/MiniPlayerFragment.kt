@@ -392,11 +392,24 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             ?: MiniSongColorEntry().also {
                 miniColorCache[songKey] = it
             }
+        // Retained visible batches (one per screen) can
+        // together exceed the 128 cap: every retained
+        // song must stay instant, so retained entries are
+        // never evicted and the cache may grow past 128
+        // by exactly the retained overflow. Non-retained
+        // entries still age out LRU under the cap.
+        val retainedIdentities = visibleListSongs.map {
+            Triple(it.id, it.data, it.volumeName)
+        }.toSet()
+        fun isRetained(key: MiniSongCacheKey): Boolean =
+            Triple(key.songId, key.dataPath, key.volumeName) in
+                retainedIdentities
         while (miniColorCache.size > TITLE_COLOR_CACHE_MAX) {
             val eldest = miniColorCache.keys.firstOrNull {
-                it != songKey && it.songId != protectedSongId
+                it != songKey && it.songId != protectedSongId &&
+                    !isRetained(it)
             } ?: miniColorCache.keys.firstOrNull {
-                it != songKey
+                it != songKey && !isRetained(it)
             } ?: break
             miniColorCache.remove(eldest)
         }

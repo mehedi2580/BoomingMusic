@@ -388,11 +388,12 @@ class FileAdapter(
 
     private data class FilesPlayingIdentity(
         val id: Long,
-        val data: String
+        val data: String,
+        val volumeName: String?
     )
 
     private fun filesIdentityOf(song: Song): FilesPlayingIdentity? =
-        if (song.id == -1L) null else FilesPlayingIdentity(song.id, song.data)
+        if (song.id == -1L) null else FilesPlayingIdentity(song.id, song.data, song.volumeName)
 
     // Id must match; data must match when both sides carry
     // one (an empty data means that side does not know the
@@ -404,7 +405,8 @@ class FileAdapter(
         identity != null && song.id != -1L &&
             identity.id == song.id &&
             (identity.data.isEmpty() || song.data.isEmpty() ||
-                identity.data == song.data)
+                identity.data == song.data) &&
+            identity.volumeName == song.volumeName
 
     private fun filesIdentityMatchesKey(
         identity: FilesPlayingIdentity?,
@@ -412,7 +414,8 @@ class FileAdapter(
     ): Boolean =
         identity != null && identity.id == key.songId &&
             (identity.data.isEmpty() || key.data.isEmpty() ||
-                identity.data == key.data)
+                identity.data == key.data) &&
+            identity.volumeName == key.volumeName
 
     private fun filesIsThemeColorMode(
         mode: PlayerColorScheme.Mode
@@ -435,7 +438,9 @@ class FileAdapter(
         val mode: PlayerColorScheme.Mode,
         val background: Int,
         val rawDateModified: Long,
-        val isNightMode: Boolean
+        val isNightMode: Boolean,
+        val volumeName: String?,
+        val systemContrast: Float
     )
 
     private data class PrecomputeTarget(
@@ -520,7 +525,7 @@ class FileAdapter(
         val background = highlightBackground()
         val cacheKey = HighlightCacheKey(
             song.id, song.data, preferredMode, background,
-            song.rawDateModified, activity.isNightMode
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
         )
         // New mode not ready yet: cached/precomputed color for
         // that mode, or null (pending default) — never the
@@ -538,7 +543,7 @@ class FileAdapter(
             null
         } else {
             resolveHighlightColor(
-                scheme, song.id, preferredMode, background
+                scheme, song, preferredMode, background
             )
         }
         val newColor = resolvedColor
@@ -724,7 +729,7 @@ class FileAdapter(
         val background = highlightBackground()
         val cacheKey = HighlightCacheKey(
             song.id, song.data, preferredMode, background,
-            song.rawDateModified, activity.isNightMode
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
         )
         // Stale-scheme guard (cover edited in place): the
         // exact scheme object from before the edit carries
@@ -739,12 +744,15 @@ class FileAdapter(
             null
         } else {
             resolveHighlightColor(
-                scheme, song.id, preferredMode, background
+                scheme, song, preferredMode, background
             )
         }
         val identity = filesIdentityOf(song)
         if (resolvedColor != null &&
-            scheme.mode == preferredMode && scheme.songId == song.id
+            scheme.mode == preferredMode &&
+            scheme.songId == song.id &&
+            scheme.songDataPath == song.data &&
+            scheme.songVolumeName == song.volumeName
         ) {
             storeFilesHighlightColor(
                 cacheKey, resolvedColor, identity
@@ -752,7 +760,9 @@ class FileAdapter(
         }
         if (resolvedColor != null &&
             scheme.mode == preferredMode &&
-            scheme.songId == song.id
+            scheme.songId == song.id &&
+            scheme.songDataPath == song.data &&
+            scheme.songVolumeName == song.volumeName
         ) {
             savePersistedFilesTitleColor(
                 song, cacheKey, resolvedColor
@@ -1234,7 +1244,7 @@ class FileAdapter(
      */
     private fun resolveHighlightColor(
         scheme: PlayerColorScheme,
-        songId: Long,
+        song: Song,
         preferredMode: PlayerColorScheme.Mode,
         background: Int
     ): Int? {
@@ -1245,7 +1255,11 @@ class FileAdapter(
             PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
             else -> return FALLBACK_BLUE
         }
-        if (scheme.mode != preferredMode || scheme.songId != songId) return null
+        if (scheme.mode != preferredMode ||
+            scheme.songId != song.id ||
+            scheme.songDataPath != song.data ||
+            scheme.songVolumeName != song.volumeName
+        ) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
         return exactFilesHighlightColor(raw)
@@ -1368,7 +1382,7 @@ class FileAdapter(
         val desiredKeys = orderedSongs.map { song ->
             HighlightCacheKey(
                 song.id, song.data, mode, background,
-                song.rawDateModified, activity.isNightMode
+                song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
             )
         }.toSet()
         cancelStalePrecomputeJobs { it !in desiredKeys }
@@ -1393,7 +1407,7 @@ class FileAdapter(
         if (song.id == -1L) return
         val cacheKey = HighlightCacheKey(
             song.id, song.data, mode, background,
-            song.rawDateModified, activity.isNightMode
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
         )
         if (cacheKey in highlightColorCache) {
             precomputeBacklog.remove(cacheKey)

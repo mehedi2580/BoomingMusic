@@ -107,7 +107,9 @@ class MediaEventBus {
     }
 
     fun postCoverArtChanged(songIds: Set<Long>, albumIds: Set<Long>) {
-        Preferences.removeAllPersistedColorRecords()
+        Preferences.removePersistedColorRecordsForCoverEdit(
+            songIds, albumIds
+        )
         _coverArtChange.update { history ->
             val change = CoverArtChange(
                 version = (history.lastOrNull()?.version ?: 0L) + 1L,
