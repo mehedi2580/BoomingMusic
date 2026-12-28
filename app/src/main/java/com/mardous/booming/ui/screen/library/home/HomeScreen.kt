@@ -841,6 +841,7 @@ fun HomeScreen(
         // instant-color precompute (see MediaEventBus),
         // capped so a long suggestion tail cannot flood it.
         mediaEventBus.postVisibleSongsForMiniPlayer(
+            MediaEventBus.VisibleSongsScreen.Home,
             distinctTargets.map { it.first }
                 .distinctBy { Triple(it.id, it.data, it.volumeName) }
                 .take(32)

@@ -145,12 +145,26 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
 
     private var lastPaintedControlColors: MiniControlColors? = null
 
-    // Latest visible list batch (Songs/Search/Files/Queue/
-    // Home), precomputed in this fragment's own caches so
-    // tapping a visible song paints its exact color at
-    // once. Kept so queue-neighbour batches and cover-edit
-    // handling do not cancel/evict the visible songs.
-    private var visibleListSongs: List<Song> = emptyList()
+    // Visible list batches, one per screen (Songs/Search/
+    // Files/Queue/Home), each retained separately so one
+    // screen publishing cannot erase another screen's
+    // batch: returning to a screen and tapping before it
+    // republishes still paints the exact color at once.
+    // Precomputed in this fragment's own caches; kept so
+    // queue-neighbour batches and cover-edit handling do
+    // not cancel/evict any screen's visible songs.
+    private var visibleSongsByScreen:
+        Map<MediaEventBus.VisibleSongsScreen, List<Song>> =
+        emptyMap()
+
+    // Every screen's retained batch as one deduped list:
+    // the wanted set for precompute cancellation and the
+    // cover-edit eviction scan.
+    private val visibleListSongs: List<Song>
+        get() = visibleSongsByScreen.values.flatten()
+            .distinctBy {
+                Triple(it.id, it.data, it.volumeName)
+            }
     // Main-player control colors, keyed like the title
     // cache plus the now-playing style, because the
     // per-element mapping depends on the style. Kept
@@ -525,8 +539,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             // this only queue neighbours were ready, so
             // tapping a visible song outside the old queue
             // painted pending white, then the music color.
-            mediaEventBus.visibleSongsForMiniPlayer.collect { songs ->
-                visibleListSongs = songs
+            mediaEventBus.visibleSongsForMiniPlayer.collect { batches ->
+                visibleSongsByScreen = batches
                 precomputeVisibleListSongs()
             }
         }

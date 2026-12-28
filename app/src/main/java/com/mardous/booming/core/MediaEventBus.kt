@@ -69,17 +69,32 @@ class MediaEventBus {
      * songs in its own cache, so tapping a visible song paints
      * the real music color immediately instead of the pending
      * default while the scheme generates. State, not an event:
-     * a recreated Mini Player replays the latest visible batch.
-     * Only the latest batch is kept; the Mini cache itself is
-     * LRU-capped, so scrolled-away songs age out there.
+     * a recreated Mini Player replays the visible batches.
+     * Each screen keeps its own batch: publishing from one
+     * screen must not erase another screen's batch, or
+     * returning to that screen and tapping before it
+     * republishes would lose the instant color. The Mini
+     * cache itself is LRU-capped, so scrolled-away songs
+     * age out there.
      */
     private val _visibleSongsForMiniPlayer =
-        MutableStateFlow<List<Song>>(emptyList())
+        MutableStateFlow<Map<VisibleSongsScreen, List<Song>>>(
+            emptyMap()
+        )
     val visibleSongsForMiniPlayer =
         _visibleSongsForMiniPlayer.asStateFlow()
 
-    fun postVisibleSongsForMiniPlayer(songs: List<Song>) {
-        _visibleSongsForMiniPlayer.value = songs
+    fun postVisibleSongsForMiniPlayer(
+        screen: VisibleSongsScreen,
+        songs: List<Song>
+    ) {
+        _visibleSongsForMiniPlayer.update { batches ->
+            batches + (screen to songs)
+        }
+    }
+
+    enum class VisibleSongsScreen {
+        Songs, Search, Files, Queue, Home
     }
 
     /**

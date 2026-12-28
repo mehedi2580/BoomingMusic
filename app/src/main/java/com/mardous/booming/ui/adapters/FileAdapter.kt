@@ -1364,7 +1364,10 @@ class FileAdapter(
         // precomputes its own exact colors for these songs
         // in its own cache, so a tap paints the real music
         // color instantly instead of pending white.
-        mediaEventBus.postVisibleSongsForMiniPlayer(orderedSongs)
+        mediaEventBus.postVisibleSongsForMiniPlayer(
+            MediaEventBus.VisibleSongsScreen.Files,
+            orderedSongs
+        )
         val desiredKeys = orderedSongs.map { song ->
             HighlightCacheKey(
                 song.id, song.data, mode, background,
