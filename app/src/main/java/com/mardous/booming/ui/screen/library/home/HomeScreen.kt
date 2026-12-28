@@ -1008,10 +1008,6 @@ fun HomeScreen(
                     Text(
                         text = buildAnnotatedString {
                             withStyle(
-                                style = SpanStyle(color = MaterialTheme.colorScheme.onSurface)
-                            ) { append("Booming") }
-                            append(" ")
-                            withStyle(
                                 style = SpanStyle(
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold

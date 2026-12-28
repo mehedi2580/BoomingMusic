@@ -211,7 +211,7 @@ fun AboutScreen(
                                 .putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL))
                                 .putExtra(
                                     Intent.EXTRA_SUBJECT,
-                                    "Booming Music - Support & questions"
+                                    "Music - Support & questions"
                                 )
                         )
                     },
