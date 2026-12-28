@@ -789,7 +789,7 @@
     <string name="update_available_title">Update beschikbaar</string>
     <string name="more_info_action">Meer informatie.</string>
     <string name="download_action">Downloaden</string>
-    <string name="downloading_update">Booming muziek update wordt gedownload.</string>
+    <string name="downloading_update">Music-update wordt gedownload.</string>
     <string name="uncaught_error_title">Oeps! Dat had niet moeten gebeuren!</string>
     <string name="uncaught_error_message">Het lijkt erop dat er iets mis ging en de app crashte. Het zou handig zijn als je ons het foutmelding zou kunnen sturen naar onze Telegram-groep of via e-mail.</string>
     <string name="uncaught_error_report">Fout rapport</string>

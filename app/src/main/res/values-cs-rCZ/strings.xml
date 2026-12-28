@@ -458,7 +458,7 @@
     <string name="synced_lyrics">Synchronizováno</string>
     <string name="embedded_lyrics">Embedded</string>
     <string name="downloaded_lyrics">Staženo</string>
-    <string name="cannot_download_lyrics">Booming hudba nenalezla text pro tuto skladbu. Chcete hledat ručně?</string>
+    <string name="cannot_download_lyrics">Aplikace Music nenalezla text pro tuto skladbu. Chcete hledat ručně?</string>
     <string name="search_lyrics">Hledat texty</string>
     <string name="choose_lyrics">Vyberte typ textů</string>
     <string name="download_lyrics">Stáhnout texty</string>
@@ -503,7 +503,7 @@
     <string name="write_an_email">Napsat e-mail</string>
     <string name="support_development">Podpořte vývoj</string>
     <string name="help_with_translations">Pomoc s překlady</string>
-    <string name="help_with_translations_summary">Můžete přispět k projektu tím, že pomůžete přeložit hudbu Booming do jiných jazyků.</string>
+    <string name="help_with_translations_summary">Můžete přispět k projektu tím, že pomůžete přeložit Music do jiných jazyků.</string>
     <string name="report_bugs">Nahlásit chyby</string>
     <string name="report_bugs_summary">Nahlásit chyby nebo požádat o nové funkce.</string>
     <string name="share_app">Sdílet tuto aplikaci</string>
@@ -805,7 +805,7 @@
     <string name="update_available_title">K dispozici je aktualizace</string>
     <string name="more_info_action">Další informace.</string>
     <string name="download_action">Stáhnout</string>
-    <string name="downloading_update">Stahování Booming aktualizace hudby.</string>
+    <string name="downloading_update">Stahování aktualizace Music.</string>
     <string name="uncaught_error_title">Jejda! To se nepředpokládalo!</string>
     <string name="uncaught_error_message">Zdá se, že se něco pokazilo a způsobilo pád aplikace. Bylo by užitečné, kdybyste nám mohli poslat chybové hlášení naší skupině Telegram, nebo e-mailem.</string>
     <string name="uncaught_error_report">Hlášení chyb</string>

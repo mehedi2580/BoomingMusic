@@ -125,7 +125,7 @@
     <string name="permission_bluetooth_title">Lähellä Olevat Laitteet</string>
     <string name="permission_bluetooth_description">Sovellus tarvitsee pääsyn lähistöllä oleviin laitteisiin, jotta se voi tarkistaa bluetooth-laitteita</string>
     <string name="permission_read_images_title">Lue kuvia (valinnainen)</string>
-    <string name="permission_read_images_summary">Tämä lupa tarvitaan Booming Musiikkia varten löytääksesi albumin taidetiedostoja musiikkikansiostasi. Jos et aio käyttää tätä ominaisuutta, voit päättää olla myöntämättä sitä.</string>
+    <string name="permission_read_images_summary">Tämä lupa tarvitaan Musicia varten löytääksesi albumin taidetiedostoja musiikkikansiostasi. Jos et aio käyttää tätä ominaisuutta, voit päättää olla myöntämättä sitä.</string>
     <string name="permission_read_images_denied">Sinun on myönnettävä lupa lukea kuvia laitteesta.</string>
     <string name="permissions_denied">Oikeudet evätty</string>
     <string name="grant_access_action">Anna käyttöoikeus</string>
@@ -480,7 +480,7 @@
     <string name="mardous_summary">Lead Developer</string>
     <string name="contributors">Avustajat</string>
     <string name="translators_title">Kääntäjät</string>
-    <string name="translators_summary">Kiitos niille, jotka tekevät Booming musiikkia saatavilla monilla kielillä.</string>
+    <string name="translators_summary">Kiitos niille, jotka tekevät Musicin saatavaksi monilla kielillä.</string>
     <string name="view_profile_on_github">Näytä profiili GitHubissa</string>
     <string name="write_an_email">Kirjoita sähköposti</string>
     <string name="support_development">Tue kehitystä</string>

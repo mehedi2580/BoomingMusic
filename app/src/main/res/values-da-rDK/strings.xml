@@ -442,7 +442,7 @@
     <string name="synced_lyrics">Synkroniseret</string>
     <string name="embedded_lyrics">Embedded</string>
     <string name="downloaded_lyrics">Downloadet</string>
-    <string name="cannot_download_lyrics">Booming af musik kunne ikke finde sangteksterne til denne sang. Vil du søge manuelt?</string>
+    <string name="cannot_download_lyrics">Music kunne ikke finde sangteksterne til denne sang. Vil du søge manuelt?</string>
     <string name="search_lyrics">Søg efter sangtekster</string>
     <string name="choose_lyrics">Vælg typen af sangtekster</string>
     <string name="download_lyrics">Download sangtekster</string>
@@ -482,7 +482,7 @@
     <string name="mardous_summary">Lead Developer</string>
     <string name="contributors">Bidragydere</string>
     <string name="translators_title">Oversættere</string>
-    <string name="translators_summary">Tak til dem, der gør Booming Musik tilgængelig på mange sprog.</string>
+    <string name="translators_summary">Tak til dem, der gør Music tilgængelig på mange sprog.</string>
     <string name="view_profile_on_github">Se profil på GitHub</string>
     <string name="write_an_email">Skriv en e-mail</string>
     <string name="support_development">Støt udvikling</string>
@@ -789,7 +789,7 @@
     <string name="update_available_title">Opdatering tilgængelig</string>
     <string name="more_info_action">Mere info.</string>
     <string name="download_action">Hent</string>
-    <string name="downloading_update">Downloader Booming Musik opdatering.</string>
+    <string name="downloading_update">Downloader opdatering til Music.</string>
     <string name="uncaught_error_title">Ups! Det skulle ikke ske!</string>
     <string name="uncaught_error_message">Det ser ud til, at noget gik galt og forårsagede, at appen gik ned. Det ville være nyttigt, hvis du kunne sende os fejlrapporten til vores Telegram gruppe eller via e-mail.</string>
     <string name="uncaught_error_report">Fejlrapport</string>

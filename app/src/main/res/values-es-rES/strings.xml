@@ -790,7 +790,7 @@
     <string name="update_available_title">Actualización disponible</string>
     <string name="more_info_action">Más información.</string>
     <string name="download_action">Descargar</string>
-    <string name="downloading_update">Descargando la actualización de Música en Booming.</string>
+    <string name="downloading_update">Descargando la actualización de Music.</string>
     <string name="uncaught_error_title">¡Uy! ¡Eso no iba a ocurrir!</string>
     <string name="uncaught_error_message">Parece que ha ocurrido algún error y la aplicación se ha cerrado. Sería de ayuda que nos enviara el informe de error a nuestro grupo de Telegram o por correo electrónico.</string>
     <string name="uncaught_error_report">Informe de error</string>
