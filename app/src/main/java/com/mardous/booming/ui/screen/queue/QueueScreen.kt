@@ -20,16 +20,22 @@ package com.mardous.booming.ui.screen.queue
 import android.annotation.SuppressLint
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,9 +52,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalToggleButton
@@ -57,8 +62,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,22 +76,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -122,6 +139,7 @@ import com.mardous.booming.ui.component.compose.menu.MenuItem
 import com.mardous.booming.ui.component.compose.menu.OverflowMenu
 import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.LOCKED_QUEUE
+import com.mardous.booming.util.PLAYER_BLUR_RADIUS
 import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -370,12 +388,86 @@ fun QueueScreen(
     // restart on every drag step (auto-locate below).
     val latestDisplayedCurrentIndex by rememberUpdatedState(displayedCurrentIndex)
 
-    val listBottomPadding by animateDpAsState(
-        targetValue = if (showLocateCurrentTrack) 96.dp else 16.dp,
-        animationSpec = tween(200)
-    )
-
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
+
+    // The locate button keeps the old Queue show rule (only
+    // while the current row is off-screen), and never shows
+    // with no current entry.
+    val showQueueTrackLocateButton =
+        showLocateCurrentTrack &&
+            displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
+    // Backdrop blur for the circular button, following the
+    // existing Now Playing Blur intensity slider (5..25 ->
+    // ~3..16dp). Read through Preferences so a wrong-typed
+    // stored value cannot crash; the key observer refreshes it
+    // when the slider changes.
+    var queueBlurIntensity by remember {
+        mutableIntStateOf(Preferences.playerBlurRadius)
+    }
+    DisposableEffect(sharedPreferences) {
+        val listener =
+            android.content.SharedPreferences
+                .OnSharedPreferenceChangeListener { _, key ->
+                    if (key == PLAYER_BLUR_RADIUS) {
+                        queueBlurIntensity = Preferences.playerBlurRadius
+                    }
+                }
+        sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            sharedPreferences
+                .unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+    val queueBlurRadiusPx = with(LocalDensity.current) {
+        (queueBlurIntensity * 0.64f).dp.toPx()
+    }
+    val queueBackdropLayer = rememberGraphicsLayer()
+    // Plain holders, not snapshot state: writing coordinates
+    // into state on every layout recomposed the screen while
+    // the button animated. They are only read in the draw
+    // phase, which always sees the latest value.
+    val queueListCoordinatesRef = remember {
+        arrayOfNulls<LayoutCoordinates>(1)
+    }
+    val queueLocateButtonCoordinatesRef = remember {
+        arrayOfNulls<LayoutCoordinates>(1)
+    }
+    // Where the button sat when the backdrop was last
+    // recorded, plus the blur margin around it. Plain
+    // holders read only in the draw phase. The button
+    // compares its current position against the recorded
+    // one, so the small recorded patch stays lined up
+    // behind the circle while it slides in or out.
+    val queueBackdropRecordRef = remember { FloatArray(3) }
+    val queueBackdropRecordedRef = remember { BooleanArray(1) }
+    DisposableEffect(queueBackdropLayer) {
+        onDispose { queueBackdropLayer.renderEffect = null }
+    }
+    // Backdrop refresh counter. A snapshotFlow watches the
+    // exact scroll position and bumps this on every scroll
+    // step in either direction while the button shows; the
+    // backdrop recording and the button both read it in
+    // their draw phases, so the list is re-recorded and
+    // redrawn blurred on every frame the list moves. The
+    // earlier derived scroll value did not reliably
+    // invalidate the recording when scrolling back up, so
+    // the layer kept recycled rows and the button went
+    // clear instead of blurred. Reading the counter only
+    // in the draw phase means bumping it invalidates draw
+    // alone, never recomposition. The collector stops when
+    // the button hides, freezing the backdrop for the exit.
+    var queueBackdropTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(showQueueTrackLocateButton) {
+        if (!showQueueTrackLocateButton) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            listState.firstVisibleItemIndex to
+                listState.firstVisibleItemScrollOffset
+        }.collect {
+            queueBackdropTick++
+        }
+    }
 
     // Precompute the real highlight color for the visible queue
     // rows (plus a few neighbours, for next/auto-advance) before
@@ -1022,6 +1114,89 @@ fun QueueScreen(
         headingContentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 8.dp)
     ) {
         Box {
+            Box(
+                modifier = Modifier
+                    .onGloballyPositioned { queueListCoordinatesRef[0] = it }
+                    .drawWithContent {
+                        // Record only the patch of the queue
+                        // list behind the circular locate
+                        // button, plus a blur margin, so the
+                        // button can draw it back blurred
+                        // behind its icon. Recording the whole
+                        // screen made the raster, the blur and
+                        // the retained layer full-size for a
+                        // 48dp circle. The list itself is
+                        // drawn normally right after. Skipped
+                        // when the button is hidden or blur is
+                        // unavailable, so it costs nothing then.
+                        if (showQueueTrackLocateButton &&
+                            android.os.Build.VERSION.SDK_INT >=
+                            android.os.Build.VERSION_CODES.S
+                        ) {
+                            // Reading the tick here re-records
+                            // the backdrop on every scroll step
+                            // in both directions; the button
+                            // reads the same tick to redraw.
+                            queueBackdropTick
+                            val listCoords = queueListCoordinatesRef[0]
+                            val buttonCoords =
+                                queueLocateButtonCoordinatesRef[0]
+                            if (listCoords != null &&
+                                buttonCoords != null &&
+                                listCoords.isAttached &&
+                                buttonCoords.isAttached
+                            ) {
+                                val offset = listCoords.localPositionOf(
+                                    buttonCoords, Offset.Zero
+                                )
+                                // Margin wider than the blur
+                                // radius, so the blur at the
+                                // circle's edge samples real
+                                // list content instead of the
+                                // clamped patch edge.
+                                val marginPx = kotlin.math.ceil(
+                                    queueBlurRadiusPx * 3f
+                                )
+                                val patchSize = IntSize(
+                                    buttonCoords.size.width +
+                                        marginPx.toInt() * 2,
+                                    buttonCoords.size.height +
+                                        marginPx.toInt() * 2
+                                )
+                                queueBackdropRecordRef[0] = offset.x
+                                queueBackdropRecordRef[1] = offset.y
+                                queueBackdropRecordRef[2] = marginPx
+                                queueBackdropRecordedRef[0] = true
+                                queueBackdropLayer.record(patchSize) {
+                                    // Opaque surface first: the
+                                    // list background and the
+                                    // gaps between rows are
+                                    // transparent, so a recording
+                                    // without this fill is
+                                    // transparent there and the
+                                    // sharp list underneath shows
+                                    // through the button, looking
+                                    // clear instead of blurred.
+                                    // The fill matches the screen
+                                    // behind the list, so the
+                                    // blurred backdrop is opaque
+                                    // everywhere.
+                                    drawRect(themeColors.surface)
+                                    withTransform({
+                                        translate(
+                                            -(offset.x - marginPx),
+                                            -(offset.y - marginPx)
+                                        )
+                                    }) {
+                                        this@drawWithContent
+                                            .drawContent()
+                                    }
+                                }
+                            }
+                        }
+                        drawContent()
+                    }
+            ) {
             LazyColumnScrollbar(
                 state = listState,
                 settings = ScrollbarSettings(
@@ -1033,7 +1208,7 @@ fun QueueScreen(
             ) {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(8.dp) + PaddingValues(bottom = listBottomPadding),
+                    contentPadding = PaddingValues(8.dp) + PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     itemsIndexed(
@@ -1269,41 +1444,196 @@ fun QueueScreen(
                     }
                 }
             }
+            }
 
+            // Short fade + 10dp rise + slight scale:
+            // transform/alpha only, no layout or paint
+            // work per frame, so the animation holds the
+            // display refresh rate. The backdrop and icon
+            // color stay frozen through the exit below.
+            val trackLocateOffsetPx = with(LocalDensity.current) {
+                10.dp.roundToPx()
+            }
             androidx.compose.animation.AnimatedVisibility(
-                visible = showLocateCurrentTrack,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut(),
+                visible = showQueueTrackLocateButton,
+                enter = fadeIn(
+                    tween(170, easing = LinearOutSlowInEasing)
+                ) + slideInVertically(
+                    tween(170, easing = LinearOutSlowInEasing)
+                ) { trackLocateOffsetPx } + scaleIn(
+                    tween(170, easing = LinearOutSlowInEasing),
+                    initialScale = 0.92f
+                ),
+                exit = fadeOut(
+                    tween(170, easing = FastOutLinearInEasing)
+                ) + slideOutVertically(
+                    tween(170, easing = FastOutLinearInEasing)
+                ) { trackLocateOffsetPx } + scaleOut(
+                    tween(170, easing = FastOutLinearInEasing),
+                    targetScale = 0.92f
+                ),
                 modifier = Modifier
                     .padding(bottom = 16.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                Button(
-                    onClick = {
-                        // Displayed-order index, matching the
-                        // rows actually on screen during a drag.
-                        val target = displayedCurrentIndex
-                        if (target in displayedQueue.indices) {
-                            coroutineScope.launch {
-                                if (kotlin.math.abs(
-                                        target - listState.firstVisibleItemIndex
-                                    ) > 20
+                // Circular frosted-glass button with the sharp
+                // target icon, replacing the old text button.
+                // Icon color: exact playing-song color in
+                // Material You / Vibrant Color and their
+                // Enhanced variants, white in every other mode.
+                // Null while the new song's scheme is pending;
+                // the tint freezes on the last real color then,
+                // and for the whole exit, instead of flashing
+                // white when a visible song is tapped.
+                val computedLocateIconColor = queueTrackLocateIconColor(
+                    colorScheme, currentSong, preferredMode
+                )
+                var frozenLocateIconColor by remember {
+                    mutableIntStateOf(
+                        computedLocateIconColor
+                            ?: android.graphics.Color.WHITE
+                    )
+                }
+                SideEffect {
+                    if (showQueueTrackLocateButton &&
+                        computedLocateIconColor != null
+                    ) {
+                        frozenLocateIconColor = computedLocateIconColor
+                    }
+                }
+                val queueLocateIconColor =
+                    if (showQueueTrackLocateButton &&
+                        computedLocateIconColor != null
+                    ) {
+                        computedLocateIconColor
+                    } else {
+                        frozenLocateIconColor
+                    }
+                // Cached so the draw phase allocates nothing
+                // per frame while the button slides/fades.
+                val queueLocateBlurEffect = remember(queueBlurRadiusPx) {
+                    BlurEffect(
+                        queueBlurRadiusPx,
+                        queueBlurRadiusPx,
+                        TileMode.Clamp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .onGloballyPositioned {
+                            queueLocateButtonCoordinatesRef[0] = it
+                        }
+                        .clip(CircleShape)
+                        .drawWithContent {
+                            // Real backdrop blur on Android 12+:
+                            // the recorded button-sized patch,
+                            // offset to line up behind this
+                            // circle, blurred and clipped to it.
+                            // Below that, the semi-transparent
+                            // dark glass fill.
+                            // Reading the scroll tick redraws the
+                            // backdrop as the list moves. Only
+                            // while showing: during the exit the
+                            // recorded layer is frozen, and
+                            // reading the tick made every layout
+                            // shift of the song-change frame
+                            // redraw (and re-blur) the backdrop
+                            // layer, freezing a frame.
+                            if (showQueueTrackLocateButton) {
+                                queueBackdropTick
+                            }
+                            if (android.os.Build.VERSION.SDK_INT >=
+                                android.os.Build.VERSION_CODES.S
+                            ) {
+                                val listCoords = queueListCoordinatesRef[0]
+                                val buttonCoords =
+                                    queueLocateButtonCoordinatesRef[0]
+                                if (listCoords != null &&
+                                    buttonCoords != null &&
+                                    listCoords.isAttached &&
+                                    buttonCoords.isAttached &&
+                                    queueBackdropRecordedRef[0]
                                 ) {
-                                    listState.scrollToItem(target)
+                                    val offset = listCoords.localPositionOf(
+                                        buttonCoords, Offset.Zero
+                                    )
+                                    // Opaque base under the blurred
+                                    // layer, so the sharp list can
+                                    // never show through the button
+                                    // even on a frame where the
+                                    // recorded layer is stale.
+                                    drawCircle(color = themeColors.surface)
+                                    queueBackdropLayer.renderEffect =
+                                        queueLocateBlurEffect
+                                    // The patch was recorded
+                                    // around where the button sat
+                                    // then; shift by however far
+                                    // the button has moved since
+                                    // (the slide in/out), less the
+                                    // blur margin, so the patch
+                                    // stays lined up with the list
+                                    // behind the circle.
+                                    withTransform({
+                                        translate(
+                                            queueBackdropRecordRef[0] -
+                                                offset.x -
+                                                queueBackdropRecordRef[2],
+                                            queueBackdropRecordRef[1] -
+                                                offset.y -
+                                                queueBackdropRecordRef[2]
+                                        )
+                                    }) {
+                                        drawLayer(queueBackdropLayer)
+                                    }
+                                    drawCircle(
+                                        color = Color.Black.copy(alpha = 0.30f)
+                                    )
                                 } else {
-                                    listState.animateScrollToItem(target)
+                                    drawCircle(
+                                        color = Color.Black.copy(alpha = 0.40f)
+                                    )
+                                }
+                            } else {
+                                drawCircle(
+                                    color = Color.Black.copy(alpha = 0.40f)
+                                )
+                            }
+                            drawContent()
+                        }
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.22f),
+                            CircleShape
+                        )
+                        .clickable(role = Role.Button) {
+                            // Displayed-order index, matching the
+                            // rows actually on screen during a drag.
+                            val target = displayedCurrentIndex
+                            if (target in displayedQueue.indices) {
+                                coroutineScope.launch {
+                                    if (kotlin.math.abs(
+                                            target -
+                                                listState.firstVisibleItemIndex
+                                        ) > 20
+                                    ) {
+                                        listState.scrollToItem(target)
+                                    } else {
+                                        listState.animateScrollToItem(target)
+                                    }
                                 }
                             }
-                        }
-                    },
-                    contentPadding = ButtonDefaults.MediumContentPadding
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_recenter_24dp),
-                        contentDescription = null
+                        painter = painterResource(R.drawable.ic_track_locate),
+                        contentDescription = stringResource(
+                            R.string.go_to_current_track
+                        ),
+                        tint = Color(queueLocateIconColor),
+                        modifier = Modifier.size(24.dp)
                     )
-                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                    Text(stringResource(R.string.go_to_current_track))
                 }
             }
         }
@@ -1476,6 +1806,39 @@ private fun storeQueueHighlightColor(
             it != cacheKey
         } ?: break
         cache.remove(eldest)
+    }
+}
+
+/**
+ * Queue's own track locate icon color: exact playing-song
+ * color in Material You / Vibrant Color and their Enhanced
+ * variants (Material You primary / Vibrant title color, as in
+ * the main player), white in every other mode. Null while
+ * the new song's scheme is still pending, so the caller can
+ * freeze the last real color instead of flashing white.
+ */
+private fun queueTrackLocateIconColor(
+    scheme: PlayerColorScheme,
+    song: Song,
+    preferredMode: PlayerColorScheme.Mode
+): Int? {
+    val raw = when (preferredMode) {
+        PlayerColorScheme.Mode.MaterialYou,
+        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+        PlayerColorScheme.Mode.VibrantColor,
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        else -> return android.graphics.Color.WHITE
+    }
+    val schemeMatchesSong = scheme.mode == preferredMode &&
+        scheme.songId == song.id &&
+        (scheme.songDataPath.isEmpty() || song.data.isEmpty() ||
+            scheme.songDataPath == song.data)
+    return if (schemeMatchesSong &&
+        android.graphics.Color.alpha(raw) != 0
+    ) {
+        raw
+    } else {
+        null
     }
 }
 
