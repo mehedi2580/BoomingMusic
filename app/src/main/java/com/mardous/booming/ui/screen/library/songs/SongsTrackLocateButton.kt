@@ -38,6 +38,7 @@ import android.widget.ImageView
 import androidx.core.content.ContextCompat
 import com.mardous.booming.R
 import com.mardous.booming.extensions.dp
+import com.mardous.booming.extensions.resolveColor
 
 /**
  * Songs screen's own floating "scroll to the currently playing
@@ -82,6 +83,16 @@ class SongsTrackLocateButton @JvmOverloads constructor(
             }
         }
 
+    // The song list and its rows are transparent, so the
+    // recorded backdrop must start from the theme's opaque
+    // surface color (as Queue's sheet background does);
+    // otherwise the blurred layer stays see-through and the
+    // sharp list shows through it. Resolved once: a theme
+    // change recreates the activity. The `or Color.BLACK`
+    // forces full opacity while keeping the resolved RGB.
+    private val backdropBackgroundColor: Int = context.resolveColor(
+        com.google.android.material.R.attr.colorSurface, Color.BLACK
+    ) or Color.BLACK
     private val circlePath = Path()
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
@@ -211,6 +222,9 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         )
         val recording = node.beginRecording()
         try {
+            // Opaque surface first, so the blurred circle hides
+            // the sharp list behind it like Queue's does.
+            recording.drawColor(backdropBackgroundColor)
             recording.translate(-(offsetX - margin), -(offsetY - margin))
             source.draw(recording)
         } finally {
