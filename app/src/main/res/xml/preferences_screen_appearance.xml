@@ -109,6 +109,15 @@
             app:widgetLayout="@layout/preference_switch"
             app:key="show_shuffle_button"/>
 
+        <SwitchPreferenceCompat
+            app:icon="@drawable/ic_track_locate"
+            app:title="@string/show_track_locate_button_title"
+            app:summary="@string/show_track_locate_button_summary"
+            app:defaultValue="true"
+            app:layout="@layout/list_item_view"
+            app:widgetLayout="@layout/preference_switch"
+            app:key="show_track_locate_button"/>
+
     </PreferenceCategory>
 
 </androidx.preference.PreferenceScreen>

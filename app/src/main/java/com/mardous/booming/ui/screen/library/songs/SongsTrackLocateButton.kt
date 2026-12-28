@@ -1,0 +1,231 @@
+/*
+ * Copyright (c) 2026 Christians Martínez Alvarado
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.mardous.booming.ui.screen.library.songs
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
+import android.os.Build
+import android.util.AttributeSet
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.core.content.ContextCompat
+import com.mardous.booming.R
+import com.mardous.booming.extensions.dp
+
+/**
+ * Songs screen's own floating "scroll to the currently playing
+ * song" button: a circular frosted-glass container with the
+ * sharp target icon on top. Kept in this screen's code, like
+ * the Queue keeps its own copy of the same button.
+ *
+ * On Android 12+ the circle shows a real backdrop blur: the
+ * song list behind the button is recorded into a [RenderNode]
+ * and drawn back through a blur [RenderEffect], clipped to the
+ * circle. Only the background is blurred; the icon is a child
+ * view drawn afterwards, so it stays sharp. Below Android 12
+ * (or without hardware acceleration) the background falls back
+ * to the semi-transparent dark glass drawable.
+ */
+class SongsTrackLocateButton @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : FrameLayout(context, attrs) {
+
+    private val iconView = ImageView(context).apply {
+        setImageResource(R.drawable.ic_track_locate)
+        scaleType = ImageView.ScaleType.CENTER
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** The list whose content shows through the blurred circle. */
+    var backdropSource: View? = null
+        set(value) {
+            field = value
+            updateBackground()
+            invalidate()
+        }
+
+    /** Backdrop blur radius in pixels; 0 disables the blur. */
+    var blurRadiusPx: Float = 0f
+        set(value) {
+            if (field != value) {
+                field = value
+                updateBackground()
+                invalidate()
+            }
+        }
+
+    private val circlePath = Path()
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        alpha = 77 // ~30% dark glass tint over the blur
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f.dp(resources).toFloat()
+        color = Color.WHITE
+        alpha = 56 // #38FFFFFF, same as the fallback drawable
+    }
+    // RenderNode is API 29+; only touched behind the
+    // Android 12+ blur guard below.
+    @SuppressLint("NewApi")
+    private var backdropNode: RenderNode? = null
+    @SuppressLint("NewApi")
+    private var cachedBlurEffect: RenderEffect? = null
+    private var cachedBlurRadius = -1f
+    private val sourceLocation = IntArray(2)
+    private val buttonLocation = IntArray(2)
+
+    init {
+        contentDescription = context.getString(R.string.go_to_current_track)
+        isClickable = true
+        isFocusable = true
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setOval(0, 0, view.width, view.height)
+            }
+        }
+        // Ripple clipped to the circle by clipToOutline above.
+        foreground = ContextCompat.getDrawable(
+            context,
+            android.R.drawable.list_selector_background
+        )
+        addView(
+            iconView,
+            LayoutParams(24.dp(resources), 24.dp(resources)).apply {
+                gravity = android.view.Gravity.CENTER
+            }
+        )
+        updateBackground()
+    }
+
+    fun setIconColor(color: Int) {
+        iconView.setColorFilter(color)
+    }
+
+    private val blurSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            blurRadiusPx > 0f && backdropSource != null
+
+    private fun updateBackground() {
+        // With real blur the circle is painted in onDraw; the
+        // glass drawable is only the pre-Android-12 fallback.
+        background = if (blurSupported) {
+            null
+        } else {
+            ContextCompat.getDrawable(context, R.drawable.bg_track_locate_glass)
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        circlePath.reset()
+        circlePath.addCircle(
+            w / 2f, h / 2f, minOf(w, h) / 2f, Path.Direction.CW
+        )
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.Button"
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (blurSupported && canvas.isHardwareAccelerated) {
+            drawBlurredBackdrop(canvas)
+        } else if (background == null) {
+            // Software canvas: no blur, but the glass circle
+            // (tint + border) must still show under the icon.
+            canvas.drawPath(circlePath, tintPaint)
+            val radius = minOf(width, height) / 2f - borderPaint.strokeWidth / 2f
+            canvas.drawCircle(width / 2f, height / 2f, radius, borderPaint)
+        }
+        super.onDraw(canvas)
+    }
+
+    @SuppressLint("NewApi")
+    private fun drawBlurredBackdrop(canvas: Canvas) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val source = backdropSource ?: return
+        if (source.width == 0 || source.height == 0) return
+        val node = backdropNode ?: RenderNode("songsTrackLocateBackdrop").also {
+            backdropNode = it
+        }
+        // Record the list at its own size so the blur can sample
+        // real content past the circle's edge instead of fading.
+        // Where this button sits over the list, so the recorded
+        // list lines up with what is actually behind the circle.
+        source.getLocationOnScreen(sourceLocation)
+        getLocationOnScreen(buttonLocation)
+        val offsetX = (buttonLocation[0] - sourceLocation[0]).toFloat()
+        val offsetY = (buttonLocation[1] - sourceLocation[1]).toFloat()
+        node.setPosition(0, 0, source.width, source.height)
+        val recording = node.beginRecording()
+        try {
+            // Only the slice behind the circle (plus blur
+            // margin) is ever shown; clip the recording to it.
+            val margin = blurRadiusPx * 2f
+            recording.clipRect(
+                offsetX - margin, offsetY - margin,
+                offsetX + width + margin, offsetY + height + margin
+            )
+            source.draw(recording)
+        } finally {
+            node.endRecording()
+        }
+        if (cachedBlurEffect == null || cachedBlurRadius != blurRadiusPx) {
+            cachedBlurRadius = blurRadiusPx
+            cachedBlurEffect = RenderEffect.createBlurEffect(
+                blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP
+            )
+        }
+        node.setRenderEffect(cachedBlurEffect)
+
+        val save = canvas.save()
+        canvas.clipPath(circlePath)
+        canvas.translate(-offsetX, -offsetY)
+        canvas.drawRenderNode(node)
+        canvas.restoreToCount(save)
+
+        // Dark glass tint + border over the blur, under the icon.
+        canvas.drawPath(circlePath, tintPaint)
+        val radius = minOf(width, height) / 2f - borderPaint.strokeWidth / 2f
+        canvas.drawCircle(width / 2f, height / 2f, radius, borderPaint)
+    }
+
+    @SuppressLint("NewApi")
+    override fun onDetachedFromWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            backdropNode?.discardDisplayList()
+        }
+        backdropNode = null
+        super.onDetachedFromWindow()
+    }
+}

@@ -30,6 +30,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,9 +48,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalToggleButton
@@ -57,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,18 +71,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +132,7 @@ import com.mardous.booming.ui.component.compose.menu.MenuItem
 import com.mardous.booming.ui.component.compose.menu.OverflowMenu
 import com.mardous.booming.ui.screen.player.PlayerViewModel
 import com.mardous.booming.util.LOCKED_QUEUE
+import com.mardous.booming.util.PLAYER_BLUR_RADIUS
 import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -340,7 +351,6 @@ fun QueueScreen(
     val queueLocked by sharedPreferences.observeKeyAsState(LOCKED_QUEUE, false)
 
     var shouldLocateCurrentTrackOnUpdate by remember { mutableStateOf(false) }
-    var showLocateCurrentTrack by remember { mutableStateOf(false) }
 
     var reorderInfo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var reorderingQueue by remember { mutableStateOf<List<QueueSong>?>(null) }
@@ -370,10 +380,47 @@ fun QueueScreen(
     // restart on every drag step (auto-locate below).
     val latestDisplayedCurrentIndex by rememberUpdatedState(displayedCurrentIndex)
 
+    // Queue's own track locate button is permanent (the Songs
+    // setting does not hide it): it only disappears when there
+    // is no current entry to locate.
+    val showQueueTrackLocateButton =
+        displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
     val listBottomPadding by animateDpAsState(
-        targetValue = if (showLocateCurrentTrack) 96.dp else 16.dp,
+        targetValue = if (showQueueTrackLocateButton) 80.dp else 16.dp,
         animationSpec = tween(200)
     )
+    // Backdrop blur for the circular button, following the
+    // existing Now Playing Blur intensity slider (5..25 ->
+    // ~3..16dp). Read through Preferences so a wrong-typed
+    // stored value cannot crash; the key observer refreshes it
+    // when the slider changes.
+    var queueBlurIntensity by remember {
+        mutableIntStateOf(Preferences.playerBlurRadius)
+    }
+    DisposableEffect(sharedPreferences) {
+        val listener =
+            android.content.SharedPreferences
+                .OnSharedPreferenceChangeListener { _, key ->
+                    if (key == PLAYER_BLUR_RADIUS) {
+                        queueBlurIntensity = Preferences.playerBlurRadius
+                    }
+                }
+        sharedPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            sharedPreferences
+                .unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
+    val queueBlurRadiusPx = with(LocalDensity.current) {
+        (queueBlurIntensity * 0.64f).dp.toPx()
+    }
+    val queueBackdropLayer = rememberGraphicsLayer()
+    var queueListCoordinates by remember {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
+    var queueLocateButtonCoordinates by remember {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
 
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
 
@@ -880,17 +927,6 @@ fun QueueScreen(
         }
     }
 
-    LaunchedEffect(listState) {
-        // Track the displayed current index too, so the locate
-        // button follows the playing entry during a drag and
-        // after a song change, not only on scroll.
-        snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo to latestDisplayedCurrentIndex
-        }.collect { (itemInfos, currentIndex) ->
-            showLocateCurrentTrack = itemInfos.none { it.index == currentIndex }
-        }
-    }
-
     BottomSheetDialogSurface(
         title = {
             SmallHeader(
@@ -1022,6 +1058,27 @@ fun QueueScreen(
         headingContentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 8.dp)
     ) {
         Box {
+            Box(
+                modifier = Modifier
+                    .onGloballyPositioned { queueListCoordinates = it }
+                    .drawWithContent {
+                        // Record the queue list so the circular
+                        // locate button can draw it back blurred
+                        // behind its icon. The list itself is
+                        // drawn normally right after. Skipped
+                        // when the button is hidden or blur is
+                        // unavailable, so it costs nothing then.
+                        if (showQueueTrackLocateButton &&
+                            android.os.Build.VERSION.SDK_INT >=
+                            android.os.Build.VERSION_CODES.S
+                        ) {
+                            queueBackdropLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                        }
+                        drawContent()
+                    }
+            ) {
             LazyColumnScrollbar(
                 state = listState,
                 settings = ScrollbarSettings(
@@ -1269,41 +1326,144 @@ fun QueueScreen(
                     }
                 }
             }
+            }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = showLocateCurrentTrack,
+                visible = showQueueTrackLocateButton,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier
                     .padding(bottom = 16.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                Button(
-                    onClick = {
-                        // Displayed-order index, matching the
-                        // rows actually on screen during a drag.
-                        val target = displayedCurrentIndex
-                        if (target in displayedQueue.indices) {
-                            coroutineScope.launch {
-                                if (kotlin.math.abs(
-                                        target - listState.firstVisibleItemIndex
-                                    ) > 20
+                // Queue's own copy of the track locate button:
+                // circular frosted glass with the sharp target
+                // icon, replacing the old text button. Icon
+                // color follows the same rule as Songs: exact
+                // playing-song color in Material You / Vibrant
+                // Color and their Enhanced variants, white in
+                // every other mode and while the scheme pends.
+                val queueLocateIconColor = queueTrackLocateIconColor(
+                    colorScheme, currentSong, preferredMode
+                )
+                val queueScrollTick by remember {
+                    derivedStateOf {
+                        listState.firstVisibleItemIndex * 100000 +
+                            listState.firstVisibleItemScrollOffset
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .onGloballyPositioned {
+                            queueLocateButtonCoordinates = it
+                        }
+                        .clip(CircleShape)
+                        .drawWithContent {
+                            // Real backdrop blur on Android 12+:
+                            // the recorded list, offset to line
+                            // up behind this circle, blurred and
+                            // clipped to it. Below that, the
+                            // semi-transparent dark glass fill.
+                            // Reading the scroll tick redraws the
+                            // backdrop as the list moves.
+                            queueScrollTick
+                            if (android.os.Build.VERSION.SDK_INT >=
+                                android.os.Build.VERSION_CODES.S
+                            ) {
+                                val listCoords = queueListCoordinates
+                                val buttonCoords =
+                                    queueLocateButtonCoordinates
+                                if (listCoords != null &&
+                                    buttonCoords != null &&
+                                    listCoords.isAttached &&
+                                    buttonCoords.isAttached
                                 ) {
-                                    listState.scrollToItem(target)
+                                    val offset = listCoords.localPositionOf(
+                                        buttonCoords, Offset.Zero
+                                    )
+                                    queueBackdropLayer.renderEffect =
+                                        BlurEffect(
+                                            queueBlurRadiusPx,
+                                            queueBlurRadiusPx,
+                                            TileMode.Clamp
+                                        )
+                                    withTransform({
+                                        clipPath(
+                                            androidx.compose.ui.graphics.Path()
+                                                .apply {
+                                                    addOval(
+                                                        androidx.compose.ui.geometry.Rect(
+                                                            Offset.Zero, size
+                                                        )
+                                                    )
+                                                }
+                                        )
+                                        translate(-offset.x, -offset.y)
+                                    }) {
+                                        drawLayer(queueBackdropLayer)
+                                    }
+                                    drawCircle(
+                                        color = Color.Black.copy(alpha = 0.30f)
+                                    )
                                 } else {
-                                    listState.animateScrollToItem(target)
+                                    drawCircle(
+                                        color = Color.Black.copy(alpha = 0.40f)
+                                    )
+                                }
+                            } else {
+                                drawCircle(
+                                    color = Color.Black.copy(alpha = 0.40f)
+                                )
+                            }
+                            drawContent()
+                        }
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.22f),
+                            CircleShape
+                        )
+                        .clickable(role = Role.Button) {
+                            // Displayed-order index, matching the
+                            // rows actually on screen during a drag.
+                            val target = displayedCurrentIndex
+                            if (target in displayedQueue.indices) {
+                                coroutineScope.launch {
+                                    // Center the current row; far
+                                    // targets jump, near ones glide.
+                                    val viewport =
+                                        listState.layoutInfo.viewportSize.height
+                                    val itemSize = listState.layoutInfo
+                                        .visibleItemsInfo
+                                        .firstOrNull()?.size ?: 0
+                                    val centerOffset =
+                                        -(viewport - itemSize) / 2
+                                    if (kotlin.math.abs(
+                                            target -
+                                                listState.firstVisibleItemIndex
+                                        ) > 20
+                                    ) {
+                                        listState.scrollToItem(
+                                            target, centerOffset
+                                        )
+                                    } else {
+                                        listState.animateScrollToItem(
+                                            target, centerOffset
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    },
-                    contentPadding = ButtonDefaults.MediumContentPadding
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_recenter_24dp),
-                        contentDescription = null
+                        painter = painterResource(R.drawable.ic_track_locate),
+                        contentDescription = stringResource(
+                            R.string.go_to_current_track
+                        ),
+                        tint = Color(queueLocateIconColor),
+                        modifier = Modifier.size(24.dp)
                     )
-                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                    Text(stringResource(R.string.go_to_current_track))
                 }
             }
         }
@@ -1476,6 +1636,39 @@ private fun storeQueueHighlightColor(
             it != cacheKey
         } ?: break
         cache.remove(eldest)
+    }
+}
+
+/**
+ * Queue's own track locate icon color: exact playing-song
+ * color in Material You / Vibrant Color and their Enhanced
+ * variants (Material You primary / Vibrant title color, as in
+ * the main player), white in every other mode and while the
+ * new song's scheme is still pending — never the previous
+ * song's color.
+ */
+private fun queueTrackLocateIconColor(
+    scheme: PlayerColorScheme,
+    song: Song,
+    preferredMode: PlayerColorScheme.Mode
+): Int {
+    val raw = when (preferredMode) {
+        PlayerColorScheme.Mode.MaterialYou,
+        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+        PlayerColorScheme.Mode.VibrantColor,
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        else -> return android.graphics.Color.WHITE
+    }
+    val schemeMatchesSong = scheme.mode == preferredMode &&
+        scheme.songId == song.id &&
+        (scheme.songDataPath.isEmpty() || song.data.isEmpty() ||
+            scheme.songDataPath == song.data)
+    return if (schemeMatchesSong &&
+        android.graphics.Color.alpha(raw) != 0
+    ) {
+        raw
+    } else {
+        android.graphics.Color.WHITE
     }
 }
 
