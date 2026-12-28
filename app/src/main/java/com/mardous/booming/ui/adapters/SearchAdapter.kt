@@ -75,6 +75,7 @@ import coil3.toBitmap
 import com.mardous.booming.core.model.PaletteColor
 import com.mardous.booming.core.palette.PaletteProcessor
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.systemContrast
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
@@ -176,6 +177,185 @@ class SearchAdapter(
             highlightColorCache.remove(eldest)
         }
     }
+
+    // Search own persisted last-song title color: restored
+    // before first paint on reopen for the same file
+    // identity, cover version (dateModified + album),
+    // color mode, style, background, night mode and
+    // system contrast. Any mismatch or cover edit
+    // deletes it, so no stale/default flash.
+    private fun searchPersistedField(value: String): String =
+        android.util.Base64.encodeToString(
+            value.toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        )
+
+    private fun searchPersistedUnfield(value: String): String =
+        String(
+            android.util.Base64.decode(
+                value, android.util.Base64.NO_WRAP
+            ),
+            Charsets.UTF_8
+        )
+
+    private fun savePersistedSearchTitleColor(
+        song: Song,
+        cacheKey: HighlightCacheKey,
+        color: Int
+    ) {
+        if (!searchIsThemeColorMode(cacheKey.mode) ||
+            color == 0 ||
+            android.graphics.Color.alpha(color) == 0
+        ) {
+            return
+        }
+        val record = listOf(
+            "1",
+            song.id.toString(),
+            searchPersistedField(song.data),
+            searchPersistedField(song.volumeName.orEmpty()),
+            song.albumId.toString(),
+            song.rawDateModified.toString(),
+            cacheKey.mode.name,
+            Preferences.nowPlayingScreen.name,
+            cacheKey.background.toString(),
+            cacheKey.isNightMode.toString(),
+            activity.systemContrast.toString(),
+            color.toString()
+        ).joinToString("|")
+        Preferences.putPersistedColorRecord(SEARCH_PERSISTED_COLOR_KEY, record)
+    }
+
+    private fun restorePersistedSearchTitleColor(
+        song: Song,
+        cacheKey: HighlightCacheKey
+    ) {
+        if (cacheKey in highlightColorCache) return
+        val record = Preferences.persistedColorRecord(
+            SEARCH_PERSISTED_COLOR_KEY
+        )
+        if (record == null) {
+            restorePersistedSearchTitleColorFromMini(song, cacheKey)
+            return
+        }
+        val parts = record.split("|")
+        val valid = try {
+            parts.size == 12 && parts[0] == "1" &&
+                parts[1].toLong() == song.id &&
+                searchPersistedUnfield(parts[2]) == song.data &&
+                searchPersistedUnfield(parts[3]) ==
+                song.volumeName.orEmpty() &&
+                parts[4].toLong() == song.albumId &&
+                parts[5].toLong() == song.rawDateModified &&
+                parts[6] == cacheKey.mode.name &&
+                parts[7] ==
+                Preferences.nowPlayingScreen.name &&
+                parts[8].toInt() == cacheKey.background &&
+                parts[9].toBooleanStrict() ==
+                cacheKey.isNightMode &&
+                parts[10].toFloat() == activity.systemContrast
+        } catch (t: Throwable) {
+            false
+        }
+        if (!valid) {
+            Preferences.removePersistedColorRecord(SEARCH_PERSISTED_COLOR_KEY)
+            restorePersistedSearchTitleColorFromMini(song, cacheKey)
+            return
+        }
+        try {
+            val color = parts[11].toInt()
+            if (color == 0 ||
+                android.graphics.Color.alpha(color) == 0
+            ) {
+                Preferences.removePersistedColorRecord(SEARCH_PERSISTED_COLOR_KEY)
+                return
+            }
+            storeSearchHighlightColor(
+                cacheKey, color, searchIdentityOf(song)
+            )
+        } catch (t: Throwable) {
+            Preferences.removePersistedColorRecord(SEARCH_PERSISTED_COLOR_KEY)
+        }
+    }
+
+
+    // Fallback when this list was not open last session:
+    // derive this list's own title color from the Mini
+    // Player's saved scheme colors for the same song,
+    // with this list's own contrast adjustment.
+    private fun restorePersistedSearchTitleColorFromMini(
+        song: Song,
+        cacheKey: HighlightCacheKey
+    ) {
+        val record = Preferences.persistedColorRecord(
+            "mini_player_last_song_colors"
+        ) ?: return
+        val parts = record.split("|")
+        val valid = try {
+            parts.size == 19 && parts[0] == "1" &&
+                parts[1].toLong() == song.id &&
+                searchPersistedUnfield(parts[2]) == song.data &&
+                searchPersistedUnfield(parts[3]) ==
+                song.volumeName.orEmpty() &&
+                parts[4].toLong() == song.albumId &&
+                parts[5].toLong() == song.rawDateModified &&
+                parts[6] == cacheKey.mode.name &&
+                parts[7] ==
+                Preferences.nowPlayingScreen.name &&
+                parts[9].toBooleanStrict() ==
+                cacheKey.isNightMode &&
+                parts[10].toFloat() == activity.systemContrast
+        } catch (t: Throwable) {
+            false
+        }
+        if (!valid) return
+        try {
+            val raw = when (cacheKey.mode) {
+                PlayerColorScheme.Mode.MaterialYou,
+                PlayerColorScheme.Mode.MaterialYouEnhanced ->
+                    parts[16].toInt()
+                PlayerColorScheme.Mode.VibrantColor,
+                PlayerColorScheme.Mode.VibrantColorEnhanced ->
+                    parts[17].toInt()
+                else -> return
+            }
+            if (raw == 0 ||
+                android.graphics.Color.alpha(raw) == 0
+            ) {
+                return
+            }
+            val color = adjustHighlightContrast(
+                raw, cacheKey.background
+            )
+            storeSearchHighlightColor(
+                cacheKey, color, searchIdentityOf(song)
+            )
+            savePersistedSearchTitleColor(song, cacheKey, color)
+        } catch (t: Throwable) {
+            // Best-effort restore; precompute still applies.
+        }
+    }
+
+    private fun clearPersistedSearchTitleColorForCoverEdit(
+        songIds: Set<Long>,
+        albumIds: Set<Long>
+    ) {
+        val record = Preferences.persistedColorRecord(
+            SEARCH_PERSISTED_COLOR_KEY
+        ) ?: return
+        val parts = record.split("|")
+        val affected = try {
+            parts.size == 12 &&
+                (parts[1].toLong() in songIds ||
+                    parts[4].toLong() in albumIds)
+        } catch (t: Throwable) {
+            true
+        }
+        if (affected) {
+            Preferences.removePersistedColorRecord(SEARCH_PERSISTED_COLOR_KEY)
+        }
+    }
+
     // Scope of the playing-state collector, reused to precompute
     // highlight colors for visible rows (see below).
     private var indicatorScope: kotlinx.coroutines.CoroutineScope? = null
@@ -349,6 +529,7 @@ class SearchAdapter(
         // repaint its old-art color in a theme mode; the
         // pending default / newly precomputed color stands
         // until a fresh scheme arrives. Blue is unchanged.
+        restorePersistedSearchTitleColor(song, cacheKey)
         val resolvedColor = if (scheme === searchStaleColorScheme &&
             searchIsThemeColorMode(preferredMode)
         ) {
@@ -549,6 +730,7 @@ class SearchAdapter(
         // pending (cached/precomputed new color or default)
         // and is never re-stored. Blue modes are unchanged:
         // blue does not come from the scheme.
+        restorePersistedSearchTitleColor(song, cacheKey)
         val resolvedColor = if (scheme === searchStaleColorScheme &&
             searchIsThemeColorMode(preferredMode)
         ) {
@@ -564,6 +746,14 @@ class SearchAdapter(
         ) {
             storeSearchHighlightColor(
                 cacheKey, resolvedColor, identity
+            )
+        }
+        if (resolvedColor != null &&
+            scheme.mode == preferredMode &&
+            scheme.songId == song.id
+        ) {
+            savePersistedSearchTitleColor(
+                song, cacheKey, resolvedColor
             )
         }
         // Pending scheme: cached/precomputed real
@@ -633,6 +823,9 @@ class SearchAdapter(
                 }
             }
         }
+        clearPersistedSearchTitleColorForCoverEdit(
+            affectedIds, editedAlbumIds
+        )
         if (affectedIds.isEmpty()) return
         highlightColorCache.keys.removeAll {
             it.songId in affectedIds
@@ -1271,6 +1464,14 @@ class SearchAdapter(
                     storeSearchHighlightColor(
                         cacheKey, color, searchPlayingIdentity
                     )
+                    if (searchIdentityMatches(
+                            searchPlayingIdentity, song
+                        )
+                    ) {
+                        savePersistedSearchTitleColor(
+                            song, cacheKey, color
+                        )
+                    }
                     // The song became current before its color was
                     // ready and the row is showing the default
                     // color (pending): repaint with the real
@@ -1686,6 +1887,7 @@ class SearchAdapter(
         private const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         private const val PAYLOAD_PLAYING_STATE = "playing_state"
         private const val HIGHLIGHT_CACHE_MAX = 128
+        const val SEARCH_PERSISTED_COLOR_KEY = "search_last_song_title_color"
         private const val PRECOMPUTE_DELAY_MS = 150L
         private const val PRECOMPUTE_MAX_JOBS = 48
         private const val PRECOMPUTE_COVER_SIZE = 256

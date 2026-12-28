@@ -19,6 +19,7 @@ package com.mardous.booming.core
 
 import com.mardous.booming.core.model.MediaEvent
 import com.mardous.booming.data.model.Song
+import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,7 @@ class MediaEventBus {
     }
 
     fun postCoverArtChanged(songIds: Set<Long>, albumIds: Set<Long>) {
+        Preferences.removeAllPersistedColorRecords()
         _coverArtChange.update { history ->
             val change = CoverArtChange(
                 version = (history.lastOrNull()?.version ?: 0L) + 1L,

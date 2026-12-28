@@ -187,6 +187,172 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private val schemeColorCache =
         mutableMapOf<TitleColorCacheKey, MiniSchemeColors>()
 
+    // Mini Player own persisted last-song colors: exact
+    // title/control/scheme colors for the last played or
+    // paused song, restored before first paint on reopen
+    // so there is no white/default flash. The record is
+    // only trusted for the same file identity, cover
+    // version (dateModified + album), color mode, style,
+    // background, night mode and system contrast; any
+    // mismatch (or a cover edit) deletes it.
+    private fun miniPersistedField(value: String): String =
+        android.util.Base64.encodeToString(
+            value.toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        )
+
+    private fun miniPersistedUnfield(value: String): String =
+        String(
+            android.util.Base64.decode(
+                value, android.util.Base64.NO_WRAP
+            ),
+            Charsets.UTF_8
+        )
+
+    private fun savePersistedMiniColors(
+        song: Song,
+        cacheKey: TitleColorCacheKey,
+        style: NowPlayingScreen,
+        titleColor: Int,
+        controlColors: MiniControlColors,
+        schemeColors: MiniSchemeColors
+    ) {
+        if (song.id == -1L ||
+            song.id != playerViewModel.currentSong.id ||
+            song.data != playerViewModel.currentSong.data ||
+            song.volumeName !=
+            playerViewModel.currentSong.volumeName
+        ) {
+            return
+        }
+        val record = listOf(
+            "1",
+            song.id.toString(),
+            miniPersistedField(song.data),
+            miniPersistedField(song.volumeName.orEmpty()),
+            song.albumId.toString(),
+            song.rawDateModified.toString(),
+            cacheKey.mode.name,
+            style.name,
+            cacheKey.background.toString(),
+            cacheKey.isNightMode.toString(),
+            cacheKey.systemContrast.toString(),
+            titleColor.toString(),
+            controlColors.skipColor.toString(),
+            controlColors.playPauseColor.toString(),
+            controlColors.ringColor.toString(),
+            controlColors.ringTrackColor.toString(),
+            schemeColors.primaryColor.toString(),
+            schemeColors.onSurfaceColor.toString(),
+            schemeColors.onSurfaceVariantColor.toString()
+        ).joinToString("|")
+        Preferences.putPersistedColorRecord(
+            MINI_PERSISTED_COLOR_KEY, record
+        )
+    }
+
+    private fun restorePersistedMiniColors(
+        song: Song,
+        cacheKey: TitleColorCacheKey,
+        style: NowPlayingScreen
+    ) {
+        if (cacheKey in titleColorCache &&
+            ControlColorCacheKey(cacheKey, style) in
+            controlColorCache
+        ) {
+            return
+        }
+        val record = Preferences.persistedColorRecord(
+            MINI_PERSISTED_COLOR_KEY
+        ) ?: return
+        val parts = record.split("|")
+        val valid = try {
+            parts.size == 19 && parts[0] == "1" &&
+                parts[1].toLong() == song.id &&
+                miniPersistedUnfield(parts[2]) == song.data &&
+                miniPersistedUnfield(parts[3]) ==
+                song.volumeName.orEmpty() &&
+                parts[4].toLong() == song.albumId &&
+                parts[5].toLong() == song.rawDateModified &&
+                parts[6] == cacheKey.mode.name &&
+                parts[7] == style.name &&
+                parts[8].toInt() == cacheKey.background &&
+                parts[9].toBooleanStrict() ==
+                cacheKey.isNightMode &&
+                parts[10].toFloat() ==
+                cacheKey.systemContrast
+        } catch (t: Throwable) {
+            false
+        }
+        if (!valid) {
+            Preferences.removePersistedColorRecord(
+                MINI_PERSISTED_COLOR_KEY
+            )
+            return
+        }
+        try {
+            val titleColor = parts[11].toInt()
+            val controlColors = MiniControlColors(
+                parts[12].toInt(), parts[13].toInt(),
+                parts[14].toInt(), parts[15].toInt()
+            )
+            val schemeColors = MiniSchemeColors(
+                parts[16].toInt(), parts[17].toInt(),
+                parts[18].toInt()
+            )
+            val colors = listOf(
+                titleColor, controlColors.skipColor,
+                controlColors.playPauseColor,
+                controlColors.ringColor,
+                controlColors.ringTrackColor,
+                schemeColors.primaryColor,
+                schemeColors.onSurfaceColor,
+                schemeColors.onSurfaceVariantColor
+            )
+            if (colors.any {
+                    it == 0 || Color.alpha(it) == 0
+                }
+            ) {
+                Preferences.removePersistedColorRecord(
+                    MINI_PERSISTED_COLOR_KEY
+                )
+                return
+            }
+            storeMiniTitleColor(cacheKey, titleColor, song.id)
+            storeControlColor(
+                ControlColorCacheKey(cacheKey, style),
+                controlColors, song.id
+            )
+            storeSchemeColors(cacheKey, schemeColors, song.id)
+        } catch (t: Throwable) {
+            Preferences.removePersistedColorRecord(
+                MINI_PERSISTED_COLOR_KEY
+            )
+        }
+    }
+
+    private fun clearPersistedMiniColorsForCoverEdit(
+        songIds: Set<Long>,
+        albumIds: Set<Long>
+    ) {
+        val record = Preferences.persistedColorRecord(
+            MINI_PERSISTED_COLOR_KEY
+        ) ?: return
+        val parts = record.split("|")
+        val affected = try {
+            parts.size == 19 &&
+                (parts[1].toLong() in songIds ||
+                    parts[4].toLong() in albumIds)
+        } catch (t: Throwable) {
+            true
+        }
+        if (affected) {
+            Preferences.removePersistedColorRecord(
+                MINI_PERSISTED_COLOR_KEY
+            )
+        }
+    }
+
     // Mini Player own LRU cache access: a color that is
     // actually used, or newly stored, becomes most-recent;
     // eviction removes least-recently-used entries only,
@@ -420,6 +586,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                         editedIds.add(visible.id)
                     }
                 }
+                clearPersistedMiniColorsForCoverEdit(
+                    songIds, albumIds
+                )
                 titleColorCache.keys.removeAll {
                     it.songId in editedIds
                 }
@@ -680,6 +849,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             song.rawDateModified, requireContext().isNightMode,
             requireContext().systemContrast
         )
+        restorePersistedMiniColors(
+            song, cacheKey, Preferences.nowPlayingScreen
+        )
         val resolvedColor = resolveTitleColor(
             scheme, song, preferredMode, background
         )
@@ -788,6 +960,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             ),
             style
         )
+        restorePersistedMiniColors(song, cacheKey.titleKey, style)
         val resolved = resolveControlColors(
             scheme, song, preferredMode, style, background
         )
@@ -830,6 +1003,14 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         lastPaintedControlKey = cacheKey
         lastPaintedControlColors = colors
         paintControlColors(colors)
+        val titleColor = miniTitleColorFromCache(cacheKey.titleKey)
+        val schemeColors = schemeColorsFromCache(cacheKey.titleKey)
+        if (titleColor != null && schemeColors != null) {
+            savePersistedMiniColors(
+                song, cacheKey.titleKey, style,
+                titleColor, colors, schemeColors
+            )
+        }
     }
 
     /**
@@ -1478,6 +1659,12 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                         paintControlColors(derivedControls)
                         controlsPending = false
                     }
+                    schemeColorsFromCache(cacheKey)?.let {
+                        savePersistedMiniColors(
+                            song, cacheKey, style,
+                            derivedTitle, derivedControls, it
+                        )
+                    }
                 }
                 return
             }
@@ -1643,6 +1830,14 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                             paintControlColors(controlColors)
                             controlsPending = false
                         }
+                        if (controlColors != null &&
+                            schemeColors != null
+                        ) {
+                            savePersistedMiniColors(
+                                song, cacheKey, style,
+                                color, controlColors, schemeColors
+                            )
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1771,5 +1966,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         const val PRECOMPUTE_COVER_SIZE = 256
         const val PRECOMPUTE_MAX_ATTEMPTS = 3
         const val PRECOMPUTE_RETRY_DELAY_MS = 600L
+        const val MINI_PERSISTED_COLOR_KEY =
+            "mini_player_last_song_colors"
     }
 }

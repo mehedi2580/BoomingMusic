@@ -67,6 +67,44 @@ object Preferences : KoinComponent {
         preferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    // Raw storage for each screen's own last-song color
+    // record. Encoding/validation stays in that screen's
+    // code; a wrong-typed value is dropped, never crashes.
+    fun persistedColorRecord(key: String): String? {
+        val raw = preferences.all[key] ?: return null
+        val value = raw as? String
+        if (value == null) {
+            preferences.edit { remove(key) }
+        }
+        return value
+    }
+
+    fun putPersistedColorRecord(key: String, value: String) {
+        if (preferences.all[key] != value) {
+            preferences.edit { putString(key, value) }
+        }
+    }
+
+    fun removePersistedColorRecord(key: String) {
+        if (preferences.contains(key)) {
+            preferences.edit { remove(key) }
+        }
+    }
+
+    // Any in-place cover edit invalidates every screen's
+    // saved last-song color, including screens that are
+    // not open to hear about the edit themselves.
+    fun removeAllPersistedColorRecords() {
+        preferences.edit {
+            remove("mini_player_last_song_colors")
+            remove("songs_last_song_title_color")
+            remove("search_last_song_title_color")
+            remove("files_last_song_title_color")
+            remove("queue_last_song_title_color")
+            remove("home_last_song_title_colors")
+        }
+    }
+
     // Wrong-typed stored values (hand-edited backup, downgrade /
     // upgrade key reuse) must never crash-loop a getter: drop the
     // bad value and fall back to the default, like the progress
