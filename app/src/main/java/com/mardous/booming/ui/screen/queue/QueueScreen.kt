@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -388,10 +389,24 @@ fun QueueScreen(
     // row is off-screen, and never with no current entry.
     val showQueueTrackLocateButton = showLocateCurrentTrack &&
         displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
-    val listBottomPadding by animateDpAsState(
-        targetValue = if (showQueueTrackLocateButton) 96.dp else 16.dp,
-        animationSpec = tween(200)
-    )
+    // Bottom room for the button, changed in one step instead
+    // of tweened: animating the list's content padding
+    // re-lays-out and recomposes the whole list on every
+    // animation frame, which is what made the hide stutter.
+    // The room appears with the button and is dropped only
+    // after the exit has settled, so the slide/fade itself
+    // runs on transform/alpha alone.
+    var listBottomPadding by remember {
+        mutableStateOf(if (showQueueTrackLocateButton) 96.dp else 16.dp)
+    }
+    LaunchedEffect(showQueueTrackLocateButton) {
+        if (showQueueTrackLocateButton) {
+            listBottomPadding = 96.dp
+        } else {
+            delay(450)
+            listBottomPadding = 16.dp
+        }
+    }
     // Backdrop blur for the circular button, following the
     // existing Now Playing Blur intensity slider (5..25 ->
     // ~3..16dp). Read through Preferences so a wrong-typed
@@ -418,11 +433,15 @@ fun QueueScreen(
         (queueBlurIntensity * 0.64f).dp.toPx()
     }
     val queueBackdropLayer = rememberGraphicsLayer()
-    var queueListCoordinates by remember {
-        mutableStateOf<LayoutCoordinates?>(null)
+    // Plain holders, not snapshot state: writing coordinates
+    // into state on every layout recomposed the screen while
+    // the button animated. They are only read in the draw
+    // phase, which always sees the latest value.
+    val queueListCoordinatesRef = remember {
+        arrayOfNulls<LayoutCoordinates>(1)
     }
-    var queueLocateButtonCoordinates by remember {
-        mutableStateOf<LayoutCoordinates?>(null)
+    val queueLocateButtonCoordinatesRef = remember {
+        arrayOfNulls<LayoutCoordinates>(1)
     }
 
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
@@ -937,7 +956,10 @@ fun QueueScreen(
         snapshotFlow {
             listState.layoutInfo.visibleItemsInfo to latestDisplayedCurrentIndex
         }.collect { (itemInfos, currentIndex) ->
-            showLocateCurrentTrack = itemInfos.none { it.index == currentIndex }
+            val shouldShow = itemInfos.none { it.index == currentIndex }
+            if (shouldShow != showLocateCurrentTrack) {
+                showLocateCurrentTrack = shouldShow
+            }
         }
     }
 
@@ -1074,7 +1096,7 @@ fun QueueScreen(
         Box {
             Box(
                 modifier = Modifier
-                    .onGloballyPositioned { queueListCoordinates = it }
+                    .onGloballyPositioned { queueListCoordinatesRef[0] = it }
                     .drawWithContent {
                         // Record the queue list so the circular
                         // locate button can draw it back blurred
@@ -1357,10 +1379,48 @@ fun QueueScreen(
                 // color follows the same rule as Songs: exact
                 // playing-song color in Material You / Vibrant
                 // Color and their Enhanced variants, white in
-                // every other mode and while the scheme pends.
-                val queueLocateIconColor = queueTrackLocateIconColor(
+                // every other mode.
+                // Null while the new song's scheme is pending.
+                // The tint freezes on the last real color then,
+                // and for the whole exit, instead of flashing
+                // white when a visible song is tapped (the
+                // Songs button keeps its own copy of this).
+                val computedLocateIconColor = queueTrackLocateIconColor(
                     colorScheme, currentSong, preferredMode
                 )
+                var frozenLocateIconColor by remember {
+                    mutableIntStateOf(
+                        computedLocateIconColor
+                            ?: android.graphics.Color.WHITE
+                    )
+                }
+                SideEffect {
+                    if (showQueueTrackLocateButton &&
+                        computedLocateIconColor != null
+                    ) {
+                        frozenLocateIconColor = computedLocateIconColor
+                    }
+                }
+                val queueLocateIconColor =
+                    if (showQueueTrackLocateButton &&
+                        computedLocateIconColor != null
+                    ) {
+                        computedLocateIconColor
+                    } else {
+                        frozenLocateIconColor
+                    }
+                // Cached so the draw phase allocates nothing
+                // per frame while the button slides/fades.
+                val queueLocateBlurEffect = remember(queueBlurRadiusPx) {
+                    BlurEffect(
+                        queueBlurRadiusPx,
+                        queueBlurRadiusPx,
+                        TileMode.Clamp
+                    )
+                }
+                val queueLocateClipPath = remember {
+                    androidx.compose.ui.graphics.Path()
+                }
                 val queueScrollTick by remember {
                     derivedStateOf {
                         listState.firstVisibleItemIndex * 100000 +
@@ -1371,7 +1431,7 @@ fun QueueScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .onGloballyPositioned {
-                            queueLocateButtonCoordinates = it
+                            queueLocateButtonCoordinatesRef[0] = it
                         }
                         .clip(CircleShape)
                         .drawWithContent {
@@ -1386,9 +1446,9 @@ fun QueueScreen(
                             if (android.os.Build.VERSION.SDK_INT >=
                                 android.os.Build.VERSION_CODES.S
                             ) {
-                                val listCoords = queueListCoordinates
+                                val listCoords = queueListCoordinatesRef[0]
                                 val buttonCoords =
-                                    queueLocateButtonCoordinates
+                                    queueLocateButtonCoordinatesRef[0]
                                 if (listCoords != null &&
                                     buttonCoords != null &&
                                     listCoords.isAttached &&
@@ -1398,22 +1458,15 @@ fun QueueScreen(
                                         buttonCoords, Offset.Zero
                                     )
                                     queueBackdropLayer.renderEffect =
-                                        BlurEffect(
-                                            queueBlurRadiusPx,
-                                            queueBlurRadiusPx,
-                                            TileMode.Clamp
+                                        queueLocateBlurEffect
+                                    queueLocateClipPath.reset()
+                                    queueLocateClipPath.addOval(
+                                        androidx.compose.ui.geometry.Rect(
+                                            Offset.Zero, size
                                         )
+                                    )
                                     withTransform({
-                                        clipPath(
-                                            androidx.compose.ui.graphics.Path()
-                                                .apply {
-                                                    addOval(
-                                                        androidx.compose.ui.geometry.Rect(
-                                                            Offset.Zero, size
-                                                        )
-                                                    )
-                                                }
-                                        )
+                                        clipPath(queueLocateClipPath)
                                         translate(-offset.x, -offset.y)
                                     }) {
                                         drawLayer(queueBackdropLayer)
@@ -1647,15 +1700,15 @@ private fun storeQueueHighlightColor(
  * Queue's own track locate icon color: exact playing-song
  * color in Material You / Vibrant Color and their Enhanced
  * variants (Material You primary / Vibrant title color, as in
- * the main player), white in every other mode and while the
- * new song's scheme is still pending — never the previous
- * song's color.
+ * the main player), white in every other mode. Null while
+ * the new song's scheme is still pending, so the caller can
+ * freeze the last real color instead of flashing white.
  */
 private fun queueTrackLocateIconColor(
     scheme: PlayerColorScheme,
     song: Song,
     preferredMode: PlayerColorScheme.Mode
-): Int {
+): Int? {
     val raw = when (preferredMode) {
         PlayerColorScheme.Mode.MaterialYou,
         PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
@@ -1672,7 +1725,7 @@ private fun queueTrackLocateIconColor(
     ) {
         raw
     } else {
-        android.graphics.Color.WHITE
+        null
     }
 }
 

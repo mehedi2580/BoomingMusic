@@ -94,14 +94,14 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     private var cachedIndexSongId = Long.MIN_VALUE
     private var cachedIndexSongData: String? = null
     private var cachedIndexDataSetSize = -1
-    // Queue's animated list bottom padding, this screen's own
-    // copy: 104dp while the button shows, 24dp while it hides
-    // (Queue's 8dp content padding plus its 96/16dp),
-    // tweened over 200ms. Kept as the current animated value so
-    // mini-player margin or layout padding changes can re-apply
-    // it without restarting the animation.
+    // Queue's list bottom padding, this screen's own copy:
+    // 104dp while the button shows, 24dp while it hides
+    // (Queue's 8dp content padding plus its 96/16dp). Changed
+    // in one step, never tweened: animating list padding
+    // re-lays-out the whole list on every frame and made the
+    // show/hide stutter. Kept as a value so mini-player margin
+    // or layout padding changes can re-apply it.
     private var trackLocateExtraPaddingPx = 0
-    private var trackLocatePaddingAnimator: ValueAnimator? = null
     private var trackLocateButtonAnimator: ValueAnimator? = null
     private var trackLocateButtonVelocityPxPerSec = 0f
     private var trackLocateAnimationGeneration = 0
@@ -337,9 +337,11 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             isIndexOffScreen(layoutManager, index)
         if (shouldShow == trackLocateVisible) {
             // Layout changes (grid/view type) can wipe the
-            // extra bottom padding; put it back.
+            // extra bottom padding; put it back. No backdrop
+            // invalidate here: the scroll listener already
+            // follows the list, and re-recording on every
+            // layout/scheme emission fought the animation.
             applyTrackLocateBottomPadding()
-            if (shouldShow) button.invalidate()
             return
         }
         trackLocateVisible = shouldShow
@@ -381,38 +383,18 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
 
     /**
      * Queue's list bottom padding rule, this screen's copy:
-     * the extra room under the last row tweens between 104dp
-     * (button showing) and 24dp (hidden) over 200ms with the
-     * tween default easing, on top of this list's own layout
-     * padding and mini-player margin.
+     * the extra room under the last row is 104dp while the
+     * button shows and 24dp while it hides, on top of this
+     * list's own layout padding and mini-player margin.
+     * Applied in one step on show; on hide the room stays
+     * while the button slides out and is dropped when the
+     * exit settles (animateTrackLocateButton), so no frame
+     * of the animation pays a list relayout.
      */
     private fun animateTrackLocateBottomPadding(show: Boolean) {
-        val target = (if (show) 104 else 24).dp(resources)
-        trackLocatePaddingAnimator?.cancel()
-        if (!show) {
-            // No padding tween on the way out: every tween
-            // frame re-lays-out the whole list, which fought
-            // the button's own exit animation and made the
-            // hide stutter. The room stays while the button
-            // slides out and is dropped in one step when the
-            // exit settles (animateTrackLocateButton).
-            return
-        }
-        if (trackLocateExtraPaddingPx == target) {
-            applyTrackLocateBottomPadding()
-            return
-        }
-        trackLocatePaddingAnimator = ValueAnimator.ofInt(
-            trackLocateExtraPaddingPx, target
-        ).apply {
-            duration = 200
-            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
-            addUpdateListener {
-                trackLocateExtraPaddingPx = it.animatedValue as Int
-                applyTrackLocateBottomPadding()
-            }
-            start()
-        }
+        if (!show) return
+        trackLocateExtraPaddingPx = 104.dp(resources)
+        applyTrackLocateBottomPadding()
     }
 
     private fun applyTrackLocateBottomPadding() {
@@ -463,6 +445,13 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         // handler itself refuses while the setting is off or
         // multi-select is active.
         button.isClickable = true
+        // Render the button (frozen backdrop + icon) into a
+        // hardware layer for the animation, so every frame is
+        // compositor transform/alpha only — no redraw, no
+        // re-blur — and the slide can hold the display's
+        // refresh rate. Restored when the animation settles
+        // so the live backdrop follows the list again.
+        button.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         val startY = button.translationY
         val startAlpha = button.alpha
         val startVelocity = trackLocateButtonVelocityPxPerSec
@@ -498,6 +487,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                 if (settled) {
                     button.translationY = targetY
                     button.alpha = targetAlpha
+                    button.setLayerType(View.LAYER_TYPE_NONE, null)
                     trackLocateButtonVelocityPxPerSec = 0f
                     if (!show && !trackLocateVisible) {
                         button.visibility = View.GONE
@@ -545,8 +535,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         trackLocateAnimationGeneration++
         trackLocateButtonAnimator?.cancel()
         trackLocateButtonAnimator = null
-        trackLocatePaddingAnimator?.cancel()
-        trackLocatePaddingAnimator = null
         trackLocatePreferenceListener?.let {
             Preferences.unregisterOnSharedPreferenceChangeListener(it)
         }
@@ -573,12 +561,13 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         libraryViewModel.forceReload(ReloadType.Songs)
         // Setting / Blur intensity may have changed in Settings.
         applyTrackLocateBlur()
-        trackLocateButton?.setIconColor(
-            songsTrackLocateIconColor(
-                playerViewModel.currentSong, playerViewModel.colorScheme
-            )
+        trackLocateIconColor = songsTrackLocateIconColor(
+            playerViewModel.currentSong, playerViewModel.colorScheme
         )
         updateTrackLocateButton()
+        if (trackLocateVisible) {
+            trackLocateButton?.setIconColor(trackLocateIconColor)
+        }
     }
 
     override fun onPause() {

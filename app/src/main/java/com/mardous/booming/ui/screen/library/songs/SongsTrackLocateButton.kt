@@ -155,7 +155,13 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         updateBackground()
     }
 
+    private var appliedIconColor: Int? = null
+
     fun setIconColor(color: Int) {
+        // Same color again (scheme emissions repeat it):
+        // skip the filter + invalidate so nothing redraws.
+        if (appliedIconColor == color) return
+        appliedIconColor = color
         // SrcIn, like Compose Icon tint in Queue (the default
         // ImageView mode is SrcAtop, which tints edge pixels
         // slightly differently).
@@ -213,12 +219,6 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         val node = backdropNode ?: RenderNode("songsTrackLocateBackdrop").also {
             backdropNode = it
         }
-        // Where this button sits over the list, so the recorded
-        // list lines up with what is actually behind the circle.
-        source.getLocationOnScreen(sourceLocation)
-        getLocationOnScreen(buttonLocation)
-        val offsetX = (buttonLocation[0] - sourceLocation[0]).toFloat()
-        val offsetY = (buttonLocation[1] - sourceLocation[1]).toFloat()
         // Record only a button-sized node, with a blur margin on
         // every side so the blur can sample real content past the
         // circle's edge instead of fading. Translating the source
@@ -235,6 +235,15 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         val reuseRecording = backdropFrozen && node.hasDisplayList() &&
             node.width == nodeWidth && node.height == nodeHeight
         if (!reuseRecording) {
+            // Where this button sits over the list, so the
+            // recorded list lines up with what is actually
+            // behind the circle. Only needed when recording;
+            // the frozen exit reuses the last recording and
+            // pays no per-frame lookup at all.
+            source.getLocationOnScreen(sourceLocation)
+            getLocationOnScreen(buttonLocation)
+            val offsetX = (buttonLocation[0] - sourceLocation[0]).toFloat()
+            val offsetY = (buttonLocation[1] - sourceLocation[1]).toFloat()
             node.setPosition(0, 0, nodeWidth, nodeHeight)
             val recording = node.beginRecording()
             try {
