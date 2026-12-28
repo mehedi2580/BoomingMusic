@@ -89,7 +89,7 @@ jobs:
           APK_DIR=app/build/outputs/apk/github/release
         fi
         mkdir -p dist
-        find "$APK_DIR" -name 'BoomingMusic-*.apk' -exec cp {} dist/ \;
+        find "$APK_DIR" -name 'Music-*.apk' -exec cp {} dist/ \;
         ls -lh dist
         COUNT=$(ls dist/*.apk | wc -l)
         echo "Collected $COUNT APKs"
@@ -117,7 +117,7 @@ jobs:
     - name: Upload arm64-v8a APK artifact
       uses: actions/upload-artifact@v7
       with:
-        name: BoomingMusic-github-arm64-v8a
+        name: Music-github-arm64-v8a
         path: dist/*-github-arm64-v8a.apk
         archive: false
         if-no-files-found: error
@@ -125,7 +125,7 @@ jobs:
     - name: Upload armeabi-v7a APK artifact
       uses: actions/upload-artifact@v7
       with:
-        name: BoomingMusic-github-armeabi-v7a
+        name: Music-github-armeabi-v7a
         path: dist/*-github-armeabi-v7a.apk
         archive: false
         if-no-files-found: error
@@ -133,7 +133,7 @@ jobs:
     - name: Upload x86 APK artifact
       uses: actions/upload-artifact@v7
       with:
-        name: BoomingMusic-github-x86
+        name: Music-github-x86
         path: dist/*-github-x86.apk
         archive: false
         if-no-files-found: error
@@ -141,7 +141,7 @@ jobs:
     - name: Upload x86_64 APK artifact
       uses: actions/upload-artifact@v7
       with:
-        name: BoomingMusic-github-x86_64
+        name: Music-github-x86_64
         path: dist/*-github-x86_64.apk
         archive: false
         if-no-files-found: error
@@ -149,7 +149,7 @@ jobs:
     - name: Upload universal APK artifact
       uses: actions/upload-artifact@v7
       with:
-        name: BoomingMusic-github-universal
+        name: Music-github-universal
         path: dist/*-github-universal.apk
         archive: false
         if-no-files-found: error
