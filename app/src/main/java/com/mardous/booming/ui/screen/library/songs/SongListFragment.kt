@@ -17,6 +17,8 @@
 
 package com.mardous.booming.ui.screen.library.songs
 
+import android.animation.ValueAnimator
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
@@ -25,11 +27,13 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.edit
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
@@ -44,8 +48,12 @@ import com.mardous.booming.ui.component.base.AbsRecyclerViewCustomGridSizeFragme
 import com.mardous.booming.ui.component.menu.onSongMenu
 import com.mardous.booming.ui.component.menu.onSongsMenu
 import com.mardous.booming.ui.screen.library.ReloadType
+import com.mardous.booming.util.PLAYER_BLUR_RADIUS
 import com.mardous.booming.util.Preferences
+import com.mardous.booming.util.SHOW_TRACK_LOCATE_BUTTON
 import kotlinx.coroutines.flow.combine
+import kotlin.math.abs
+import kotlin.math.exp
 
 /**
  * @author Christians M. A. (mardous)
@@ -79,6 +87,19 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     private var cachedIndexSongId = Long.MIN_VALUE
     private var cachedIndexSongData: String? = null
     private var cachedIndexDataSetSize = -1
+    // Queue's animated list bottom padding, this screen's own
+    // copy: 104dp while the button shows, 24dp while it hides
+    // (Queue's 8dp content padding plus its 96/16dp),
+    // tweened over 200ms. Kept as the current animated value so
+    // mini-player margin or layout padding changes can re-apply
+    // it without restarting the animation.
+    private var trackLocateExtraPaddingPx = 0
+    private var trackLocatePaddingAnimator: ValueAnimator? = null
+    private var trackLocateButtonAnimator: ValueAnimator? = null
+    private var trackLocateButtonVelocityPxPerSec = 0f
+    private var trackLocateAnimationGeneration = 0
+    private var trackLocatePreferenceListener:
+        SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -105,16 +126,45 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             }
         )
         trackLocateButton = button
+        trackLocateExtraPaddingPx = 24.dp(resources)
+        miniPlayerMarginPx =
+            libraryViewModel.getMiniPlayerMargin().value?.totalMargin ?: 0
+        button.setIconColor(
+            songsTrackLocateIconColor(
+                playerViewModel.currentSong, playerViewModel.colorScheme
+            )
+        )
         applyTrackLocateBlur()
-
-        // Same bottom margin as the shuffle FAB, so the button
-        // floats just above the mini player (and follows it when
-        // it appears/disappears) without overlapping the FAB at
-        // the bottom end.
-        libraryViewModel.getFabMargin().observe(viewLifecycleOwner) {
-            button.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-                bottomMargin = it.totalMargin
+        // Queue reads the Blur intensity slider live; do the
+        // same here (own listener, unregistered in
+        // onDestroyView), and follow the show setting live too.
+        val preferenceListener =
+            SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                when (key) {
+                    PLAYER_BLUR_RADIUS -> {
+                        applyTrackLocateBlur()
+                        button.invalidate()
+                    }
+                    SHOW_TRACK_LOCATE_BUTTON -> updateTrackLocateButton()
+                }
             }
+        trackLocatePreferenceListener = preferenceListener
+        Preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
+        // Queue's button sits 16dp above the bottom of its
+        // sheet. The shuffle FAB margin already carries the
+        // mini-player + bottom-nav height plus the FAB spacing
+        // (16dp, 24dp on large screens); swap that spacing for
+        // Queue's exact 16dp so the gap above the mini player
+        // matches Queue on every screen size, and follows the
+        // mini player when it appears/disappears.
+        libraryViewModel.getFabMargin().observe(viewLifecycleOwner) {
+            val fabSpacing = resources.getDimensionPixelSize(
+                R.dimen.fab_margin_top_left_right
+            )
+            button.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                bottomMargin = it.totalMargin - fabSpacing + 16.dp(resources)
+            }
+            updateTrackLocateButton()
         }
         // Registered after the base class observer, so this runs
         // last and can add room for the button over the mini
@@ -122,6 +172,9 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         libraryViewModel.getMiniPlayerMargin().observe(viewLifecycleOwner) {
             miniPlayerMarginPx = it.totalMargin
             applyTrackLocateBottomPadding()
+            // A row sliding under/out from the mini player
+            // changes the show rule without any scroll.
+            updateTrackLocateButton()
         }
         recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -268,31 +321,8 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             return
         }
         trackLocateVisible = shouldShow
-        applyTrackLocateBottomPadding()
-        button.animate().cancel()
-        if (shouldShow) {
-            button.visibility = View.VISIBLE
-            button.isClickable = true
-            button.alpha = 0f
-            button.translationY = 16.dp(resources).toFloat()
-            button.animate().alpha(1f).translationY(0f).setDuration(200)
-                .withEndAction {
-                    if (trackLocateVisible) {
-                        button.alpha = 1f
-                        button.translationY = 0f
-                    }
-                }
-                .start()
-        } else {
-            button.isClickable = false
-            button.animate().alpha(0f)
-                .translationY(16.dp(resources).toFloat())
-                .setDuration(200)
-                .withEndAction {
-                    if (!trackLocateVisible) button.visibility = View.GONE
-                }
-                .start()
-        }
+        animateTrackLocateBottomPadding(shouldShow)
+        animateTrackLocateButton(button, shouldShow)
     }
 
     /**
@@ -319,22 +349,125 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         while (last > first) {
             val lastView = layoutManager.findViewByPosition(last) ?: break
             if (lastView.top < visibleBottom) break
-            last -= span
+            // Whole last row is under the mini player: drop to
+            // the end of the row above it, not one span back
+            // from a mid-row position.
+            last = (last / span) * span - 1
         }
         return index < first || index > last
     }
 
+    /**
+     * Queue's list bottom padding rule, this screen's copy:
+     * the extra room under the last row tweens between 104dp
+     * (button showing) and 24dp (hidden) over 200ms with the
+     * tween default easing, on top of this list's own layout
+     * padding and mini-player margin.
+     */
+    private fun animateTrackLocateBottomPadding(show: Boolean) {
+        val target = (if (show) 104 else 24).dp(resources)
+        trackLocatePaddingAnimator?.cancel()
+        if (trackLocateExtraPaddingPx == target) {
+            applyTrackLocateBottomPadding()
+            return
+        }
+        trackLocatePaddingAnimator = ValueAnimator.ofInt(
+            trackLocateExtraPaddingPx, target
+        ).apply {
+            duration = 200
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                trackLocateExtraPaddingPx = it.animatedValue as Int
+                applyTrackLocateBottomPadding()
+            }
+            start()
+        }
+    }
+
     private fun applyTrackLocateBottomPadding() {
-        // Extra room while the button floats over the list, so
-        // the last row can scroll clear of it.
-        val extra = if (trackLocateVisible) 72.dp(resources) else 0
-        val desired = recyclerView.paddingLeft + miniPlayerMarginPx + extra
+        val desired = recyclerView.paddingLeft + miniPlayerMarginPx +
+            trackLocateExtraPaddingPx
         if (recyclerView.paddingBottom != desired) {
             recyclerView.updatePadding(bottom = desired)
         }
     }
 
+    /**
+     * Queue's AnimatedVisibility enter/exit, this screen's
+     * copy: slide by the button's full height on a critically
+     * damped spring (stiffness 400, damping ratio 1 — the
+     * slideInVertically/slideOutVertically defaults) plus a
+     * 300ms fade (LinearOutSlowIn in, FastOutLinearIn out).
+     * Reversing mid-animation keeps the current position,
+     * alpha and spring velocity, like the Compose transition.
+     */
+    private fun animateTrackLocateButton(
+        button: SongsTrackLocateButton,
+        show: Boolean
+    ) {
+        val generation = ++trackLocateAnimationGeneration
+        trackLocateButtonAnimator?.cancel()
+        val heightPx = 48.dp(resources).toFloat()
+        val targetY = if (show) 0f else heightPx
+        val targetAlpha = if (show) 1f else 0f
+        if (show && button.visibility != View.VISIBLE) {
+            button.visibility = View.VISIBLE
+            button.alpha = 0f
+            button.translationY = heightPx
+            trackLocateButtonVelocityPxPerSec = 0f
+        }
+        // Queue's exiting button stays clickable; the click
+        // handler itself refuses while the setting is off or
+        // multi-select is active.
+        button.isClickable = true
+        val startY = button.translationY
+        val startAlpha = button.alpha
+        val startVelocity = trackLocateButtonVelocityPxPerSec
+        val fadeInterpolator = if (show) {
+            PathInterpolator(0f, 0f, 0.2f, 1f)
+        } else {
+            PathInterpolator(0.4f, 0f, 1f, 1f)
+        }
+        val omega = 20f // sqrt(stiffness 400)
+        trackLocateButtonAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            // Long enough for the spring to settle within a
+            // pixel; the listener ends it earlier once settled.
+            duration = 1000
+            addUpdateListener { animator ->
+                if (generation != trackLocateAnimationGeneration) {
+                    return@addUpdateListener
+                }
+                val t = animator.currentPlayTime / 1000f
+                val decay = exp(-omega * t)
+                val d = startY - targetY
+                val b = startVelocity + omega * d
+                val y = targetY + (d + b * t) * decay
+                val velocity = (b - omega * (d + b * t)) * decay
+                button.translationY = y
+                trackLocateButtonVelocityPxPerSec = velocity
+                val fadeFraction = (animator.currentPlayTime / 300f)
+                    .coerceIn(0f, 1f)
+                button.alpha = startAlpha + (targetAlpha - startAlpha) *
+                    fadeInterpolator.getInterpolation(fadeFraction)
+                val settled = abs(y - targetY) < 1f &&
+                    abs(velocity) < 20f &&
+                    animator.currentPlayTime >= 300
+                if (settled) {
+                    button.translationY = targetY
+                    button.alpha = targetAlpha
+                    trackLocateButtonVelocityPxPerSec = 0f
+                    if (!show && !trackLocateVisible) {
+                        button.visibility = View.GONE
+                    }
+                    animator.cancel()
+                }
+            }
+            start()
+        }
+    }
+
     private fun scrollToCurrentSong() {
+        if (!Preferences.showTrackLocateButton) return
         if (adapter?.isInQuickSelectMode == true) return
         val index = currentSongIndexInSongs()
         val layoutManager = layoutManager ?: return
@@ -348,12 +481,28 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         ) {
             layoutManager.scrollToPosition(index)
         } else {
-            recyclerView.smoothScrollToPosition(index)
+            // Top-align like Queue's animateScrollToItem;
+            // smoothScrollToPosition would bottom-align a
+            // target below the visible rows.
+            val scroller = object : LinearSmoothScroller(requireContext()) {
+                override fun getVerticalSnapPreference(): Int = SNAP_TO_START
+            }
+            scroller.targetPosition = index
+            layoutManager.startSmoothScroll(scroller)
         }
         updateTrackLocateButton()
     }
 
     override fun onDestroyView() {
+        trackLocateAnimationGeneration++
+        trackLocateButtonAnimator?.cancel()
+        trackLocateButtonAnimator = null
+        trackLocatePaddingAnimator?.cancel()
+        trackLocatePaddingAnimator = null
+        trackLocatePreferenceListener?.let {
+            Preferences.unregisterOnSharedPreferenceChangeListener(it)
+        }
+        trackLocatePreferenceListener = null
         trackLocateDataObserver?.let { observer ->
             trackLocateObservedAdapter?.unregisterAdapterDataObserver(observer)
         }

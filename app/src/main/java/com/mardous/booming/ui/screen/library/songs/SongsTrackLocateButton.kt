@@ -24,6 +24,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
@@ -84,7 +85,11 @@ class SongsTrackLocateButton @JvmOverloads constructor(
     private val circlePath = Path()
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK
-        alpha = 77 // ~30% dark glass tint over the blur
+        alpha = 77 // 30% dark glass tint over the blur, as Queue
+    }
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        alpha = 102 // 40% dark glass without blur, as Queue
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -112,11 +117,13 @@ class SongsTrackLocateButton @JvmOverloads constructor(
                 outline.setOval(0, 0, view.width, view.height)
             }
         }
-        // Ripple clipped to the circle by clipToOutline above.
-        foreground = ContextCompat.getDrawable(
-            context,
-            android.R.drawable.list_selector_background
+        // Bounded ripple clipped to the circle by clipToOutline
+        // above, matching Queue's clickable indication.
+        val rippleAttrs = context.obtainStyledAttributes(
+            intArrayOf(android.R.attr.selectableItemBackground)
         )
+        foreground = rippleAttrs.getDrawable(0)
+        rippleAttrs.recycle()
         addView(
             iconView,
             LayoutParams(24.dp(resources), 24.dp(resources)).apply {
@@ -127,7 +134,10 @@ class SongsTrackLocateButton @JvmOverloads constructor(
     }
 
     fun setIconColor(color: Int) {
-        iconView.setColorFilter(color)
+        // SrcIn, like Compose Icon tint in Queue (the default
+        // ImageView mode is SrcAtop, which tints edge pixels
+        // slightly differently).
+        iconView.setColorFilter(color, PorterDuff.Mode.SRC_IN)
     }
 
     private val blurSupported: Boolean
@@ -158,12 +168,13 @@ class SongsTrackLocateButton @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (blurSupported && canvas.isHardwareAccelerated) {
+        val blurred = blurSupported && canvas.isHardwareAccelerated &&
             drawBlurredBackdrop(canvas)
-        } else if (background == null) {
-            // Software canvas: no blur, but the glass circle
-            // (tint + border) must still show under the icon.
-            canvas.drawPath(circlePath, tintPaint)
+        if (!blurred && background == null) {
+            // No blur (software canvas, or the list is not
+            // laid out yet): Queue's 40% dark glass fallback
+            // circle + border under the icon.
+            canvas.drawPath(circlePath, fallbackPaint)
             val radius = minOf(width, height) / 2f - borderPaint.strokeWidth / 2f
             canvas.drawCircle(width / 2f, height / 2f, radius, borderPaint)
         }
@@ -171,10 +182,10 @@ class SongsTrackLocateButton @JvmOverloads constructor(
     }
 
     @SuppressLint("NewApi")
-    private fun drawBlurredBackdrop(canvas: Canvas) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val source = backdropSource ?: return
-        if (source.width == 0 || source.height == 0) return
+    private fun drawBlurredBackdrop(canvas: Canvas): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val source = backdropSource ?: return false
+        if (source.width == 0 || source.height == 0) return false
         val node = backdropNode ?: RenderNode("songsTrackLocateBackdrop").also {
             backdropNode = it
         }
@@ -191,7 +202,7 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         try {
             // Only the slice behind the circle (plus blur
             // margin) is ever shown; clip the recording to it.
-            val margin = blurRadiusPx * 2f
+            val margin = blurRadiusPx * 3f
             recording.clipRect(
                 offsetX - margin, offsetY - margin,
                 offsetX + width + margin, offsetY + height + margin
@@ -218,6 +229,7 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         canvas.drawPath(circlePath, tintPaint)
         val radius = minOf(width, height) / 2f - borderPaint.strokeWidth / 2f
         canvas.drawCircle(width / 2f, height / 2f, radius, borderPaint)
+        return true
     }
 
     @SuppressLint("NewApi")
