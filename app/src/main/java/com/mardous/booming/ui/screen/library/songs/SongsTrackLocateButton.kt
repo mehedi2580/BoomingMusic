@@ -83,6 +83,17 @@ class SongsTrackLocateButton @JvmOverloads constructor(
             }
         }
 
+    /**
+     * While the button is sliding out, keep drawing the last
+     * recorded backdrop instead of re-recording the whole list
+     * on every animation frame. Re-recording during the exit
+     * (on top of the song change that triggered it) is what
+     * made the hide stutter; Queue's exiting button likewise
+     * keeps its last backdrop. Cleared when the button shows
+     * again, so the blur follows the list while it is up.
+     */
+    var backdropFrozen: Boolean = false
+
     // The song list and its rows are transparent, so the
     // recorded backdrop must start from the theme's opaque
     // surface color (as Queue's sheet background does);
@@ -215,20 +226,27 @@ class SongsTrackLocateButton @JvmOverloads constructor(
         // clipping a slice out of it) is what makes the blurred
         // content actually reach the screen.
         val margin = blurRadiusPx * 3f
-        node.setPosition(
-            0, 0,
-            kotlin.math.ceil(width + margin * 2f).toInt(),
-            kotlin.math.ceil(height + margin * 2f).toInt()
-        )
-        val recording = node.beginRecording()
-        try {
-            // Opaque surface first, so the blurred circle hides
-            // the sharp list behind it like Queue's does.
-            recording.drawColor(backdropBackgroundColor)
-            recording.translate(-(offsetX - margin), -(offsetY - margin))
-            source.draw(recording)
-        } finally {
-            node.endRecording()
+        val nodeWidth = kotlin.math.ceil(width + margin * 2f).toInt()
+        val nodeHeight = kotlin.math.ceil(height + margin * 2f).toInt()
+        // Frozen exit: reuse the last recording as long as it
+        // still matches the size this radius needs. The node
+        // was recorded at the button's resting position, and
+        // the exit translation carries it with the button.
+        val reuseRecording = backdropFrozen && node.hasDisplayList() &&
+            node.width == nodeWidth && node.height == nodeHeight
+        if (!reuseRecording) {
+            node.setPosition(0, 0, nodeWidth, nodeHeight)
+            val recording = node.beginRecording()
+            try {
+                // Opaque surface first, so the blurred circle
+                // hides the sharp list behind it like Queue's
+                // does.
+                recording.drawColor(backdropBackgroundColor)
+                recording.translate(-(offsetX - margin), -(offsetY - margin))
+                source.draw(recording)
+            } finally {
+                node.endRecording()
+            }
         }
         if (cachedBlurEffect == null || cachedBlurRadius != blurRadiusPx) {
             cachedBlurRadius = blurRadiusPx
@@ -257,6 +275,7 @@ class SongsTrackLocateButton @JvmOverloads constructor(
             backdropNode?.discardDisplayList()
         }
         backdropNode = null
+        backdropFrozen = false
         super.onDetachedFromWindow()
     }
 }

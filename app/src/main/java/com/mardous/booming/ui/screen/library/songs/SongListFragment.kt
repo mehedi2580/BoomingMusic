@@ -79,6 +79,13 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     // for itself.
     private var trackLocateButton: SongsTrackLocateButton? = null
     private var trackLocateVisible = false
+    // Latest icon color for the playing song. Applied only
+    // while the button is (or is becoming) visible: when a
+    // visible song is tapped the button hides, and painting
+    // the new song's still-pending white over the exit is
+    // the white flash seen on the phone. The stored color is
+    // applied when the button next shows.
+    private var trackLocateIconColor = Color.WHITE
     private var miniPlayerMarginPx = 0
     private var trackLocateDataObserver: RecyclerView.AdapterDataObserver? = null
     private var trackLocateObservedAdapter: SongAdapter? = null
@@ -129,11 +136,10 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         trackLocateExtraPaddingPx = 24.dp(resources)
         miniPlayerMarginPx =
             libraryViewModel.getMiniPlayerMargin().value?.totalMargin ?: 0
-        button.setIconColor(
-            songsTrackLocateIconColor(
-                playerViewModel.currentSong, playerViewModel.colorScheme
-            )
+        trackLocateIconColor = songsTrackLocateIconColor(
+            playerViewModel.currentSong, playerViewModel.colorScheme
         )
+        button.setIconColor(trackLocateIconColor)
         applyTrackLocateBlur()
         // Queue reads the Blur intensity slider live; do the
         // same here (own listener, unregistered in
@@ -178,8 +184,12 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         }
         recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                // The blurred backdrop must follow the list.
-                button.invalidate()
+                // The blurred backdrop must follow the list
+                // while the button is up. While it is hidden
+                // or sliding out there is nothing to follow,
+                // and invalidating would only re-record the
+                // backdrop for no visible gain.
+                if (trackLocateVisible) button.invalidate()
                 updateTrackLocateButton()
             }
         })
@@ -206,8 +216,20 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                 playerViewModel.currentSongFlow,
                 playerViewModel.colorSchemeFlow
             ) { song, scheme -> song to scheme }.collect { (song, scheme) ->
-                button.setIconColor(songsTrackLocateIconColor(song, scheme))
+                trackLocateIconColor =
+                    songsTrackLocateIconColor(song, scheme)
+                // Visibility first: tapping a visible song
+                // starts the hide, and the new scheme is
+                // still pending (white) at that moment.
+                // Painting it before the hide check flashed
+                // the icon white over the whole exit. While
+                // hidden/exiting the color is only stored;
+                // animateTrackLocateButton applies it when
+                // the button next shows.
                 updateTrackLocateButton()
+                if (trackLocateVisible) {
+                    button.setIconColor(trackLocateIconColor)
+                }
             }
         }
         updateTrackLocateButton()
@@ -367,6 +389,15 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     private fun animateTrackLocateBottomPadding(show: Boolean) {
         val target = (if (show) 104 else 24).dp(resources)
         trackLocatePaddingAnimator?.cancel()
+        if (!show) {
+            // No padding tween on the way out: every tween
+            // frame re-lays-out the whole list, which fought
+            // the button's own exit animation and made the
+            // hide stutter. The room stays while the button
+            // slides out and is dropped in one step when the
+            // exit settles (animateTrackLocateButton).
+            return
+        }
         if (trackLocateExtraPaddingPx == target) {
             applyTrackLocateBottomPadding()
             return
@@ -410,6 +441,18 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         val heightPx = 48.dp(resources).toFloat()
         val targetY = if (show) 0f else heightPx
         val targetAlpha = if (show) 1f else 0f
+        if (show) {
+            // Live backdrop again, and the latest stored icon
+            // color (kept off the button while it was hidden
+            // or exiting, so no pending-white flash).
+            button.backdropFrozen = false
+            button.setIconColor(trackLocateIconColor)
+        } else {
+            // Freeze the last recorded backdrop for the whole
+            // exit instead of re-recording the list on every
+            // animation frame.
+            button.backdropFrozen = true
+        }
         if (show && button.visibility != View.VISIBLE) {
             button.visibility = View.VISIBLE
             button.alpha = 0f
@@ -458,6 +501,11 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                     trackLocateButtonVelocityPxPerSec = 0f
                     if (!show && !trackLocateVisible) {
                         button.visibility = View.GONE
+                        // Drop the extra list room in one step
+                        // now the button is gone, instead of
+                        // tweening it through the exit.
+                        trackLocateExtraPaddingPx = 24.dp(resources)
+                        applyTrackLocateBottomPadding()
                     }
                     animator.cancel()
                 }
