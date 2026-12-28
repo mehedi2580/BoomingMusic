@@ -1842,6 +1842,175 @@ private fun storeQueueHighlightColor(
 }
 
 
+/**
+ * Queue's own track locate icon color: exact playing-song
+ * color in Material You / Vibrant Color and their Enhanced
+ * variants (Material You primary / Vibrant title color, as in
+ * the main player), white in every other mode. Null while
+ * the new song's scheme is still pending, so the caller can
+ * freeze the last real color instead of flashing white.
+ */
+private fun queueTrackLocateIconColor(
+    scheme: PlayerColorScheme,
+    song: Song,
+    preferredMode: PlayerColorScheme.Mode
+): Int? {
+    val raw = when (preferredMode) {
+        PlayerColorScheme.Mode.MaterialYou,
+        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+        PlayerColorScheme.Mode.VibrantColor,
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        else -> return android.graphics.Color.WHITE
+    }
+    val schemeMatchesSong = scheme.mode == preferredMode &&
+        scheme.songId == song.id &&
+        (scheme.songDataPath.isEmpty() || song.data.isEmpty() ||
+            scheme.songDataPath == song.data)
+    return if (schemeMatchesSong &&
+        android.graphics.Color.alpha(raw) != 0
+    ) {
+        raw
+    } else {
+        null
+    }
+}
+
+private fun resolveQueueHighlightColor(
+    scheme: PlayerColorScheme,
+    songId: Long,
+    preferredMode: PlayerColorScheme.Mode,
+    background: Int
+): Int? {
+    val raw = when (preferredMode) {
+        PlayerColorScheme.Mode.MaterialYou,
+        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
+        PlayerColorScheme.Mode.VibrantColor,
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        else -> return QUEUE_FALLBACK_BLUE
+    }
+    if (scheme.mode != preferredMode || scheme.songId != songId) return null
+    val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
+    // Exact blue, matching the other blue paths; only real
+    // scheme colors stay exact.
+    if (!usable) return QUEUE_FALLBACK_BLUE
+    return exactQueueHighlightColor(raw)
+}
+
+private fun exactQueueHighlightColor(raw: Int): Int {
+    // Queue own code: exact scheme color,
+    // no contrast adjustment.
+    return raw
+}
+
+/**
+ * Queue's own EQ bars (#31), kept in this screen instead of
+ * the shared animated component: that component's infinite
+ * transition kept redrawing the Canvas every frame even
+ * while paused/buffering, when the bars are meant to sit
+ * still as all-small bars. Here the phase only runs while
+ * actually playing, plus the short settle to small bars on
+ * pause; once settled nothing animates or redraws until
+ * playback resumes. A row scrolled off screen leaves the
+ * composition, which cancels the effect. Scrolling with
+ * the row visible does not pause the bars.
+ */
+@Composable
+private fun QueueEqBars(
+    color: Color,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val barWidthPx = with(density) { 3.dp.toPx() }
+    val gapPx = with(density) { 2.dp.toPx() }
+    val phase = remember { Animatable(0f) }
+    // 0 = all bars small, 1 = full animation height. A row
+    // first composed while playing starts full, as before;
+    // toggling play/pause ramps it, so bars settle to small
+    // instead of freezing mid-height and grow back on play.
+    val activity = remember {
+        Animatable(if (isPlaying) 1f else 0f)
+    }
+    var phaseDirection by remember { mutableIntStateOf(1) }
+
+    LaunchedEffect(isPlaying) {
+        // Same back-and-forth phase as before (0..2pi over
+        // 1800ms, reversing), but driven only while needed:
+        // while playing, and while the bars settle on pause.
+        suspend fun runQueueEqPhase() {
+            while (true) {
+                val target = if (phaseDirection > 0) {
+                    (2f * Math.PI).toFloat()
+                } else {
+                    0f
+                }
+                val distance = abs(target - phase.value)
+                if (distance < 0.001f) {
+                    phaseDirection = -phaseDirection
+                    continue
+                }
+                val duration = (1800f * distance /
+                    (2f * Math.PI).toFloat()).toInt().coerceAtLeast(1)
+                phase.animateTo(
+                    target,
+                    tween(duration, easing = LinearEasing)
+                )
+                phaseDirection = -phaseDirection
+            }
+        }
+        if (isPlaying) {
+            coroutineScope {
+                launch {
+                    activity.animateTo(
+                        1f,
+                        tween(220, easing = FastOutSlowInEasing)
+                    )
+                }
+                runQueueEqPhase()
+            }
+        } else {
+            coroutineScope {
+                val phaseJob = launch { runQueueEqPhase() }
+                activity.animateTo(
+                    0f,
+                    tween(220, easing = FastOutSlowInEasing)
+                )
+                // Settled at small bars: stop the phase so
+                // the Canvas is not redrawn every frame
+                // while paused/buffering.
+                phaseJob.cancel()
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val t = phase.value
+        val activityValue = activity.value
+        val barCount = 4
+        val totalWidth = barCount * barWidthPx +
+            (barCount - 1) * gapPx
+        var x = (size.width - totalWidth) / 2f
+        repeat(barCount) { i ->
+            val barPhase = t * (1f + i * 0.35f) + i * 0.8f
+            val wave = (sin(barPhase) + 1f) * 0.5f
+            val shaped = wave * wave
+            // activity 0 -> every bar exactly 0.20 of the
+            // height (all small, never zero), as before.
+            val fraction = 0.10f + 0.85f * shaped * activityValue +
+                0.10f * (1f - activityValue)
+            val barHeight = size.height * fraction
+            val y = (size.height - barHeight) / 2f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, y),
+                size = Size(barWidthPx, barHeight),
+                cornerRadius = CornerRadius(barWidthPx / 2f)
+            )
+            x += barWidthPx + gapPx
+        }
+    }
+}
+
 // Queue own persisted last-song title color: restored
 // before first paint on reopen for the same file
 // identity, cover version (dateModified + album),
@@ -2039,174 +2208,5 @@ private fun clearPersistedQueueTitleColorForCoverEdit(
         Preferences.removePersistedColorRecord(
             QUEUE_PERSISTED_COLOR_KEY
         )
-    }
-}
-
-/**
- * Queue's own track locate icon color: exact playing-song
- * color in Material You / Vibrant Color and their Enhanced
- * variants (Material You primary / Vibrant title color, as in
- * the main player), white in every other mode. Null while
- * the new song's scheme is still pending, so the caller can
- * freeze the last real color instead of flashing white.
- */
-private fun queueTrackLocateIconColor(
-    scheme: PlayerColorScheme,
-    song: Song,
-    preferredMode: PlayerColorScheme.Mode
-): Int? {
-    val raw = when (preferredMode) {
-        PlayerColorScheme.Mode.MaterialYou,
-        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
-        PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
-        else -> return android.graphics.Color.WHITE
-    }
-    val schemeMatchesSong = scheme.mode == preferredMode &&
-        scheme.songId == song.id &&
-        (scheme.songDataPath.isEmpty() || song.data.isEmpty() ||
-            scheme.songDataPath == song.data)
-    return if (schemeMatchesSong &&
-        android.graphics.Color.alpha(raw) != 0
-    ) {
-        raw
-    } else {
-        null
-    }
-}
-
-private fun resolveQueueHighlightColor(
-    scheme: PlayerColorScheme,
-    songId: Long,
-    preferredMode: PlayerColorScheme.Mode,
-    background: Int
-): Int? {
-    val raw = when (preferredMode) {
-        PlayerColorScheme.Mode.MaterialYou,
-        PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
-        PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
-        else -> return QUEUE_FALLBACK_BLUE
-    }
-    if (scheme.mode != preferredMode || scheme.songId != songId) return null
-    val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
-    // Exact blue, matching the other blue paths; only real
-    // scheme colors stay exact.
-    if (!usable) return QUEUE_FALLBACK_BLUE
-    return exactQueueHighlightColor(raw)
-}
-
-private fun exactQueueHighlightColor(raw: Int): Int {
-    // Queue own code: exact scheme color,
-    // no contrast adjustment.
-    return raw
-}
-
-/**
- * Queue's own EQ bars (#31), kept in this screen instead of
- * the shared animated component: that component's infinite
- * transition kept redrawing the Canvas every frame even
- * while paused/buffering, when the bars are meant to sit
- * still as all-small bars. Here the phase only runs while
- * actually playing, plus the short settle to small bars on
- * pause; once settled nothing animates or redraws until
- * playback resumes. A row scrolled off screen leaves the
- * composition, which cancels the effect. Scrolling with
- * the row visible does not pause the bars.
- */
-@Composable
-private fun QueueEqBars(
-    color: Color,
-    isPlaying: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val density = LocalDensity.current
-    val barWidthPx = with(density) { 3.dp.toPx() }
-    val gapPx = with(density) { 2.dp.toPx() }
-    val phase = remember { Animatable(0f) }
-    // 0 = all bars small, 1 = full animation height. A row
-    // first composed while playing starts full, as before;
-    // toggling play/pause ramps it, so bars settle to small
-    // instead of freezing mid-height and grow back on play.
-    val activity = remember {
-        Animatable(if (isPlaying) 1f else 0f)
-    }
-    var phaseDirection by remember { mutableIntStateOf(1) }
-
-    LaunchedEffect(isPlaying) {
-        // Same back-and-forth phase as before (0..2pi over
-        // 1800ms, reversing), but driven only while needed:
-        // while playing, and while the bars settle on pause.
-        suspend fun runQueueEqPhase() {
-            while (true) {
-                val target = if (phaseDirection > 0) {
-                    (2f * Math.PI).toFloat()
-                } else {
-                    0f
-                }
-                val distance = abs(target - phase.value)
-                if (distance < 0.001f) {
-                    phaseDirection = -phaseDirection
-                    continue
-                }
-                val duration = (1800f * distance /
-                    (2f * Math.PI).toFloat()).toInt().coerceAtLeast(1)
-                phase.animateTo(
-                    target,
-                    tween(duration, easing = LinearEasing)
-                )
-                phaseDirection = -phaseDirection
-            }
-        }
-        if (isPlaying) {
-            coroutineScope {
-                launch {
-                    activity.animateTo(
-                        1f,
-                        tween(220, easing = FastOutSlowInEasing)
-                    )
-                }
-                runQueueEqPhase()
-            }
-        } else {
-            coroutineScope {
-                val phaseJob = launch { runQueueEqPhase() }
-                activity.animateTo(
-                    0f,
-                    tween(220, easing = FastOutSlowInEasing)
-                )
-                // Settled at small bars: stop the phase so
-                // the Canvas is not redrawn every frame
-                // while paused/buffering.
-                phaseJob.cancel()
-            }
-        }
-    }
-
-    Canvas(modifier = modifier) {
-        val t = phase.value
-        val activityValue = activity.value
-        val barCount = 4
-        val totalWidth = barCount * barWidthPx +
-            (barCount - 1) * gapPx
-        var x = (size.width - totalWidth) / 2f
-        repeat(barCount) { i ->
-            val barPhase = t * (1f + i * 0.35f) + i * 0.8f
-            val wave = (sin(barPhase) + 1f) * 0.5f
-            val shaped = wave * wave
-            // activity 0 -> every bar exactly 0.20 of the
-            // height (all small, never zero), as before.
-            val fraction = 0.10f + 0.85f * shaped * activityValue +
-                0.10f * (1f - activityValue)
-            val barHeight = size.height * fraction
-            val y = (size.height - barHeight) / 2f
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, y),
-                size = Size(barWidthPx, barHeight),
-                cornerRadius = CornerRadius(barWidthPx / 2f)
-            )
-            x += barWidthPx + gapPx
-        }
     }
 }
