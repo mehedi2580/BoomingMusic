@@ -42,7 +42,6 @@ import com.mardous.booming.extensions.createBoomingMusicBalloon
 import com.mardous.booming.extensions.dp
 import com.mardous.booming.extensions.launchAndRepeatWithViewLifecycle
 import com.mardous.booming.extensions.resources.createFastScroller
-import com.mardous.booming.extensions.resources.onVerticalScroll
 import com.mardous.booming.extensions.setSupportActionBar
 import com.mardous.booming.extensions.topLevelTransition
 import com.mardous.booming.extensions.whichFragment
@@ -69,6 +68,25 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
     abstract val isShuffleVisible: Boolean
     abstract val titleRes: Int
 
+    // Screens keep their shuffle button unless they opt into a setting that can hide it.
+    protected open val isShuffleButtonEnabled: Boolean
+        get() = isShuffleVisible
+
+    private var shuffleButtonHiddenBySetting = false
+
+    // Installed in onStart and removed in onStop, so returning from Settings
+    // to a still-created view always restores scroll hide/show behaviour.
+    private val shuffleScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            val binding = _binding ?: return
+            if (dy > 0) {
+                binding.shuffleButton.hide()
+            } else if (dy < 0 && isShuffleButtonEnabled) {
+                binding.shuffleButton.show()
+            }
+        }
+    }
+
     protected val sharedPreferences: SharedPreferences by inject()
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -88,22 +106,18 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
 
         // Add listeners when shuffle is visible
         if (isShuffleVisible) {
-            binding.recyclerView.onVerticalScroll(
-                viewLifecycleOwner,
-                onScrollDown = { binding.shuffleButton.hide() },
-                onScrollUp = { binding.shuffleButton.show() }
-            )
             binding.shuffleButton.apply {
                 setOnClickListener {
-                    onShuffleClicked()
+                    if (isShuffleButtonEnabled) {
+                        onShuffleClicked()
+                    }
                 }
                 setOnLongClickListener {
-                    onShuffleLongClick()
+                    isShuffleButtonEnabled && onShuffleLongClick()
                 }
             }
-        } else {
-            binding.shuffleButton.isVisible = false
         }
+        applyShuffleButtonVisibility()
 
         libraryViewModel.getMiniPlayerMargin().observe(viewLifecycleOwner) {
             binding.recyclerView.updatePadding(bottom = it.totalMargin)
@@ -125,6 +139,12 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
 
     override fun onStart() {
         super.onStart()
+        if (isShuffleVisible) {
+            _binding?.recyclerView?.apply {
+                removeOnScrollListener(shuffleScrollListener)
+                addOnScrollListener(shuffleScrollListener)
+            }
+        }
         _binding?.shuffleButton?.doOnLayout {
             viewLifecycleOwner.lifecycleScope.launch {
                 delay(1000)
@@ -133,12 +153,17 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
                     setText(getString(R.string.shuffle_button_tip))
                 }
                 _binding?.shuffleButton?.let {
-                    if (it.isVisible && balloon?.isShowing == false) {
+                    if (isShuffleButtonEnabled && it.isVisible && balloon?.isShowing == false) {
                         balloon.showAlignTop(it, yOff = (-8).dp(resources))
                     }
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        _binding?.recyclerView?.removeOnScrollListener(shuffleScrollListener)
+        super.onStop()
     }
 
     open fun onShuffleClicked() {}
@@ -243,12 +268,29 @@ abstract class AbsRecyclerViewFragment<A : RecyclerView.Adapter<*>, LM : Recycle
     override fun onResume() {
         super.onResume()
         checkForMargins()
+        applyShuffleButtonVisibility()
+    }
+
+    private fun applyShuffleButtonVisibility() {
+        val binding = _binding ?: return
+        when {
+            !isShuffleVisible -> binding.shuffleButton.isVisible = false
+            !isShuffleButtonEnabled -> {
+                binding.shuffleButton.isVisible = false
+                shuffleButtonHiddenBySetting = true
+            }
+            shuffleButtonHiddenBySetting -> {
+                shuffleButtonHiddenBySetting = false
+                binding.shuffleButton.show()
+            }
+        }
     }
 
     override fun onDestroyView() {
         _binding?.recyclerView?.layoutManager = null
         _binding?.recyclerView?.adapter = null
         _binding = null
+        shuffleButtonHiddenBySetting = false
         super.onDestroyView()
         layoutManager = null
         adapter = null

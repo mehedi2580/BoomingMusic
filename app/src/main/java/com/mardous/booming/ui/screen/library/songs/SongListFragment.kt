@@ -34,6 +34,7 @@ import com.mardous.booming.ui.component.base.AbsRecyclerViewCustomGridSizeFragme
 import com.mardous.booming.ui.component.menu.onSongMenu
 import com.mardous.booming.ui.component.menu.onSongsMenu
 import com.mardous.booming.ui.screen.library.ReloadType
+import com.mardous.booming.util.Preferences
 
 /**
  * @author Christians M. A. (mardous)
@@ -42,6 +43,8 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
 
     override val titleRes: Int = R.string.songs_label
     override val isShuffleVisible: Boolean = true
+    override val isShuffleButtonEnabled: Boolean
+        get() = Preferences.showShuffleButton
     override val emptyMessageRes: Int
         get() = R.string.no_songs_label
 

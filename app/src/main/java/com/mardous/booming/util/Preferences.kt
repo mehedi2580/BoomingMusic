@@ -232,6 +232,15 @@ object Preferences : KoinComponent {
     val largerHeaderImage: Boolean
         get() = safeBoolean(LARGER_HEADER_IMAGE, false)
 
+    val showShuffleButton: Boolean
+        get() = safeBoolean(SHOW_SHUFFLE_BUTTON, true)
+
+    // Existing Now Playing "Blur intensity" slider (5..25,
+    // default 25). The Queue track locate button's backdrop
+    // blur follows the same value instead of a separate slider.
+    val playerBlurRadius: Int
+        get() = safeInt(PLAYER_BLUR_RADIUS, 25).coerceIn(0, 25)
+
     var horizontalArtistAlbums: Boolean
         get() = safeBoolean(HORIZONTAL_ARTIST_ALBUMS, true)
         set(value) = preferences.edit { putBoolean(HORIZONTAL_ARTIST_ALBUMS, value) }
@@ -735,6 +744,7 @@ const val HOLD_TAB_TO_SEARCH = "hold_tab_to_search"
 const val IGNORE_ARTICLES_WHEN_SORTING = "ignore_articles_when_sorting"
 const val LAST_PAGE = "last_page"
 const val LARGER_HEADER_IMAGE = "larger_header_image"
+const val SHOW_SHUFFLE_BUTTON = "show_shuffle_button"
 const val HORIZONTAL_ARTIST_ALBUMS = "horizontal_artist_albums"
 const val COMPACT_ALBUM_SONG_VIEW = "compact_album_song_view"
 const val COMPACT_ARTIST_SONG_VIEW = "compact_artist_song_view"
