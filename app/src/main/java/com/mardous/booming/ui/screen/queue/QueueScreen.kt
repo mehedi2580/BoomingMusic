@@ -387,6 +387,8 @@ fun QueueScreen(
     // restart on every drag step (auto-locate below).
     val latestDisplayedCurrentIndex by rememberUpdatedState(displayedCurrentIndex)
 
+    val listState = rememberLazyListState(position.current.coerceAtLeast(0))
+
     // Queue's own track locate button is permanent in the
     // sense that the Songs setting does not hide it, but it
     // keeps the old Queue show rule: only while the current
@@ -459,8 +461,6 @@ fun QueueScreen(
     val queueLocateButtonCoordinatesRef = remember {
         arrayOfNulls<LayoutCoordinates>(1)
     }
-
-    val listState = rememberLazyListState(position.current.coerceAtLeast(0))
 
     // Precompute the real highlight color for the visible queue
     // rows (plus a few neighbours, for next/auto-advance) before
