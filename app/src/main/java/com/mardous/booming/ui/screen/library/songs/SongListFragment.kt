@@ -52,8 +52,6 @@ import com.mardous.booming.util.PLAYER_BLUR_RADIUS
 import com.mardous.booming.util.Preferences
 import com.mardous.booming.util.SHOW_TRACK_LOCATE_BUTTON
 import kotlinx.coroutines.flow.combine
-import kotlin.math.abs
-import kotlin.math.exp
 
 /**
  * @author Christians M. A. (mardous)
@@ -103,7 +101,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     // or layout padding changes can re-apply it.
     private var trackLocateExtraPaddingPx = 0
     private var trackLocateButtonAnimator: ValueAnimator? = null
-    private var trackLocateButtonVelocityPxPerSec = 0f
     private var trackLocateAnimationGeneration = 0
     private var trackLocatePreferenceListener:
         SharedPreferences.OnSharedPreferenceChangeListener? = null
@@ -406,13 +403,13 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     }
 
     /**
-     * Queue's AnimatedVisibility enter/exit, this screen's
-     * copy: slide by the button's full height on a critically
-     * damped spring (stiffness 400, damping ratio 1 — the
-     * slideInVertically/slideOutVertically defaults) plus a
-     * 300ms fade (LinearOutSlowIn in, FastOutLinearIn out).
-     * Reversing mid-animation keeps the current position,
-     * alpha and spring velocity, like the Compose transition.
+     * The Queue button's enter/exit spec, this screen's
+     * copy: a short 170ms fade with a 10dp rise and a
+     * slight scale (0.92 to 1 in, 1 to 0.92 out),
+     * LinearOutSlowIn in and FastOutLinearIn out.
+     * Reversing mid-animation continues from the current
+     * alpha, position and scale, like the Compose
+     * transition.
      */
     private fun animateTrackLocateButton(
         button: SongsTrackLocateButton,
@@ -420,9 +417,10 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     ) {
         val generation = ++trackLocateAnimationGeneration
         trackLocateButtonAnimator?.cancel()
-        val heightPx = 48.dp(resources).toFloat()
-        val targetY = if (show) 0f else heightPx
+        val offsetPx = 10.dp(resources).toFloat()
+        val targetY = if (show) 0f else offsetPx
         val targetAlpha = if (show) 1f else 0f
+        val targetScale = if (show) 1f else 0.92f
         if (show) {
             // Live backdrop again, and the latest stored icon
             // color (kept off the button while it was hidden
@@ -438,8 +436,9 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         if (show && button.visibility != View.VISIBLE) {
             button.visibility = View.VISIBLE
             button.alpha = 0f
-            button.translationY = heightPx
-            trackLocateButtonVelocityPxPerSec = 0f
+            button.translationY = offsetPx
+            button.scaleX = 0.92f
+            button.scaleY = 0.92f
         }
         // Queue's exiting button stays clickable; the click
         // handler itself refuses while the setting is off or
@@ -448,47 +447,41 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         // Render the button (frozen backdrop + icon) into a
         // hardware layer for the animation, so every frame is
         // compositor transform/alpha only — no redraw, no
-        // re-blur — and the slide can hold the display's
-        // refresh rate. Restored when the animation settles
-        // so the live backdrop follows the list again.
+        // re-blur — and the animation can hold the display's
+        // refresh rate. Restored when it settles so the live
+        // backdrop follows the list again.
         button.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         val startY = button.translationY
         val startAlpha = button.alpha
-        val startVelocity = trackLocateButtonVelocityPxPerSec
-        val fadeInterpolator = if (show) {
+        val startScale = button.scaleX
+        val interpolator = if (show) {
             PathInterpolator(0f, 0f, 0.2f, 1f)
         } else {
             PathInterpolator(0.4f, 0f, 1f, 1f)
         }
-        val omega = 20f // sqrt(stiffness 400)
         trackLocateButtonAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            // Long enough for the spring to settle within a
-            // pixel; the listener ends it earlier once settled.
-            duration = 1000
+            duration = 170
             addUpdateListener { animator ->
                 if (generation != trackLocateAnimationGeneration) {
                     return@addUpdateListener
                 }
-                val t = animator.currentPlayTime / 1000f
-                val decay = exp(-omega * t)
-                val d = startY - targetY
-                val b = startVelocity + omega * d
-                val y = targetY + (d + b * t) * decay
-                val velocity = (b - omega * (d + b * t)) * decay
-                button.translationY = y
-                trackLocateButtonVelocityPxPerSec = velocity
-                val fadeFraction = (animator.currentPlayTime / 300f)
-                    .coerceIn(0f, 1f)
-                button.alpha = startAlpha + (targetAlpha - startAlpha) *
-                    fadeInterpolator.getInterpolation(fadeFraction)
-                val settled = abs(y - targetY) < 1f &&
-                    abs(velocity) < 20f &&
-                    animator.currentPlayTime >= 300
-                if (settled) {
+                val fraction = interpolator.getInterpolation(
+                    animator.animatedFraction
+                )
+                button.translationY =
+                    startY + (targetY - startY) * fraction
+                button.alpha =
+                    startAlpha + (targetAlpha - startAlpha) * fraction
+                val scale =
+                    startScale + (targetScale - startScale) * fraction
+                button.scaleX = scale
+                button.scaleY = scale
+                if (animator.animatedFraction >= 1f) {
                     button.translationY = targetY
                     button.alpha = targetAlpha
+                    button.scaleX = targetScale
+                    button.scaleY = targetScale
                     button.setLayerType(View.LAYER_TYPE_NONE, null)
-                    trackLocateButtonVelocityPxPerSec = 0f
                     if (!show && !trackLocateVisible) {
                         button.visibility = View.GONE
                         // Drop the extra list room in one step
@@ -497,7 +490,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                         trackLocateExtraPaddingPx = 24.dp(resources)
                         applyTrackLocateBottomPadding()
                     }
-                    animator.cancel()
                 }
             }
             start()
