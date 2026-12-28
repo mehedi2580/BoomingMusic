@@ -227,6 +227,12 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // precompute does not compete with the player's own scheme
     // generation.
     private val precomputeSemaphore = Semaphore(3)
+    // Keys whose job is the clicked/current song running
+    // at priority (see precomputeTitleColor): a second
+    // priority request for the same key dedupes instead
+    // of restarting it.
+    private val priorityPrecomputeKeys =
+        mutableSetOf<ControlColorCacheKey>()
 
     // Identity is id + data path + volume: MediaStore ids
     // are only unique per volume, so the same id on another
@@ -632,6 +638,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // state so a recreated view can precompute again.
         precomputeJobs.clear()
         precomputingKeys.clear()
+        priorityPrecomputeKeys.clear()
         Preferences.unregisterOnSharedPreferenceChangeListener(this)
         disposable?.dispose()
         super.onDestroyView()
@@ -738,7 +745,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             // it now (in parallel with scheme generation) so
             // the pending default ends as soon as either is
             // ready.
-            precomputeTitleColor(song)
+            precomputeTitleColor(song, priority = true)
         }
     }
 
@@ -815,7 +822,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             }
             controlsPending = true
             if (cacheKey !in controlColorCache) {
-                precomputeTitleColor(song)
+                precomputeTitleColor(song, priority = true)
             }
             return
         }
@@ -1374,10 +1381,11 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         for (key in staleKeys) {
             precomputeJobs.remove(key)?.cancel()
             precomputingKeys.remove(key)
+            priorityPrecomputeKeys.remove(key)
         }
     }
 
-    private fun precomputeTitleColor(song: Song) {
+    private fun precomputeTitleColor(song: Song, priority: Boolean = false) {
         val style = Preferences.nowPlayingScreen
         val mode = Preferences.getNowPlayingColorSchemeMode(
             style
@@ -1474,7 +1482,35 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 return
             }
         }
+        if (controlCacheKey in precomputingKeys) {
+            if (!priority ||
+                controlCacheKey in priorityPrecomputeKeys
+            ) {
+                return
+            }
+            // Fast scroll + immediate tap: this song's job
+            // is still queued behind the visible batch in
+            // the semaphore, so its exact color would land
+            // late and the previous color would show
+            // briefly. Cancel the queued job and restart
+            // it at priority below; also cancel the rest
+            // of the batch so palette CPU goes to the
+            // clicked song first. The batch restarts from
+            // the priority job's finally, so visible songs
+            // still become ready for the next tap.
+            precomputeJobs.remove(controlCacheKey)?.cancel()
+            precomputingKeys.remove(controlCacheKey)
+            cancelStalePrecomputeJobs { it != controlCacheKey }
+        }
+        if (priority) {
+            // Even with no queued job for this song, batch
+            // jobs already running compete for palette
+            // CPU: drop them, they restart afterwards.
+            cancelStalePrecomputeJobs { it != controlCacheKey }
+            priorityPrecomputeKeys.add(controlCacheKey)
+        }
         if (!precomputingKeys.add(controlCacheKey)) {
+            priorityPrecomputeKeys.remove(controlCacheKey)
             return
         }
         // Activity context, not application: scheme generation
@@ -1509,11 +1545,20 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 while (true) {
                     attempt++
                     try {
-                        colors = precomputeSemaphore.withPermit {
+                        colors = if (priority) {
+                            // Clicked/current song: do not
+                            // queue behind the visible batch.
                             computeTitleAndControlColors(
                                 activityContext, song, mode,
                                 background, style
                             )
+                        } else {
+                            precomputeSemaphore.withPermit {
+                                computeTitleAndControlColors(
+                                    activityContext, song, mode,
+                                    background, style
+                                )
+                            }
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -1615,6 +1660,21 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 ) {
                     precomputeJobs.remove(controlCacheKey)
                     precomputingKeys.remove(controlCacheKey)
+                    if (priority) {
+                        priorityPrecomputeKeys.remove(
+                            controlCacheKey
+                        )
+                        // Batch jobs cancelled for this
+                        // priority run restart now that the
+                        // clicked song's color has landed.
+                        if (_binding != null) {
+                            precomputeNeighbourTitleColors(
+                                playerViewModel.queue,
+                                playerViewModel.position.current
+                            )
+                            precomputeVisibleListSongs()
+                        }
+                    }
                 }
             }
         }
