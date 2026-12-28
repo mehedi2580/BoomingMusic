@@ -34,14 +34,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,7 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
-import com.mardous.booming.App
 import com.mardous.booming.BuildConfig
 import com.mardous.booming.R
 import com.mardous.booming.core.model.about.AboutItemData
@@ -96,12 +92,10 @@ import com.mardous.booming.util.Constants.APP_GITHUB_URL
 import com.mardous.booming.util.Constants.AUTHOR_GITHUB_URL
 import com.mardous.booming.util.Constants.CHANGELOG_LINK
 import com.mardous.booming.util.Constants.COMMUNITY_LINK
-import com.mardous.booming.util.Constants.DONATION_LINK
 import com.mardous.booming.util.Constants.DOWNLOAD_URL
 import com.mardous.booming.util.Constants.FAQ_LINK
 import com.mardous.booming.util.Constants.ISSUE_TRACKER_LINK
 import com.mardous.booming.util.Constants.PRIVACY_POLICY_LINK
-import com.mardous.booming.util.Constants.SUPPORT_EMAIL
 import com.mardous.booming.util.Constants.TELEGRAM_LINK
 import com.mardous.booming.util.Constants.TERMS_OF_SERVICE_LINK
 import com.mardous.booming.util.Constants.TRANSLATIONS_LINK
@@ -203,19 +197,7 @@ fun AboutScreen(
 
             item {
                 AuthorSection(
-                    onGitHubClick = { context.openUrl(AUTHOR_GITHUB_URL) },
-                    onEmailClick = {
-                        context.tryStartActivity(
-                            Intent(Intent.ACTION_SENDTO)
-                                .setData("mailto:".toUri())
-                                .putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL))
-                                .putExtra(
-                                    Intent.EXTRA_SUBJECT,
-                                    "Booming Music - Support & questions"
-                                )
-                        )
-                    },
-                    onDonateClick = { context.openUrl(DONATION_LINK) }
+                    onGitHubClick = { context.openUrl(AUTHOR_GITHUB_URL) }
                 )
             }
 
@@ -326,9 +308,7 @@ private fun BoomingMusicHeader(version: String) {
 
 @Composable
 private fun AuthorSection(
-    onGitHubClick: () -> Unit = {},
-    onEmailClick: () -> Unit = {},
-    onDonateClick: () -> Unit = {}
+    onGitHubClick: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -348,20 +328,20 @@ private fun AuthorSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AboutContributorImage(
-                    model = "file:///android_asset/images/mardous.png",
+                    model = "file:///android_asset/images/mehedi.png",
                     modifier = Modifier.size(88.dp)
                 )
 
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = stringResource(R.string.mardous),
+                    text = stringResource(R.string.contributor_mehedi),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
 
                 Text(
-                    text = stringResource(R.string.mardous_summary),
+                    text = stringResource(R.string.contributor_mehedi_description),
                     style = MaterialTheme.typography.bodyLarge
                 )
             }
@@ -372,20 +352,6 @@ private fun AuthorSection(
                     .align(Alignment.CenterHorizontally)
                     .wrapContentSize()
             ) {
-                if (!App.isPlayStoreBuild()) {
-                    Button(
-                        onClick = onDonateClick,
-                        modifier = Modifier.wrapContentSize()
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_volunteer_activism_24dp),
-                            contentDescription = null
-                        )
-                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                        Text(stringResource(R.string.support_my_work))
-                    }
-                }
-
                 IconButton(
                     onClick = onGitHubClick,
                     modifier = Modifier.wrapContentSize()
@@ -393,16 +359,6 @@ private fun AuthorSection(
                     Icon(
                         painter = painterResource(R.drawable.ic_github_circle_24dp),
                         contentDescription = "GitHub profile"
-                    )
-                }
-
-                IconButton(
-                    onClick = onEmailClick,
-                    modifier = Modifier.wrapContentSize()
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_email_24dp),
-                        contentDescription = "Write an email"
                     )
                 }
             }
@@ -540,7 +496,7 @@ private enum class Contributor(
     // differs from the GitHub username, so it cannot be derived from it.
     val avatarAsset: String? = null
 ) {
-    Mehedi(R.string.contributor_mehedi, R.string.contributor_mehedi_description, "mehedi2580", avatarAsset = "mehedi"),
+    Mardous(R.string.mardous, R.string.mardous_summary, "mardous", avatarAsset = "mardous"),
     Dawid(R.string.contributor_dawid, R.string.contributor_dawid_description, "hackzy01", avatarAsset = "dawid"),
     Lenard(R.string.contributor_lenard, R.string.contributor_lenard_description, "lenardflx", avatarAsset = "lenard"),
     TTop(R.string.contributor_ttop, R.string.contributor_ttop_description, "TheTerminatorOfProgramming", avatarAsset = "ttop"),

@@ -29,7 +29,7 @@ object Constants {
     const val TERMS_OF_SERVICE_LINK = "https://www.boomingmusic.org/terms-of-service"
     const val PRIVACY_POLICY_LINK = "https://www.boomingmusic.org/privacy-policy"
 
-    const val AUTHOR_GITHUB_URL = "https://www.github.com/mardous"
+    const val AUTHOR_GITHUB_URL = "https://www.github.com/mehedi2580"
     const val APP_GITHUB_URL = "https://github.com/mehedi2580/Music"
     const val ISSUE_TRACKER_LINK = "$APP_GITHUB_URL/issues"
     const val COMMUNITY_LINK = "$APP_GITHUB_URL/wiki/Community"
