@@ -26,12 +26,20 @@ import androidx.viewpager.widget.ViewPager;
 
 import com.mardous.booming.util.Preferences;
 
+import java.util.Arrays;
+
 /**
  * @author Christians M. A. (mardous)
  */
 public class AlbumCoverViewPager extends ViewPager {
 
 	private boolean allowSwiping;
+
+	// Sanitized drawing order cached against the raw order it was built from.
+	// Only touched on the UI thread, like every other View method.
+	private int[] rawDrawingOrder;
+	private int[] cachedRawDrawingOrder;
+	private int[] cachedDrawingOrder;
 
 	public AlbumCoverViewPager(@NonNull Context context) {
 		this(context, null);
@@ -60,18 +68,63 @@ public class AlbumCoverViewPager extends ViewPager {
 	 * the adapter is replaced) updates {@link #getChildCount()} immediately. When that
 	 * happens in the middle of a touch or hover event dispatch, the base implementation
 	 * either throws {@link IndexOutOfBoundsException} or returns an index that is out of
-	 * range, crashing the app. Clamp to a guaranteed-valid index instead.
+	 * range, crashing the app.
+	 * <p>
+	 * Falling back to {@code i} for a single slot is not enough: the remaining slots
+	 * can still return valid indices from the stale list, so the fallback can duplicate
+	 * one child and omit another. Instead, sanitize the whole order into a permutation
+	 * of {@code 0..childCount - 1}: keep every valid, unique index the base
+	 * implementation returns, and give the slots it cannot answer for the child indices
+	 * nobody else claimed. The result is cached against the raw order, so partial
+	 * sequences (touch dispatch stopping early, hover, draw) all read the same mapping,
+	 * and any child-count or raw-order change rebuilds it.
 	 */
 	@Override
 	protected int getChildDrawingOrder(int childCount, int i) {
-		try {
-			final int result = super.getChildDrawingOrder(childCount, i);
-			if (result >= 0 && result < childCount) {
-				return result;
-			}
-		} catch (IndexOutOfBoundsException ignored) {
-			// Fall through to the safe default below.
+		if (childCount <= 0) {
+			// No child exists, so no valid index does either; dispatch never
+			// calls this with an empty pager, but stay safe if it ever does.
+			return 0;
 		}
-		return Math.min(Math.max(i, 0), Math.max(childCount - 1, 0));
+		final int slot = Math.min(Math.max(i, 0), childCount - 1);
+		if (rawDrawingOrder == null || rawDrawingOrder.length != childCount) {
+			rawDrawingOrder = new int[childCount];
+		}
+		for (int j = 0; j < childCount; j++) {
+			try {
+				rawDrawingOrder[j] = super.getChildDrawingOrder(childCount, j);
+			} catch (IndexOutOfBoundsException ignored) {
+				rawDrawingOrder[j] = -1;
+			}
+		}
+		if (cachedDrawingOrder != null
+				&& cachedDrawingOrder.length == childCount
+				&& Arrays.equals(cachedRawDrawingOrder, rawDrawingOrder)) {
+			return cachedDrawingOrder[slot];
+		}
+		final int[] drawingOrder = new int[childCount];
+		final boolean[] claimed = new boolean[childCount];
+		for (int j = 0; j < childCount; j++) {
+			final int result = rawDrawingOrder[j];
+			if (result >= 0 && result < childCount && !claimed[result]) {
+				drawingOrder[j] = result;
+				claimed[result] = true;
+			} else {
+				drawingOrder[j] = -1;
+			}
+		}
+		int unclaimed = 0;
+		for (int j = 0; j < childCount; j++) {
+			if (drawingOrder[j] < 0) {
+				while (claimed[unclaimed]) {
+					unclaimed++;
+				}
+				drawingOrder[j] = unclaimed;
+				claimed[unclaimed] = true;
+			}
+		}
+		cachedRawDrawingOrder = rawDrawingOrder.clone();
+		cachedDrawingOrder = drawingOrder;
+		return drawingOrder[slot];
 	}
 }
