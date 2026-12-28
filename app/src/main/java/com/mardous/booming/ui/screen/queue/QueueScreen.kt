@@ -20,13 +20,17 @@ package com.mardous.booming.ui.screen.queue
 import android.annotation.SuppressLint
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -1343,10 +1347,32 @@ fun QueueScreen(
             }
             }
 
+            // Short fade + 10dp rise + slight scale:
+            // transform/alpha only, no layout or paint
+            // work per frame, so the animation holds the
+            // display refresh rate. The backdrop and icon
+            // color stay frozen through the exit below.
+            val trackLocateOffsetPx = with(LocalDensity.current) {
+                10.dp.roundToPx()
+            }
             androidx.compose.animation.AnimatedVisibility(
                 visible = showQueueTrackLocateButton,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut(),
+                enter = fadeIn(
+                    tween(170, easing = LinearOutSlowInEasing)
+                ) + slideInVertically(
+                    tween(170, easing = LinearOutSlowInEasing)
+                ) { trackLocateOffsetPx } + scaleIn(
+                    tween(170, easing = LinearOutSlowInEasing),
+                    initialScale = 0.92f
+                ),
+                exit = fadeOut(
+                    tween(170, easing = FastOutLinearInEasing)
+                ) + slideOutVertically(
+                    tween(170, easing = FastOutLinearInEasing)
+                ) { trackLocateOffsetPx } + scaleOut(
+                    tween(170, easing = FastOutLinearInEasing),
+                    targetScale = 0.92f
+                ),
                 modifier = Modifier
                     .padding(bottom = 16.dp)
                     .align(Alignment.BottomCenter)
