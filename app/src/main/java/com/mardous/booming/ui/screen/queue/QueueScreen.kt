@@ -389,12 +389,39 @@ fun QueueScreen(
 
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
 
+    // Delayed hide after a song change to a visible row,
+    // this screen's own copy of the Songs behavior: the
+    // 170ms exit used to start on the tap frame itself, on
+    // top of the playback/queue/mini-player work, and one
+    // frame froze. Waiting ~300ms lets that work settle
+    // first; the button stays up with its color and backdrop
+    // frozen meanwhile, then hides as before. Only a hide
+    // caused by changing to a visible song waits — a
+    // scroll-caused hide still hides immediately, and
+    // scrolling the playing row off-screen again cancels
+    // the wait. Keyed by queue-entry key, so tapping
+    // another visible song during the wait restarts it.
+    var locateHideDelayed by remember { mutableStateOf(false) }
+    var locateHideDelayKey by remember {
+        mutableStateOf<Pair<Long, Int>?>(null)
+    }
+    val latestCurrentQueueKey by rememberUpdatedState(currentQueueKey)
+    LaunchedEffect(locateHideDelayKey) {
+        if (locateHideDelayKey != null) {
+            delay(300)
+            locateHideDelayed = false
+            locateHideDelayKey = null
+        }
+    }
     // Queue's own track locate button is permanent in the
     // sense that the Songs setting does not hide it, but it
     // keeps the old Queue show rule: only while the current
     // row is off-screen, and never with no current entry.
-    val showQueueTrackLocateButton = showLocateCurrentTrack &&
-        displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
+    // During the delayed hide it stays up past that rule
+    // until the wait ends.
+    val showQueueTrackLocateButton =
+        (showLocateCurrentTrack || locateHideDelayed) &&
+            displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
     // Bottom room for the button, changed in one step instead
     // of tweened: animating the list's content padding
     // re-lays-out and recomposes the whole list on every
@@ -969,13 +996,41 @@ fun QueueScreen(
         // Track the displayed current index too, so the locate
         // button follows the playing entry during a drag and
         // after a song change, not only on scroll.
+        var previousQueueKey: Pair<Long, Int>? = null
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo to latestDisplayedCurrentIndex
-        }.collect { (itemInfos, currentIndex) ->
+            Triple(
+                listState.layoutInfo.visibleItemsInfo,
+                latestDisplayedCurrentIndex,
+                latestCurrentQueueKey
+            )
+        }.collect { (itemInfos, currentIndex, queueKey) ->
             val shouldShow = itemInfos.none { it.index == currentIndex }
+            // Entry identity, not index: a drag or shuffle
+            // moves the same entry without a song change,
+            // and those hides stay immediate.
+            val songChanged = previousQueueKey != null &&
+                queueKey != previousQueueKey
+            if (shouldShow) {
+                // Off-screen again (or no current entry):
+                // cancel any delayed hide, button stays up.
+                if (locateHideDelayed) {
+                    locateHideDelayed = false
+                    locateHideDelayKey = null
+                }
+            } else if (songChanged && currentIndex >= 0 &&
+                (showLocateCurrentTrack || locateHideDelayed)
+            ) {
+                // Changed to a visible song while the button
+                // is up (or already waiting): wait for the
+                // song-change work to settle. A new key
+                // restarts the timer via the effect above.
+                locateHideDelayed = true
+                locateHideDelayKey = queueKey
+            }
             if (shouldShow != showLocateCurrentTrack) {
                 showLocateCurrentTrack = shouldShow
             }
+            previousQueueKey = queueKey
         }
     }
 
@@ -1121,6 +1176,7 @@ fun QueueScreen(
                         // when the button is hidden or blur is
                         // unavailable, so it costs nothing then.
                         if (showQueueTrackLocateButton &&
+                            !locateHideDelayed &&
                             android.os.Build.VERSION.SDK_INT >=
                             android.os.Build.VERSION_CODES.S
                         ) {
@@ -1433,6 +1489,7 @@ fun QueueScreen(
                 }
                 SideEffect {
                     if (showQueueTrackLocateButton &&
+                        !locateHideDelayed &&
                         computedLocateIconColor != null
                     ) {
                         frozenLocateIconColor = computedLocateIconColor
@@ -1440,6 +1497,7 @@ fun QueueScreen(
                 }
                 val queueLocateIconColor =
                     if (showQueueTrackLocateButton &&
+                        !locateHideDelayed &&
                         computedLocateIconColor != null
                     ) {
                         computedLocateIconColor
@@ -1485,7 +1543,9 @@ fun QueueScreen(
                             // shift of the song-change frame
                             // redraw (and re-blur) the full-size
                             // backdrop layer, freezing a frame.
-                            if (showQueueTrackLocateButton) {
+                            if (showQueueTrackLocateButton &&
+                                !locateHideDelayed
+                            ) {
                                 queueScrollTick
                             }
                             if (android.os.Build.VERSION.SDK_INT >=

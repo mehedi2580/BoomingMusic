@@ -127,6 +127,32 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     private val trackLocateExitInterpolator =
         PathInterpolator(0.4f, 0f, 1f, 1f)
     private var trackLocateUpdatePosted = false
+    // Delayed hide after a song change to a visible row:
+    // the 170ms exit used to start on the tap frame itself,
+    // on top of the playback/adapter/mini-player work, and
+    // one frame froze. Waiting ~300ms lets that work settle
+    // first; the button stays up with its color and backdrop
+    // frozen meanwhile, then hides as before. Only a hide
+    // caused by changing to a visible song waits — a
+    // scroll-caused hide, the setting turning off, or
+    // multi-select still hide immediately, and scrolling
+    // the playing row off-screen again cancels the wait.
+    private var trackLocateHideDelayed = false
+    private var trackLocateHideDelaySongKey: String? = null
+    private val trackLocateHideDelayRunnable = Runnable {
+        trackLocateHideDelayed = false
+        trackLocateHideDelaySongKey = null
+        // Re-check from scratch: still a visible-song hide
+        // animates now; anything else (scrolled away, setting
+        // off, multi-select) already cancelled or handled.
+        updateTrackLocateButton()
+        if (trackLocateVisible) {
+            // Still showing (the row went off-screen during
+            // the wait): live backdrop and latest color again.
+            trackLocateButton?.backdropFrozen = false
+            trackLocateButton?.setIconColor(trackLocateIconColor)
+        }
+    }
     private var trackLocatePreferenceListener:
         SharedPreferences.OnSharedPreferenceChangeListener? = null
 
@@ -220,7 +246,9 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                 // or sliding out there is nothing to follow,
                 // and invalidating would only re-record the
                 // backdrop for no visible gain.
-                if (trackLocateVisible) button.invalidate()
+                if (trackLocateVisible && !trackLocateHideDelayed) {
+                    button.invalidate()
+                }
                 updateTrackLocateButton()
             }
 
@@ -277,8 +305,11 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                 // hidden/exiting the color is only stored;
                 // animateTrackLocateButton applies it when
                 // the button next shows.
-                updateTrackLocateButton()
-                if (trackLocateVisible) {
+                updateTrackLocateButton(
+                    delayHideForSongChange = true,
+                    songChangeKey = "${song.id}|${song.data}"
+                )
+                if (trackLocateVisible && !trackLocateHideDelayed) {
                     button.setIconColor(trackLocateIconColor)
                 }
             }
@@ -379,7 +410,16 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         return index
     }
 
-    private fun updateTrackLocateButton() {
+    private fun cancelTrackLocateHideDelay() {
+        trackLocateButton?.removeCallbacks(trackLocateHideDelayRunnable)
+        trackLocateHideDelayed = false
+        trackLocateHideDelaySongKey = null
+    }
+
+    private fun updateTrackLocateButton(
+        delayHideForSongChange: Boolean = false,
+        songChangeKey: String? = null
+    ) {
         val button = trackLocateButton ?: return
         // The adapter can be recreated (view type change); move
         // the multi-select observer to the new instance.
@@ -392,11 +432,60 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         }
         val index = currentSongIndexInSongs()
         val layoutManager = layoutManager
+        val offScreen = layoutManager != null && index >= 0 &&
+            isIndexOffScreen(layoutManager, index)
         val shouldShow = Preferences.showTrackLocateButton &&
             index >= 0 &&
             adapter?.isInQuickSelectMode != true &&
-            layoutManager != null &&
-            isIndexOffScreen(layoutManager, index)
+            offScreen
+        // A hide only because the playing row is visible
+        // (setting on, not selecting, song in the list):
+        // the one case that waits after a song change.
+        val hideForVisibleSong = !shouldShow &&
+            Preferences.showTrackLocateButton &&
+            index >= 0 &&
+            adapter?.isInQuickSelectMode != true &&
+            layoutManager != null && !offScreen
+        if (shouldShow && trackLocateHideDelayed) {
+            // Scrolled away again during the wait: stay up,
+            // live backdrop and latest color resume below.
+            cancelTrackLocateHideDelay()
+            button.backdropFrozen = false
+            button.setIconColor(trackLocateIconColor)
+        }
+        if (hideForVisibleSong && trackLocateVisible) {
+            if (delayHideForSongChange) {
+                if (!trackLocateHideDelayed) {
+                    trackLocateHideDelayed = true
+                    trackLocateHideDelaySongKey = songChangeKey
+                    // Frozen for the whole wait + exit: no
+                    // pending-white icon, no backdrop
+                    // re-recording on the tap frames.
+                    button.backdropFrozen = true
+                    button.postDelayed(trackLocateHideDelayRunnable, 300)
+                } else if (trackLocateHideDelaySongKey != songChangeKey) {
+                    // Another visible song tapped during the
+                    // wait: restart it so the new song-change
+                    // work settles too. Scheme-only emissions
+                    // for the same song keep the first timer.
+                    trackLocateHideDelaySongKey = songChangeKey
+                    button.removeCallbacks(trackLocateHideDelayRunnable)
+                    button.postDelayed(trackLocateHideDelayRunnable, 300)
+                }
+                return
+            }
+            if (trackLocateHideDelayed) {
+                // Scroll/other re-check while waiting: the
+                // hide is still the song change's, keep
+                // waiting instead of hiding early.
+                return
+            }
+        }
+        if (trackLocateHideDelayed) {
+            // Setting off, multi-select, song gone, or the
+            // wait just ended: hide immediately as before.
+            cancelTrackLocateHideDelay()
+        }
         if (shouldShow == trackLocateVisible) {
             // Layout changes (grid/view type) can wipe the
             // extra bottom padding; put it back — unless a
@@ -632,6 +721,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     }
 
     override fun onDestroyView() {
+        cancelTrackLocateHideDelay()
         trackLocateAnimationGeneration++
         trackLocateButtonAnimator?.cancel()
         trackLocateButtonAnimator = null
@@ -665,7 +755,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             playerViewModel.currentSong, playerViewModel.colorScheme
         )
         updateTrackLocateButton()
-        if (trackLocateVisible) {
+        if (trackLocateVisible && !trackLocateHideDelayed) {
             trackLocateButton?.setIconColor(trackLocateIconColor)
         }
     }
