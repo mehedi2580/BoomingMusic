@@ -101,6 +101,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -430,6 +431,17 @@ fun QueueScreen(
     }
     val queueLocateButtonCoordinatesRef = remember {
         arrayOfNulls<LayoutCoordinates>(1)
+    }
+    // Where the button sat when the backdrop was last
+    // recorded, plus the blur margin around it. Plain
+    // holders read only in the draw phase. The button
+    // compares its current position against the recorded
+    // one, so the small recorded patch stays lined up
+    // behind the circle while it slides in or out.
+    val queueBackdropRecordRef = remember { FloatArray(3) }
+    val queueBackdropRecordedRef = remember { BooleanArray(1) }
+    DisposableEffect(queueBackdropLayer) {
+        onDispose { queueBackdropLayer.renderEffect = null }
     }
     // Backdrop refresh counter. A snapshotFlow watches the
     // exact scroll position and bumps this on every scroll
@@ -1106,9 +1118,14 @@ fun QueueScreen(
                 modifier = Modifier
                     .onGloballyPositioned { queueListCoordinatesRef[0] = it }
                     .drawWithContent {
-                        // Record the queue list so the circular
-                        // locate button can draw it back blurred
-                        // behind its icon. The list itself is
+                        // Record only the patch of the queue
+                        // list behind the circular locate
+                        // button, plus a blur margin, so the
+                        // button can draw it back blurred
+                        // behind its icon. Recording the whole
+                        // screen made the raster, the blur and
+                        // the retained layer full-size for a
+                        // 48dp circle. The list itself is
                         // drawn normally right after. Skipped
                         // when the button is hidden or blur is
                         // unavailable, so it costs nothing then.
@@ -1121,20 +1138,60 @@ fun QueueScreen(
                             // in both directions; the button
                             // reads the same tick to redraw.
                             queueBackdropTick
-                            queueBackdropLayer.record {
-                                // Opaque surface first: the list
-                                // background and the gaps between
-                                // rows are transparent, so a
-                                // recording without this fill is
-                                // transparent there and the sharp
-                                // list underneath shows through
-                                // the button, looking clear
-                                // instead of blurred. The fill
-                                // matches the screen behind the
-                                // list, so the blurred backdrop
-                                // is opaque everywhere.
-                                drawRect(themeColors.surface)
-                                this@drawWithContent.drawContent()
+                            val listCoords = queueListCoordinatesRef[0]
+                            val buttonCoords =
+                                queueLocateButtonCoordinatesRef[0]
+                            if (listCoords != null &&
+                                buttonCoords != null &&
+                                listCoords.isAttached &&
+                                buttonCoords.isAttached
+                            ) {
+                                val offset = listCoords.localPositionOf(
+                                    buttonCoords, Offset.Zero
+                                )
+                                // Margin wider than the blur
+                                // radius, so the blur at the
+                                // circle's edge samples real
+                                // list content instead of the
+                                // clamped patch edge.
+                                val marginPx = kotlin.math.ceil(
+                                    queueBlurRadiusPx * 3f
+                                )
+                                val patchSize = IntSize(
+                                    buttonCoords.size.width +
+                                        marginPx.toInt() * 2,
+                                    buttonCoords.size.height +
+                                        marginPx.toInt() * 2
+                                )
+                                queueBackdropRecordRef[0] = offset.x
+                                queueBackdropRecordRef[1] = offset.y
+                                queueBackdropRecordRef[2] = marginPx
+                                queueBackdropRecordedRef[0] = true
+                                queueBackdropLayer.record(patchSize) {
+                                    // Opaque surface first: the
+                                    // list background and the
+                                    // gaps between rows are
+                                    // transparent, so a recording
+                                    // without this fill is
+                                    // transparent there and the
+                                    // sharp list underneath shows
+                                    // through the button, looking
+                                    // clear instead of blurred.
+                                    // The fill matches the screen
+                                    // behind the list, so the
+                                    // blurred backdrop is opaque
+                                    // everywhere.
+                                    drawRect(themeColors.surface)
+                                    withTransform({
+                                        translate(
+                                            -(offset.x - marginPx),
+                                            -(offset.y - marginPx)
+                                        )
+                                    }) {
+                                        this@drawWithContent
+                                            .drawContent()
+                                    }
+                                }
                             }
                         }
                         drawContent()
@@ -1470,18 +1527,19 @@ fun QueueScreen(
                         .clip(CircleShape)
                         .drawWithContent {
                             // Real backdrop blur on Android 12+:
-                            // the recorded list, offset to line
-                            // up behind this circle, blurred and
-                            // clipped to it. Below that, the
-                            // semi-transparent dark glass fill.
+                            // the recorded button-sized patch,
+                            // offset to line up behind this
+                            // circle, blurred and clipped to it.
+                            // Below that, the semi-transparent
+                            // dark glass fill.
                             // Reading the scroll tick redraws the
                             // backdrop as the list moves. Only
                             // while showing: during the exit the
                             // recorded layer is frozen, and
                             // reading the tick made every layout
                             // shift of the song-change frame
-                            // redraw (and re-blur) the full-size
-                            // backdrop layer, freezing a frame.
+                            // redraw (and re-blur) the backdrop
+                            // layer, freezing a frame.
                             if (showQueueTrackLocateButton) {
                                 queueBackdropTick
                             }
@@ -1494,7 +1552,8 @@ fun QueueScreen(
                                 if (listCoords != null &&
                                     buttonCoords != null &&
                                     listCoords.isAttached &&
-                                    buttonCoords.isAttached
+                                    buttonCoords.isAttached &&
+                                    queueBackdropRecordedRef[0]
                                 ) {
                                     val offset = listCoords.localPositionOf(
                                         buttonCoords, Offset.Zero
@@ -1507,8 +1566,23 @@ fun QueueScreen(
                                     drawCircle(color = themeColors.surface)
                                     queueBackdropLayer.renderEffect =
                                         queueLocateBlurEffect
+                                    // The patch was recorded
+                                    // around where the button sat
+                                    // then; shift by however far
+                                    // the button has moved since
+                                    // (the slide in/out), less the
+                                    // blur margin, so the patch
+                                    // stays lined up with the list
+                                    // behind the circle.
                                     withTransform({
-                                        translate(-offset.x, -offset.y)
+                                        translate(
+                                            queueBackdropRecordRef[0] -
+                                                offset.x -
+                                                queueBackdropRecordRef[2],
+                                            queueBackdropRecordRef[1] -
+                                                offset.y -
+                                                queueBackdropRecordRef[2]
+                                        )
                                     }) {
                                         drawLayer(queueBackdropLayer)
                                     }
