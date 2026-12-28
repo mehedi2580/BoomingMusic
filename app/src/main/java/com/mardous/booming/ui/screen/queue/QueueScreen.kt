@@ -778,6 +778,9 @@ fun QueueScreen(
         for (index in from..to) {
             addSong(playQueue.getOrNull(index))
         }
+        // Same visible batch for the Mini Player's own
+        // instant-color precompute (see MediaEventBus).
+        mediaEventBus.postVisibleSongsForMiniPlayer(orderedSongs)
         val desiredTargets = orderedSongs.map { song ->
             song to listOf<Any>(
                 song.id, preferredMode, indicatorBackground,

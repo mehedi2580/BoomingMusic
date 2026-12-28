@@ -1206,6 +1206,11 @@ open class SongAdapter(
         // (scrolled away, dataset changed) instead of
         // letting them run to completion ahead of this
         // batch in the semaphore queue.
+        // Same visible batch for the Mini Player: it
+        // precomputes its own exact colors for these songs
+        // in its own cache, so a tap paints the real music
+        // color instantly instead of pending white.
+        mediaEventBus.postVisibleSongsForMiniPlayer(orderedSongs)
         val desiredKeys = orderedSongs.map { song ->
             HighlightCacheKey(
                 song.id, song.data, mode, background,

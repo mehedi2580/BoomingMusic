@@ -793,6 +793,14 @@ fun HomeScreen(
             }
         }
         val distinctTargets = targets.distinctBy { it.second }
+        // Visible-first Home items for the Mini Player's own
+        // instant-color precompute (see MediaEventBus),
+        // capped so a long suggestion tail cannot flood it.
+        mediaEventBus.postVisibleSongsForMiniPlayer(
+            distinctTargets.map { it.first }
+                .distinctBy { Triple(it.id, it.data, it.volumeName) }
+                .take(32)
+        )
         // Cancel jobs this batch supersedes (suggestions
         // or orientation changed) instead of letting them
         // run ahead of this batch in the semaphore queue.

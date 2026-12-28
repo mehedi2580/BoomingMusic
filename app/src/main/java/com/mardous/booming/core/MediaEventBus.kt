@@ -18,6 +18,7 @@
 package com.mardous.booming.core
 
 import com.mardous.booming.core.model.MediaEvent
+import com.mardous.booming.data.model.Song
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,27 @@ class MediaEventBus {
     private val _coverArtChange =
         MutableStateFlow<List<CoverArtChange>>(emptyList())
     val coverArtChange = _coverArtChange.asStateFlow()
+
+    /**
+     * Songs currently visible (plus a few neighbours) in the
+     * foreground list, published by each list's own visible-row
+     * precompute batch. The Mini Player collects this and
+     * precomputes its own exact title/control colors for those
+     * songs in its own cache, so tapping a visible song paints
+     * the real music color immediately instead of the pending
+     * default while the scheme generates. State, not an event:
+     * a recreated Mini Player replays the latest visible batch.
+     * Only the latest batch is kept; the Mini cache itself is
+     * LRU-capped, so scrolled-away songs age out there.
+     */
+    private val _visibleSongsForMiniPlayer =
+        MutableStateFlow<List<Song>>(emptyList())
+    val visibleSongsForMiniPlayer =
+        _visibleSongsForMiniPlayer.asStateFlow()
+
+    fun postVisibleSongsForMiniPlayer(songs: List<Song>) {
+        _visibleSongsForMiniPlayer.value = songs
+    }
 
     /**
      * Posts a new [MediaEvent] to the bus.
