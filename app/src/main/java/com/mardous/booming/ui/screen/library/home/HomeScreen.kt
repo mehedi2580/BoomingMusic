@@ -1523,7 +1523,7 @@ private fun clearPersistedHomeTitleColorsForCoverEdit(
 
 private fun resolveHomeHighlightColor(
     scheme: PlayerColorScheme,
-    songId: Long,
+    song: Song,
     preferredMode: PlayerColorScheme.Mode,
     background: Int
 ): Int? {
@@ -1583,6 +1583,10 @@ private suspend fun computeHomeHighlightColor(
     // the precomputed color is identical to the scheme color
     // that replaces it (no subtle shift on scheme arrival).
     val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
-        .copy(songId = song.id)
-    return resolveHomeHighlightColor(scheme, song.id, mode, background)
+        .copy(
+            songId = song.id,
+            songDataPath = song.data,
+            songVolumeName = song.volumeName
+        )
+    return resolveHomeHighlightColor(scheme, song, mode, background)
 }

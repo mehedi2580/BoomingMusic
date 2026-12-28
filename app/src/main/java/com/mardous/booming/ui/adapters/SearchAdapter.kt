@@ -1580,8 +1580,12 @@ class SearchAdapter(
         // the precomputed color is identical to the scheme color
         // that replaces it (no subtle shift on scheme arrival).
         val scheme = PlayerColorScheme.autoColorScheme(activity, palette, mode)
-            .copy(songId = song.id)
-        return resolveHighlightColor(scheme, song.id, mode, background)
+            .copy(
+                songId = song.id,
+                songDataPath = song.data,
+                songVolumeName = song.volumeName
+            )
+        return resolveHighlightColor(scheme, song, mode, background)
     }
 
     // Background kept in the cache key so colors are

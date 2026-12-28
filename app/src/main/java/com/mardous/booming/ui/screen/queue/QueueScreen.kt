@@ -1773,8 +1773,12 @@ private suspend fun computeQueueHighlightColor(
     // precomputed color is identical to the scheme color that
     // replaces it (no subtle shift on scheme arrival).
     val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
-        .copy(songId = song.id)
-    return resolveQueueHighlightColor(scheme, song.id, mode, background)
+        .copy(
+            songId = song.id,
+            songDataPath = song.data,
+            songVolumeName = song.volumeName
+        )
+    return resolveQueueHighlightColor(scheme, song, mode, background)
 }
 
 // Queue title/EQ color helpers. Kept separate in this file,
