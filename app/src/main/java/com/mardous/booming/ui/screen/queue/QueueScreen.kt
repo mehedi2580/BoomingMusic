@@ -351,6 +351,7 @@ fun QueueScreen(
     val queueLocked by sharedPreferences.observeKeyAsState(LOCKED_QUEUE, false)
 
     var shouldLocateCurrentTrackOnUpdate by remember { mutableStateOf(false) }
+    var showLocateCurrentTrack by remember { mutableStateOf(false) }
 
     var reorderInfo by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var reorderingQueue by remember { mutableStateOf<List<QueueSong>?>(null) }
@@ -380,13 +381,14 @@ fun QueueScreen(
     // restart on every drag step (auto-locate below).
     val latestDisplayedCurrentIndex by rememberUpdatedState(displayedCurrentIndex)
 
-    // Queue's own track locate button is permanent (the Songs
-    // setting does not hide it): it only disappears when there
-    // is no current entry to locate.
-    val showQueueTrackLocateButton =
+    // Queue's own track locate button is permanent in the
+    // sense that the Songs setting does not hide it, but it
+    // keeps the old Queue show rule: only while the current
+    // row is off-screen, and never with no current entry.
+    val showQueueTrackLocateButton = showLocateCurrentTrack &&
         displayedQueue.isNotEmpty() && displayedCurrentIndex >= 0
     val listBottomPadding by animateDpAsState(
-        targetValue = if (showQueueTrackLocateButton) 80.dp else 16.dp,
+        targetValue = if (showQueueTrackLocateButton) 96.dp else 16.dp,
         animationSpec = tween(200)
     )
     // Backdrop blur for the circular button, following the
@@ -927,6 +929,17 @@ fun QueueScreen(
         }
     }
 
+    LaunchedEffect(listState) {
+        // Track the displayed current index too, so the locate
+        // button follows the playing entry during a drag and
+        // after a song change, not only on scroll.
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo to latestDisplayedCurrentIndex
+        }.collect { (itemInfos, currentIndex) ->
+            showLocateCurrentTrack = itemInfos.none { it.index == currentIndex }
+        }
+    }
+
     BottomSheetDialogSurface(
         title = {
             SmallHeader(
@@ -1338,7 +1351,8 @@ fun QueueScreen(
             ) {
                 // Queue's own copy of the track locate button:
                 // circular frosted glass with the sharp target
-                // icon, replacing the old text button. Icon
+                // icon, replacing the old text button, shown
+                // under the old off-screen rule. Icon
                 // color follows the same rule as Songs: exact
                 // playing-song color in Material You / Vibrant
                 // Color and their Enhanced variants, white in
@@ -1429,27 +1443,16 @@ fun QueueScreen(
                             val target = displayedCurrentIndex
                             if (target in displayedQueue.indices) {
                                 coroutineScope.launch {
-                                    // Center the current row; far
+                                    // Old Queue scroll rule: far
                                     // targets jump, near ones glide.
-                                    val viewport =
-                                        listState.layoutInfo.viewportSize.height
-                                    val itemSize = listState.layoutInfo
-                                        .visibleItemsInfo
-                                        .firstOrNull()?.size ?: 0
-                                    val centerOffset =
-                                        -(viewport - itemSize) / 2
                                     if (kotlin.math.abs(
                                             target -
                                                 listState.firstVisibleItemIndex
                                         ) > 20
                                     ) {
-                                        listState.scrollToItem(
-                                            target, centerOffset
-                                        )
+                                        listState.scrollToItem(target)
                                     } else {
-                                        listState.animateScrollToItem(
-                                            target, centerOffset
-                                        )
+                                        listState.animateScrollToItem(target)
                                     }
                                 }
                             }

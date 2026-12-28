@@ -30,7 +30,6 @@ import androidx.core.content.edit
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
 import androidx.recyclerview.widget.GridLayoutManager
-import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
@@ -65,10 +64,11 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         else resources.getInteger(R.integer.default_list_columns)
 
     // Songs screen's own track locate button (the Queue keeps
-    // its own copy): shown only while the playing song has
-    // scrolled a bit past the visible rows, so it can be found
-    // again with one tap. Separate code in this screen, like
-    // the playing indicator each list keeps for itself.
+    // its own copy), under the same show rule as the Queue:
+    // shown only while the playing song's row is off-screen,
+    // so it can be found again with one tap. Separate code in
+    // this screen, like the playing indicator each list keeps
+    // for itself.
     private var trackLocateButton: SongsTrackLocateButton? = null
     private var trackLocateVisible = false
     private var miniPlayerMarginPx = 0
@@ -259,7 +259,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
             index >= 0 &&
             adapter?.isInQuickSelectMode != true &&
             layoutManager != null &&
-            isIndexBeyondVisibleRows(layoutManager, index)
+            isIndexOffScreen(layoutManager, index)
         if (shouldShow == trackLocateVisible) {
             // Layout changes (grid/view type) can wipe the
             // extra bottom padding; put it back.
@@ -296,35 +296,32 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     }
 
     /**
-     * True only once the row is a bit past the screen: the
-     * partially visible row at either edge (and the row right
-     * next to it in grid view) does not count, so the button
-     * does not pop in while the song is still half on screen.
+     * The Queue's show rule, this screen's copy: true only
+     * while the row is off-screen — not among the visible
+     * item positions. A partially visible row counts as
+     * visible, exactly like the Queue's visibleItemsInfo
+     * check; a row completely under the mini player does
+     * not, since the user cannot see it there.
      */
-    private fun isIndexBeyondVisibleRows(
+    private fun isIndexOffScreen(
         layoutManager: GridLayoutManager,
         index: Int
     ): Boolean {
-        var first = layoutManager.findFirstCompletelyVisibleItemPosition()
-        var last = layoutManager.findLastCompletelyVisibleItemPosition()
-        if (first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION) {
-            first = layoutManager.findFirstVisibleItemPosition()
-            last = layoutManager.findLastVisibleItemPosition()
-        }
-        if (first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION) {
+        val first = layoutManager.findFirstVisibleItemPosition()
+        var last = layoutManager.findLastVisibleItemPosition()
+        if (first == RecyclerView.NO_POSITION ||
+            last == RecyclerView.NO_POSITION
+        ) {
             return false
         }
         val span = layoutManager.spanCount.coerceAtLeast(1)
-        // Rows completely visible to the RecyclerView can still
-        // sit under the mini player; they do not count as seen.
         val visibleBottom = recyclerView.height - miniPlayerMarginPx
         while (last > first) {
             val lastView = layoutManager.findViewByPosition(last) ?: break
-            if (lastView.bottom <= visibleBottom) break
+            if (lastView.top < visibleBottom) break
             last -= span
         }
-        val row = index / span
-        return row < first / span - 1 || row > last / span + 1
+        return index < first || index > last
     }
 
     private fun applyTrackLocateBottomPadding() {
@@ -342,34 +339,16 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         val index = currentSongIndexInSongs()
         val layoutManager = layoutManager ?: return
         if (index < 0) return
+        // Same scroll rule as the Queue: more than 20 rows away
+        // jumps straight there, nearer glides smoothly.
         val firstVisible = layoutManager.findFirstVisibleItemPosition()
-        // Center the row: offset by half the list minus half a
-        // row (measured from a visible row when there is one).
-        val rowHeight = layoutManager.findViewByPosition(firstVisible)?.height
-            ?: 72.dp(resources)
-        val centerOffset = (recyclerView.height - miniPlayerMarginPx - rowHeight) / 2
         if (firstVisible == RecyclerView.NO_POSITION ||
             kotlin.math.abs(index - firstVisible) >
             20 * layoutManager.spanCount.coerceAtLeast(1)
         ) {
-            // Far away: jump, like the Queue. Smooth scrolling
-            // across a whole library is slow and janky.
-            layoutManager.scrollToPositionWithOffset(index, centerOffset)
+            layoutManager.scrollToPosition(index)
         } else {
-            val scroller = object : LinearSmoothScroller(requireContext()) {
-                override fun calculateDtToFit(
-                    viewStart: Int,
-                    viewEnd: Int,
-                    boxStart: Int,
-                    boxEnd: Int,
-                    snapPreference: Int
-                ): Int {
-                    return (boxStart + (boxEnd - boxStart) / 2) -
-                        (viewStart + (viewEnd - viewStart) / 2)
-                }
-            }
-            scroller.targetPosition = index
-            layoutManager.startSmoothScroll(scroller)
+            recyclerView.smoothScrollToPosition(index)
         }
         updateTrackLocateButton()
     }
