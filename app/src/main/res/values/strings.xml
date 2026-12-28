@@ -649,6 +649,7 @@
     <string name="view_profile_on_github">View profile on GitHub</string>
     <string name="write_an_email">Write an email</string>
     <string name="support_my_work">Support my work</string>
+    <string name="donation_address_copied">Donation address copied</string>
     <string name="support_development">Support development</string>
     <string name="help_with_translations">Help with translations</string>
     <string name="help_with_translations_summary">You can contribute to the project by helping translate Booming Music into other languages.</string>

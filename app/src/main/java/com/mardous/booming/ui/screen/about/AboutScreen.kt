@@ -17,6 +17,8 @@
 
 package com.mardous.booming.ui.screen.about
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.annotation.StringRes
@@ -34,11 +36,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
+import com.mardous.booming.App
 import com.mardous.booming.BuildConfig
 import com.mardous.booming.R
 import com.mardous.booming.core.model.about.AboutItemData
@@ -84,6 +90,7 @@ import com.mardous.booming.extensions.MIME_TYPE_PLAIN_TEXT
 import com.mardous.booming.extensions.languageFlagEmoji
 import com.mardous.booming.extensions.languageNameInEnglish
 import com.mardous.booming.extensions.openUrl
+import com.mardous.booming.extensions.showToast
 import com.mardous.booming.extensions.toChooser
 import com.mardous.booming.extensions.tryStartActivity
 import com.mardous.booming.ui.component.compose.CollapsibleAppBarScaffold
@@ -92,10 +99,12 @@ import com.mardous.booming.util.Constants.APP_GITHUB_URL
 import com.mardous.booming.util.Constants.AUTHOR_GITHUB_URL
 import com.mardous.booming.util.Constants.CHANGELOG_LINK
 import com.mardous.booming.util.Constants.COMMUNITY_LINK
+import com.mardous.booming.util.Constants.DONATION_ADDRESS
 import com.mardous.booming.util.Constants.DOWNLOAD_URL
 import com.mardous.booming.util.Constants.FAQ_LINK
 import com.mardous.booming.util.Constants.ISSUE_TRACKER_LINK
 import com.mardous.booming.util.Constants.PRIVACY_POLICY_LINK
+import com.mardous.booming.util.Constants.SUPPORT_EMAIL
 import com.mardous.booming.util.Constants.TELEGRAM_LINK
 import com.mardous.booming.util.Constants.TERMS_OF_SERVICE_LINK
 import com.mardous.booming.util.Constants.TRANSLATIONS_LINK
@@ -197,7 +206,25 @@ fun AboutScreen(
 
             item {
                 AuthorSection(
-                    onGitHubClick = { context.openUrl(AUTHOR_GITHUB_URL) }
+                    onGitHubClick = { context.openUrl(AUTHOR_GITHUB_URL) },
+                    onEmailClick = {
+                        context.tryStartActivity(
+                            Intent(Intent.ACTION_SENDTO)
+                                .setData("mailto:".toUri())
+                                .putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL))
+                                .putExtra(
+                                    Intent.EXTRA_SUBJECT,
+                                    "Music - Support & questions"
+                                )
+                        )
+                    },
+                    onDonateClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("Donation address", DONATION_ADDRESS)
+                        )
+                        context.showToast(R.string.donation_address_copied)
+                    }
                 )
             }
 
@@ -308,7 +335,9 @@ private fun BoomingMusicHeader(version: String) {
 
 @Composable
 private fun AuthorSection(
-    onGitHubClick: () -> Unit = {}
+    onGitHubClick: () -> Unit = {},
+    onEmailClick: () -> Unit = {},
+    onDonateClick: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -352,6 +381,20 @@ private fun AuthorSection(
                     .align(Alignment.CenterHorizontally)
                     .wrapContentSize()
             ) {
+                if (!App.isPlayStoreBuild()) {
+                    Button(
+                        onClick = onDonateClick,
+                        modifier = Modifier.wrapContentSize()
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_volunteer_activism_24dp),
+                            contentDescription = null
+                        )
+                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                        Text(stringResource(R.string.support_my_work))
+                    }
+                }
+
                 IconButton(
                     onClick = onGitHubClick,
                     modifier = Modifier.wrapContentSize()
@@ -359,6 +402,16 @@ private fun AuthorSection(
                     Icon(
                         painter = painterResource(R.drawable.ic_github_circle_24dp),
                         contentDescription = "GitHub profile"
+                    )
+                }
+
+                IconButton(
+                    onClick = onEmailClick,
+                    modifier = Modifier.wrapContentSize()
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_email_24dp),
+                        contentDescription = stringResource(R.string.write_an_email)
                     )
                 }
             }

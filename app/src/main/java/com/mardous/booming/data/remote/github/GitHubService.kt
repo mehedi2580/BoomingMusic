@@ -86,7 +86,7 @@ class GitHubService(private val context: Context, private val client: HttpClient
         private const val GITHUB_API_URL = "https://api.github.com/"
         private const val GITHUB_CONTENT_URL = "https://raw.githubusercontent.com/"
 
-        private const val DEFAULT_USER = "mardous"
-        private const val DEFAULT_REPO = "BoomingMusic"
+        private const val DEFAULT_USER = "mehedi2580"
+        private const val DEFAULT_REPO = "Music"
     }
 }
