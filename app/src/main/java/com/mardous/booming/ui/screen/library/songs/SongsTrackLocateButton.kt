@@ -185,28 +185,33 @@ class SongsTrackLocateButton @JvmOverloads constructor(
     private fun drawBlurredBackdrop(canvas: Canvas): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
         val source = backdropSource ?: return false
-        if (source.width == 0 || source.height == 0) return false
+        if (source.width == 0 || source.height == 0 ||
+            width == 0 || height == 0
+        ) return false
         val node = backdropNode ?: RenderNode("songsTrackLocateBackdrop").also {
             backdropNode = it
         }
-        // Record the list at its own size so the blur can sample
-        // real content past the circle's edge instead of fading.
         // Where this button sits over the list, so the recorded
         // list lines up with what is actually behind the circle.
         source.getLocationOnScreen(sourceLocation)
         getLocationOnScreen(buttonLocation)
         val offsetX = (buttonLocation[0] - sourceLocation[0]).toFloat()
         val offsetY = (buttonLocation[1] - sourceLocation[1]).toFloat()
-        node.setPosition(0, 0, source.width, source.height)
+        // Record only a button-sized node, with a blur margin on
+        // every side so the blur can sample real content past the
+        // circle's edge instead of fading. Translating the source
+        // into the node (instead of recording the full list and
+        // clipping a slice out of it) is what makes the blurred
+        // content actually reach the screen.
+        val margin = blurRadiusPx * 3f
+        node.setPosition(
+            0, 0,
+            kotlin.math.ceil(width + margin * 2f).toInt(),
+            kotlin.math.ceil(height + margin * 2f).toInt()
+        )
         val recording = node.beginRecording()
         try {
-            // Only the slice behind the circle (plus blur
-            // margin) is ever shown; clip the recording to it.
-            val margin = blurRadiusPx * 3f
-            recording.clipRect(
-                offsetX - margin, offsetY - margin,
-                offsetX + width + margin, offsetY + height + margin
-            )
+            recording.translate(-(offsetX - margin), -(offsetY - margin))
             source.draw(recording)
         } finally {
             node.endRecording()
@@ -221,7 +226,7 @@ class SongsTrackLocateButton @JvmOverloads constructor(
 
         val save = canvas.save()
         canvas.clipPath(circlePath)
-        canvas.translate(-offsetX, -offsetY)
+        canvas.translate(-margin, -margin)
         canvas.drawRenderNode(node)
         canvas.restoreToCount(save)
 
