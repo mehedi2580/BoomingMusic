@@ -431,17 +431,29 @@ fun QueueScreen(
     val queueLocateButtonCoordinatesRef = remember {
         arrayOfNulls<LayoutCoordinates>(1)
     }
-    // Scroll position as one value that changes in both
-    // directions. The backdrop recording and the button both
-    // read it in their draw phases below, so the recorded
-    // list is refreshed and redrawn blurred whichever way
-    // the list moves. Without the recording side reading it,
-    // scrolling back up left the layer holding recycled rows
-    // and the button went clear instead of blurred.
-    val queueScrollTick by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex * 100000 +
+    // Backdrop refresh counter. A snapshotFlow watches the
+    // exact scroll position and bumps this on every scroll
+    // step in either direction while the button shows; the
+    // backdrop recording and the button both read it in
+    // their draw phases, so the list is re-recorded and
+    // redrawn blurred on every frame the list moves. The
+    // earlier derived scroll value did not reliably
+    // invalidate the recording when scrolling back up, so
+    // the layer kept recycled rows and the button went
+    // clear instead of blurred. Reading the counter only
+    // in the draw phase means bumping it invalidates draw
+    // alone, never recomposition. The collector stops when
+    // the button hides, freezing the backdrop for the exit.
+    var queueBackdropTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(showQueueTrackLocateButton) {
+        if (!showQueueTrackLocateButton) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            listState.firstVisibleItemIndex to
                 listState.firstVisibleItemScrollOffset
+        }.collect {
+            queueBackdropTick++
         }
     }
 
@@ -1108,8 +1120,20 @@ fun QueueScreen(
                             // the backdrop on every scroll step
                             // in both directions; the button
                             // reads the same tick to redraw.
-                            queueScrollTick
+                            queueBackdropTick
                             queueBackdropLayer.record {
+                                // Opaque surface first: the list
+                                // background and the gaps between
+                                // rows are transparent, so a
+                                // recording without this fill is
+                                // transparent there and the sharp
+                                // list underneath shows through
+                                // the button, looking clear
+                                // instead of blurred. The fill
+                                // matches the screen behind the
+                                // list, so the blurred backdrop
+                                // is opaque everywhere.
+                                drawRect(themeColors.surface)
                                 this@drawWithContent.drawContent()
                             }
                         }
@@ -1459,7 +1483,7 @@ fun QueueScreen(
                             // redraw (and re-blur) the full-size
                             // backdrop layer, freezing a frame.
                             if (showQueueTrackLocateButton) {
-                                queueScrollTick
+                                queueBackdropTick
                             }
                             if (android.os.Build.VERSION.SDK_INT >=
                                 android.os.Build.VERSION_CODES.S
@@ -1475,6 +1499,12 @@ fun QueueScreen(
                                     val offset = listCoords.localPositionOf(
                                         buttonCoords, Offset.Zero
                                     )
+                                    // Opaque base under the blurred
+                                    // layer, so the sharp list can
+                                    // never show through the button
+                                    // even on a frame where the
+                                    // recorded layer is stale.
+                                    drawCircle(color = themeColors.surface)
                                     queueBackdropLayer.renderEffect =
                                         queueLocateBlurEffect
                                     withTransform({
