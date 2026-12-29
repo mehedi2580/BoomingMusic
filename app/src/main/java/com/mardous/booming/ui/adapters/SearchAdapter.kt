@@ -1016,7 +1016,11 @@ class SearchAdapter(
         // cancelled jobs' completion handlers refill
         // nothing into a stopped indicator.
         precomputeBacklog.clear()
-        precomputeJobs.values.forEach { it.cancel() }
+        // Copy first: cancelling a job runs its completion
+        // handler, which removes it from precomputeJobs;
+        // iterating the live map while it shrinks throws
+        // ConcurrentModificationException on detach.
+        precomputeJobs.values.toList().forEach { it.cancel() }
         precomputeJobs.clear()
         precomputeTargets.clear()
         precomputeSequences.clear()
