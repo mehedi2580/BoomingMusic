@@ -221,12 +221,24 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## What's New
 
-          ### Now Playing
-          - Added progress bar styles for the Now Playing screen. Choose between **Default**, **Flat** and **Squiggly** in **Settings → Now Playing**.
-          - All progress bar styles share the same track thickness for a consistent look.
-          - The Flat style keeps its thumb visible so the current position is always easy to see.
+          ### Mini Player
+          - The Mini Player title and controls now use the exact color of the playing song instantly, with no white flash when a song starts.
+          - The playing song's title in Songs, Search, Files, Queue, and Home also uses the exact song color right away.
+          - The last played song's color is remembered, so it is already there when the app reopens.
 
-          - Added fork maintainer credit with avatar in the About screen.          This fork release is based on upstream Booming Music v1.4.3.
+          ### Queue
+          - Added a floating track locate button that jumps back to the currently playing track, with a glass blur effect linked to the Blur intensity setting.
+
+          ### Songs
+          - Added a "Show shuffle button" option in Settings → Appearance → Display, so the shuffle button on the Songs screen can be hidden.
+
+          ### Appearance
+          - Theme names are now written with proper capitalization: App Theme, Simple Color, Material You Enhanced, Vibrant Color, and Vibrant Color Enhanced.
+
+          ### App name and About
+          - The app is now simply called Music, including the Home title and About screen.
+          - About links now point to this fork: changelog, GitHub, FAQ, website, and Telegram community.
+          - The fork maintainer is shown as the author in About, with the original author credited in Contributors.
 
           ## Installation Notes
 
@@ -237,7 +249,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build-apks.outputs.version }}
-          name: v${{ needs.build-apks.outputs.version }} (Progress bar styles)
+          name: v${{ needs.build-apks.outputs.version }}
           body_path: release-notes.md
           draft: false
           prerelease: ${{ needs.build-apks.outputs.prerelease }}
