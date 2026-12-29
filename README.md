@@ -21,40 +21,17 @@ refinements, and fixes on top of the original app.
 
 ## What's in this fork
 
-- **Instant Mini Player colors** — the Mini Player title and controls, and
-  the playing song's title in Songs, Search, Files, Queue, and Home, use the
-  exact color of the playing song right away, with no white flash first. The
-  last played song's color is remembered when the app reopens.
+- **Instant Mini Player colors** — exact playing-song colors for the Mini
+  Player and song titles, with no white flash.
 - **Enhanced color styles** — Vibrant Color Enhanced and Material You
-  Enhanced player color modes. On song change, the new color spreads in a
-  smooth circular reveal from the play button. Available in the Default
-  and Plain player styles (Material You Enhanced also in M3 and Expressive).
-- **Progress bar style** — choose Default, Flat, or Squiggly in
-  Settings → Now Playing. All three are the same thickness as the original,
-  with keyboard and TalkBack seek support.
-- **Playing indicator** — the playing song's title is colored and shown with
-  animated EQ bars in Songs, Search, Files, and Queue.
-- **Queue track locate** — a floating target button in the Queue jumps back
-  to the currently playing track, with a glass blur effect that follows the
-  Blur intensity setting.
-- **Hide shuffle button** — optionally hide the shuffle button on the Songs
-  screen in Settings → Appearance → Display.
-- **Renamed to Music** — the app, Home title, and About screen now simply say
-  Music, with fork links for the changelog, GitHub, FAQ, website, and
-  Telegram community.
-- **Sleep timer** — sliders restyled to match the volume slider, so the
-  ends are no longer cut off.
-- **Mini player fixes** — song title and artist no longer blink, jump, or
-  overlap on song change or shuffle, and toggling shuffle no longer
-  changes the playing song or restarts it.
-- **Cover and queue fixes** — no cover blink on shuffle, and queue
-  reordering no longer shows the wrong song.
-- **Notification fixes** — the notification seekbar keeps its size after
-  seeking, and repeat/shuffle icons no longer appear blank.
-- **Fork credit** — maintainer shown in the app's About screen, with the
-  original author credited in Contributors.
-
-More improvements will be added over time.
+  Enhanced, with a smooth circular color reveal on song change.
+- **Progress bar style** — Default, Flat, or Squiggly in
+  Settings → Now Playing.
+- **Playing indicator** — colored playing-song title with animated EQ bars.
+- **Queue track locate** — floating target button with glass blur to jump
+  back to the playing track.
+- **More options and fixes** — hide the Songs shuffle button, plus Mini
+  Player, cover, queue, and notification fixes.
 
 ## Download
 
