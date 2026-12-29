@@ -17,8 +17,6 @@
 
 package com.mardous.booming.ui.screen.about
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.annotation.StringRes
@@ -90,7 +88,6 @@ import com.mardous.booming.extensions.MIME_TYPE_PLAIN_TEXT
 import com.mardous.booming.extensions.languageFlagEmoji
 import com.mardous.booming.extensions.languageNameInEnglish
 import com.mardous.booming.extensions.openUrl
-import com.mardous.booming.extensions.showToast
 import com.mardous.booming.extensions.toChooser
 import com.mardous.booming.extensions.tryStartActivity
 import com.mardous.booming.ui.component.compose.CollapsibleAppBarScaffold
@@ -99,7 +96,7 @@ import com.mardous.booming.util.Constants.APP_GITHUB_URL
 import com.mardous.booming.util.Constants.AUTHOR_GITHUB_URL
 import com.mardous.booming.util.Constants.CHANGELOG_LINK
 import com.mardous.booming.util.Constants.COMMUNITY_LINK
-import com.mardous.booming.util.Constants.DONATION_ADDRESS
+import com.mardous.booming.util.Constants.DONATION_LINK
 import com.mardous.booming.util.Constants.DOWNLOAD_URL
 import com.mardous.booming.util.Constants.FAQ_LINK
 import com.mardous.booming.util.Constants.ISSUE_TRACKER_LINK
@@ -218,28 +215,7 @@ fun AboutScreen(
                                 )
                         )
                     },
-                    onDonateClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        if (clipboard == null) {
-                            context.showToast(R.string.donation_address_copy_failed)
-                        } else {
-                            clipboard.setPrimaryClip(
-                                ClipData.newPlainText("Donation address", DONATION_ADDRESS)
-                            )
-                            val copiedText = clipboard.primaryClip
-                                ?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)
-                                ?.coerceToText(context)
-                                ?.toString()
-                            context.showToast(
-                                if (copiedText == DONATION_ADDRESS) {
-                                    R.string.donation_address_copied
-                                } else {
-                                    R.string.donation_address_copy_failed
-                                }
-                            )
-                        }
-                    }
+                    onDonateClick = { context.openUrl(DONATION_LINK) }
                 )
             }
 
@@ -372,20 +348,20 @@ private fun AuthorSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AboutContributorImage(
-                    model = "file:///android_asset/images/mehedi.png",
+                    model = "file:///android_asset/images/mardous.png",
                     modifier = Modifier.size(88.dp)
                 )
 
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = stringResource(R.string.contributor_mehedi),
+                    text = stringResource(R.string.mardous),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
 
                 Text(
-                    text = stringResource(R.string.contributor_mehedi_description),
+                    text = stringResource(R.string.mardous_summary),
                     style = MaterialTheme.typography.bodyLarge
                 )
             }
@@ -426,7 +402,7 @@ private fun AuthorSection(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_email_24dp),
-                        contentDescription = stringResource(R.string.write_an_email)
+                        contentDescription = "Write an email"
                     )
                 }
             }
@@ -564,7 +540,7 @@ private enum class Contributor(
     // differs from the GitHub username, so it cannot be derived from it.
     val avatarAsset: String? = null
 ) {
-    Mardous(R.string.mardous, R.string.mardous_credit_summary, "mardous", avatarAsset = "mardous"),
+    Mehedi(R.string.contributor_mehedi, R.string.contributor_mehedi_description, "mehedi2580", avatarAsset = "mehedi"),
     Dawid(R.string.contributor_dawid, R.string.contributor_dawid_description, "hackzy01", avatarAsset = "dawid"),
     Lenard(R.string.contributor_lenard, R.string.contributor_lenard_description, "lenardflx", avatarAsset = "lenard"),
     TTop(R.string.contributor_ttop, R.string.contributor_ttop_description, "TheTerminatorOfProgramming", avatarAsset = "ttop"),

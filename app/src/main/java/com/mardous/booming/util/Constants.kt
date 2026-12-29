@@ -29,7 +29,7 @@ object Constants {
     const val TERMS_OF_SERVICE_LINK = "https://www.boomingmusic.org/terms-of-service"
     const val PRIVACY_POLICY_LINK = "https://www.boomingmusic.org/privacy-policy"
 
-    const val AUTHOR_GITHUB_URL = "https://www.github.com/mehedi2580"
+    const val AUTHOR_GITHUB_URL = "https://www.github.com/mardous"
     const val APP_GITHUB_URL = "https://github.com/mehedi2580/Music"
     const val ISSUE_TRACKER_LINK = "$APP_GITHUB_URL/issues"
     const val COMMUNITY_LINK = "$APP_GITHUB_URL/wiki/Community"
@@ -40,7 +40,7 @@ object Constants {
 
     // External Links
     const val DOWNLOAD_URL = BuildConfig.DOWNLOAD_URL
-    const val DONATION_ADDRESS = "0x4b2b70CB3B3E8e109A5A551a11ED8E07D253D19F"
+    const val DONATION_LINK = BuildConfig.DONATION_LINK
 
     const val USER_AGENT = "Music/${BuildConfig.VERSION_NAME} (https://github.com/mehedi2580/Music)"
     const val SIMPLE_USER_AGENT = "Music/${BuildConfig.VERSION_NAME}"
