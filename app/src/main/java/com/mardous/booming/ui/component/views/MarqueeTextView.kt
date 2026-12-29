@@ -165,8 +165,33 @@ class MarqueeTextView : MaterialTextView {
      */
     private var pendingReset: Boolean = true
 
+    /**
+     * Uptime deadline of the current hold at the start, 0 when
+     * not holding. Kept as a deadline instead of a countdown
+     * decremented per frame so a waiting text needs no frame
+     * callbacks at all: it sleeps until the deadline (see
+     * [scheduleNext]) instead of waking every frame just to
+     * redraw the same resting position, which wasted battery
+     * for the whole sync wait. Reading [holdRemainingMs] from
+     * another view still gives the live remaining wait.
+     */
+    private var holdDeadlineUptimeMs: Long = 0L
+
     /** Remaining hold-at-the-start time before scrolling resumes. */
-    private var holdRemainingMs: Float = INITIAL_DELAY_MS
+    private var holdRemainingMs: Float
+        get() = if (holdDeadlineUptimeMs <= 0L) {
+            0f
+        } else {
+            (holdDeadlineUptimeMs - SystemClock.uptimeMillis())
+                .coerceAtLeast(0L).toFloat()
+        }
+        set(value) {
+            holdDeadlineUptimeMs = if (value > 0f) {
+                SystemClock.uptimeMillis() + value.toLong()
+            } else {
+                0L
+            }
+        }
 
     /** Timestamp of the previous frame, 0 when (re)starting. */
     private var lastFrameNanos: Long = 0L
@@ -206,6 +231,17 @@ class MarqueeTextView : MaterialTextView {
         doFrame(frameTimeNanos)
     }
 
+    /**
+     * Wakes the scroll when a hold ends. While holding, no
+     * frame callbacks run and nothing is redrawn; this single
+     * delayed callback replaces them.
+     */
+    private val holdWakeRunnable = Runnable {
+        if (!running) return@Runnable
+        lastFrameNanos = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
     init {
         // The platform marquee must not run alongside the custom
         // scroll; single line + horizontal scrolling lets the
@@ -213,6 +249,7 @@ class MarqueeTextView : MaterialTextView {
         setSingleLine(true)
         setHorizontallyScrolling(true)
         applyEllipsizeMode()
+        holdRemainingMs = INITIAL_DELAY_MS
         initialized = true
     }
 
@@ -294,6 +331,9 @@ class MarqueeTextView : MaterialTextView {
         resetScroll()
         updateMetrics()
         updateRunning()
+        // The new text's hold replaces any wakeup scheduled
+        // for the previous text's wait.
+        if (running) scheduleNext()
         // Align on the next frame, once any batch change (title
         // and artist set together) has landed, so a late text
         // such as the extra song info can join the group's
@@ -339,6 +379,9 @@ class MarqueeTextView : MaterialTextView {
         holdRemainingMs = holdMs
         scrollTo(offsetPx.roundToInt(), 0)
         updateRunning()
+        // Sleep until the aligned restart instead of waking
+        // every frame for the whole wait.
+        if (running) scheduleNext()
         invalidate()
     }
 
@@ -592,9 +635,31 @@ class MarqueeTextView : MaterialTextView {
         if (shouldRun && !running) {
             running = true
             lastFrameNanos = 0L
-            Choreographer.getInstance().postFrameCallback(frameCallback)
+            scheduleNext()
         } else if (!shouldRun) {
             stopFrames()
+        }
+    }
+
+    /**
+     * Schedules the next scroll step: a frame callback while
+     * scrolling, or a single delayed wakeup while holding at
+     * the start. A waiting text therefore runs no frame
+     * callbacks and redraws nothing until its hold ends,
+     * however long the sync wait is. Also used to re-time the
+     * wakeup when the hold changes while already running
+     * (new text, late song info aligning to the group), so a
+     * wakeup scheduled for the old hold cannot fire late.
+     */
+    private fun scheduleNext() {
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        removeCallbacks(holdWakeRunnable)
+        if (!running) return
+        val holdMs = holdRemainingMs
+        if (holdMs > 0f) {
+            postDelayed(holdWakeRunnable, holdMs.toLong().coerceAtLeast(1L))
+        } else {
+            Choreographer.getInstance().postFrameCallback(frameCallback)
         }
     }
 
@@ -603,6 +668,7 @@ class MarqueeTextView : MaterialTextView {
         running = false
         lastFrameNanos = 0L
         Choreographer.getInstance().removeFrameCallback(frameCallback)
+        removeCallbacks(holdWakeRunnable)
     }
 
     private fun doFrame(frameTimeNanos: Long) {
@@ -641,13 +707,18 @@ class MarqueeTextView : MaterialTextView {
                     }
                 }
             }
-            scrollTo(offsetPx.roundToInt(), 0)
-            invalidate()
+            // Redraw only when the drawn position actually
+            // moves; a frame that only counted down a hold (or
+            // advanced less than a pixel) must not redraw the
+            // same resting text.
+            val drawnOffsetPx = offsetPx.roundToInt()
+            if (drawnOffsetPx != scrollX) {
+                scrollTo(drawnOffsetPx, 0)
+                invalidate()
+            }
         }
         lastFrameNanos = frameTimeNanos
-        if (running) {
-            Choreographer.getInstance().postFrameCallback(frameCallback)
-        }
+        if (running) scheduleNext()
     }
 
     /**
