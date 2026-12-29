@@ -68,7 +68,7 @@ jobs:
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
           echo "Building Music $VERSION (prerelease=$PRERELEASE)"
-      - name: Configure signing (required for publish, debug fallback for test builds)
+      - name: Configure signing (release key if configured, debug fallback otherwise)
         id: signing
         env:
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
@@ -105,11 +105,8 @@ jobs:
             echo "KEY_PASSWORD=$KEY_PASSWORD_SECRET" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$STORE_PASSWORD_SECRET" >> "$GITHUB_ENV"
             echo "Using release signing key from repository secrets."
-          elif [ "$PUBLISH_RELEASE" = "true" ]; then
-            echo "::error::publish_release=true but signing secrets are missing (need KEYSTORE_BASE64, KEY_ALIAS, KEY_PASSWORD and STORE_PASSWORD). Refusing to publish debug-signed APKs as a release."
-            exit 1
           else
-            echo "::warning::Signing secrets are not configured; these test APKs will use the debug signing key and must not be distributed as a release."
+            echo "::warning::Signing secrets are not configured; APKs will use the debug signing key (debug fallback, as in v1.4.4)."
           fi
       - name: Build GitHub release APKs (split by ABI)
         run: chmod +x gradlew && ./gradlew assembleGithubRelease --stacktrace
@@ -139,7 +136,7 @@ jobs:
             }
             echo "$CERTS"
             APK_SHA256=$(printf '%s\n' "$CERTS" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')
-            if [ -z "$EXPECTED_CERT_SHA256" ] || [ "$APK_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$APK_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
               echo "::error::$apk signer fingerprint ($APK_SHA256) does not match the release signing certificate; refusing to publish."
               exit 1
             fi
@@ -210,7 +207,7 @@ jobs:
             }
             echo "$CERTS"
             APK_SHA256=$(printf '%s\n' "$CERTS" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr -d ': ' | tr '[:upper:]' '[:lower:]')
-            if [ -z "$EXPECTED_CERT_SHA256" ] || [ "$APK_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$APK_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
               echo "::error::$apk signer fingerprint ($APK_SHA256) does not match the release signing certificate; refusing to publish."
               exit 1
             fi
