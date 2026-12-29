@@ -26,6 +26,7 @@ import android.util.AttributeSet
 import android.view.Choreographer
 import android.view.View
 import com.google.android.material.textview.MaterialTextView
+import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
 /**
@@ -122,6 +123,20 @@ class MarqueeTextView : MaterialTextView {
      * Tracked here because View's getter for it is not public API.
      */
     private var aggregatedVisible: Boolean = false
+
+    /**
+     * Other marquee views (e.g. title and artist) whose scroll
+     * cycles this view waits for: after finishing its own cycle
+     * it holds at the start until the longest cycle in the group
+     * ends, so all of them restart together instead of the
+     * shorter text looping on its own.
+     */
+    private var syncGroup: List<WeakReference<MarqueeTextView>> = emptyList()
+
+    /** Links this view's scroll cycle to [others]; see [syncGroup]. */
+    fun syncMarqueeWith(vararg others: MarqueeTextView) {
+        syncGroup = others.filter { it !== this }.map { WeakReference(it) }
+    }
 
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         doFrame(frameTimeNanos)
@@ -338,7 +353,7 @@ class MarqueeTextView : MaterialTextView {
                         // offset is invisible; hold, then scroll.
                         dtMs -= remainingPx / speedPxPerMs
                         offsetPx = 0f
-                        holdRemainingMs = INITIAL_DELAY_MS
+                        holdRemainingMs = INITIAL_DELAY_MS + syncWaitMs()
                     }
                 }
             }
@@ -349,6 +364,31 @@ class MarqueeTextView : MaterialTextView {
         if (running) {
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }
+    }
+
+    /**
+     * Extra hold after this view's cycle ends so it restarts
+     * together with the longest cycle in its sync group.
+     * Zero when unlinked or when this is the longest text.
+     */
+    private fun syncWaitMs(): Float {
+        if (syncGroup.isEmpty() || cycleDistancePx <= 0f) return 0f
+        val speedPxPerMs = scrollSpeedPxPerSecond() / 1000f
+        if (speedPxPerMs <= 0f) return 0f
+        val ownCycleMs = INITIAL_DELAY_MS + cycleDistancePx / speedPxPerMs
+        var longestCycleMs = ownCycleMs
+        for (ref in syncGroup) {
+            val other = ref.get() ?: continue
+            if (!other.marqueeEnabled || !other.needsMarquee ||
+                other.cycleDistancePx <= 0f
+            ) {
+                continue
+            }
+            val otherCycleMs =
+                INITIAL_DELAY_MS + other.cycleDistancePx / speedPxPerMs
+            if (otherCycleMs > longestCycleMs) longestCycleMs = otherCycleMs
+        }
+        return longestCycleMs - ownCycleMs
     }
 
     private fun scrollSpeedPxPerSecond(): Float {
