@@ -23,9 +23,11 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.content.edit
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
 import com.mardous.booming.core.sort.PlaylistSortMode
@@ -39,6 +41,7 @@ import com.mardous.booming.ui.component.menu.onPlaylistsMenu
 import com.mardous.booming.ui.dialogs.playlists.CreatePlaylistDialog
 import com.mardous.booming.ui.dialogs.playlists.ImportPlaylistDialog
 import com.mardous.booming.ui.screen.library.ReloadType
+import com.mardous.booming.util.Preferences
 
 /**
  * @author Christians M. A. (mardous)
@@ -59,11 +62,80 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         get() = if (isGridMode) R.layout.item_playlist
         else R.layout.item_list
 
+
+    // Playlists-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var playlistsScrollingDown = false
+
+    private val playlistsScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                playlistsScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                playlistsScrollingDown = false
+            }
+        }
+    }
+
+    private val playlistsChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetPlaylistsItemAnimation(view)
+                    return
+                }
+                if (playlistsScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetPlaylistsItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetPlaylistsItemAnimation(view)
+            }
+        }
+
+    private fun resetPlaylistsItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        recyclerView.addOnScrollListener(playlistsScrollListener)
+        recyclerView.addOnChildAttachStateChangeListener(playlistsChildAttachListener)
         libraryViewModel.getPlaylists().observe(viewLifecycleOwner) { playlists ->
             adapter?.dataSet = playlists
         }
+    }
+
+    override fun onDestroyView() {
+        recyclerView.removeOnScrollListener(playlistsScrollListener)
+        recyclerView.removeOnChildAttachStateChangeListener(playlistsChildAttachListener)
+        playlistsScrollingDown = false
+        super.onDestroyView()
     }
 
     override fun onResume() {

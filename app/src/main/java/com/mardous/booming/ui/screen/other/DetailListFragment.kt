@@ -22,12 +22,14 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import com.mardous.booming.R
 import com.mardous.booming.data.mapper.lastAddedSearchFilter
@@ -72,6 +74,124 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
 
     private var songList: List<Song> = arrayListOf()
 
+    // History-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var historyScrollingDown = false
+
+    private val historyScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                historyScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                historyScrollingDown = false
+            }
+        }
+    }
+
+    private val historyChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetHistoryItemAnimation(view)
+                    return
+                }
+                if (historyScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetHistoryItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetHistoryItemAnimation(view)
+            }
+        }
+
+    private fun resetHistoryItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
+    // Rediscover-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var rediscoverScrollingDown = false
+
+    private val rediscoverScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                rediscoverScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                rediscoverScrollingDown = false
+            }
+        }
+    }
+
+    private val rediscoverChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetRediscoverItemAnimation(view)
+                    return
+                }
+                if (rediscoverScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetRediscoverItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetRediscoverItemAnimation(view)
+            }
+        }
+
+    private fun resetRediscoverItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         contentType = args.type
@@ -81,6 +201,15 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
 
         mainActivity.setSupportActionBar(binding.toolbar)
         binding.progressIndicator.hide()
+
+        if (contentType == ContentType.History) {
+            binding.recyclerView.addOnScrollListener(historyScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(historyChildAttachListener)
+        }
+        if (contentType == ContentType.NotRecentlyPlayed) {
+            binding.recyclerView.addOnScrollListener(rediscoverScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(rediscoverChildAttachListener)
+        }
 
         setupButtons()
         loadContent()
@@ -274,6 +403,12 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(historyScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
+        historyScrollingDown = false
+        binding.recyclerView.removeOnScrollListener(rediscoverScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(rediscoverChildAttachListener)
+        rediscoverScrollingDown = false
         super.onDestroyView()
         _binding = null
     }
