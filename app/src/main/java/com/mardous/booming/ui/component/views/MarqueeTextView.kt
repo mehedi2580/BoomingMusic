@@ -24,6 +24,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Choreographer
+import android.view.Gravity
 import android.view.View
 import com.google.android.material.textview.MaterialTextView
 import java.lang.ref.WeakReference
@@ -74,6 +75,16 @@ class MarqueeTextView : MaterialTextView {
 
     /** False until [init] has run; guards virtual calls from super. */
     private var initialized: Boolean = false
+
+    /**
+     * Horizontal gravity/alignment from the layout (centered in
+     * the main player). Restored whenever the text fits or the
+     * marquee is off; see [applyAlignmentForMarquee].
+     */
+    private val originalHorizontalGravity: Int =
+        gravity and (Gravity.HORIZONTAL_GRAVITY_MASK or
+            Gravity.RELATIVE_LAYOUT_DIRECTION)
+    private val originalTextAlignment: Int = textAlignment
 
     /**
      * Whether the marquee may scroll. When false the text stays
@@ -280,6 +291,7 @@ class MarqueeTextView : MaterialTextView {
         ) {
             needsMarquee = false
             cycleDistancePx = 0f
+            applyAlignmentForMarquee()
             return
         }
         val textWidth = paint.measureText(currentText)
@@ -293,6 +305,36 @@ class MarqueeTextView : MaterialTextView {
         }
         if (cycleDistancePx > 0f && offsetPx >= cycleDistancePx) {
             offsetPx %= cycleDistancePx
+        }
+        applyAlignmentForMarquee()
+    }
+
+    /**
+     * While scrolling, the text must start at the start edge:
+     * with centered gravity a horizontally scrolling TextView
+     * lays its line out at a huge width and centers that, which
+     * pushes long text completely off-screen (the main player
+     * title/artist disappeared). Short or non-scrolling text
+     * keeps the layout's original (centered) alignment.
+     */
+    private fun applyAlignmentForMarquee() {
+        if (!initialized) return
+        val horizontal = if (needsMarquee) {
+            Gravity.START
+        } else {
+            originalHorizontalGravity
+        }
+        val targetGravity = (gravity and
+            (Gravity.HORIZONTAL_GRAVITY_MASK or
+                Gravity.RELATIVE_LAYOUT_DIRECTION).inv()) or horizontal
+        if (gravity != targetGravity) gravity = targetGravity
+        val targetAlignment = if (needsMarquee) {
+            View.TEXT_ALIGNMENT_VIEW_START
+        } else {
+            originalTextAlignment
+        }
+        if (textAlignment != targetAlignment) {
+            textAlignment = targetAlignment
         }
     }
 
