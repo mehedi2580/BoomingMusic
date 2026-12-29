@@ -896,6 +896,10 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private fun applyMiniScrollingText() {
         val currentBinding = _binding ?: return
         val enabled = Preferences.miniPlayerScrollingText
+        // Title and artist restart together: the shorter text
+        // waits at the start until the longer one finishes.
+        currentBinding.songTitle.syncMarqueeWith(currentBinding.songArtist)
+        currentBinding.songArtist.syncMarqueeWith(currentBinding.songTitle)
         currentBinding.songTitle.marqueeEnabled = enabled
         currentBinding.songArtist.marqueeEnabled = enabled
     }

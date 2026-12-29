@@ -91,6 +91,7 @@ import com.mardous.booming.extensions.resources.applyColor
 import com.mardous.booming.extensions.resources.backgroundColor
 import com.mardous.booming.extensions.resources.inflateMenu
 import com.mardous.booming.extensions.resources.setMarquee
+import com.mardous.booming.ui.component.views.MarqueeTextView
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.extensions.whichFragment
 import com.mardous.booming.ui.component.views.MusicSlider
@@ -2118,8 +2119,21 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     }
 
     fun setMarquee(vararg textView: TextView?, marquee: Boolean) {
-        val scrollingTextEnabled = Preferences.enableScrollingText
-        textView.forEach { it?.setMarquee(marquee && scrollingTextEnabled) }
+        val enabled = marquee && Preferences.enableScrollingText
+        // Title, artist and info restart together: the shorter
+        // text waits at the start until the longest one finishes.
+        val marqueeViews = textView.filterIsInstance<MarqueeTextView>()
+        marqueeViews.forEach {
+            it.syncMarqueeWith(*marqueeViews.toTypedArray())
+        }
+        textView.forEach { view ->
+            if (view is MarqueeTextView) {
+                view.marqueeEnabled = enabled
+                view.isSelected = enabled
+            } else {
+                view?.setMarquee(enabled)
+            }
+        }
     }
 
     fun MaterialButton.setIsFavorite(isFavorite: Boolean, withAnimation: Boolean) {
