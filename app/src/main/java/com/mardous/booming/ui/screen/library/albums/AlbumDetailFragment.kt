@@ -126,6 +126,9 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
     // Fast fling: skip entrance animations so many rows
     // animating at once cannot jank the scroll.
     private var albumDetailFastScrolling = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val albumDetailPendingEntranceViews = mutableListOf<View>()
 
     private val albumDetailScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -140,10 +143,15 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
                     }
                 }
             }
+            flushAlbumDetailPendingEntrances()
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in albumDetailPendingEntranceViews.toList()) {
+                    resetAlbumDetailItemAnimation(view)
+                }
+                albumDetailPendingEntranceViews.clear()
                 albumDetailScrollingDown = false
                 albumDetailFastScrolling = false
             }
@@ -158,30 +166,61 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
                     resetAlbumDetailItemAnimation(view)
                     return
                 }
-                if (albumDetailScrollingDown && !albumDetailFastScrolling &&
-                        Preferences.songListAnimation) {
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
                     view.animate().cancel()
                     view.alpha = 0f
-                    view.translationY = 24f * view.resources.displayMetrics.density
-                    view.scaleX = 0.96f
-                    view.scaleY = 0.96f
-                    view.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(260)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
+                    if (view !in albumDetailPendingEntranceViews) {
+                        albumDetailPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (albumDetailPendingEntranceViews.remove(view)) {
+                            evaluateAlbumDetailEntrance(view)
+                        }
+                    }
                 } else {
-                    resetAlbumDetailItemAnimation(view)
+                    evaluateAlbumDetailEntrance(view)
                 }
             }
 
             override fun onChildViewDetachedFromWindow(view: View) {
+                albumDetailPendingEntranceViews.remove(view)
                 resetAlbumDetailItemAnimation(view)
             }
         }
+
+    private fun evaluateAlbumDetailEntrance(view: View) {
+        if (albumDetailScrollingDown && !albumDetailFastScrolling && Preferences.songListAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 24f * view.resources.displayMetrics.density
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetAlbumDetailItemAnimation(view)
+        }
+    }
+
+    private fun flushAlbumDetailPendingEntrances() {
+        if (albumDetailPendingEntranceViews.isEmpty()) return
+        val pending = albumDetailPendingEntranceViews.toList()
+        albumDetailPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateAlbumDetailEntrance(view)
+        }
+    }
 
     private fun resetAlbumDetailItemAnimation(view: View) {
         view.animate().cancel()
@@ -480,6 +519,10 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         binding.recyclerView.removeOnChildAttachStateChangeListener(albumDetailChildAttachListener)
         albumDetailScrollingDown = false
         albumDetailFastScrolling = false
+        for (view in albumDetailPendingEntranceViews) {
+            resetAlbumDetailItemAnimation(view)
+        }
+        albumDetailPendingEntranceViews.clear()
         binding.recyclerView.layoutManager = null
         binding.recyclerView.adapter = null
         super.onDestroyView()

@@ -70,6 +70,9 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
     // Fast fling: skip entrance animations so many rows
     // animating at once cannot jank the scroll.
     private var playlistsFastScrolling = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val playlistsPendingEntranceViews = mutableListOf<View>()
 
     private val playlistsScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -84,10 +87,15 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
                     }
                 }
             }
+            flushPlaylistsPendingEntrances()
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in playlistsPendingEntranceViews.toList()) {
+                    resetPlaylistsItemAnimation(view)
+                }
+                playlistsPendingEntranceViews.clear()
                 playlistsScrollingDown = false
                 playlistsFastScrolling = false
             }
@@ -102,30 +110,61 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
                     resetPlaylistsItemAnimation(view)
                     return
                 }
-                if (playlistsScrollingDown && !playlistsFastScrolling &&
-                        Preferences.songListAnimation) {
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
                     view.animate().cancel()
                     view.alpha = 0f
-                    view.translationY = 24f * view.resources.displayMetrics.density
-                    view.scaleX = 0.96f
-                    view.scaleY = 0.96f
-                    view.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(260)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
+                    if (view !in playlistsPendingEntranceViews) {
+                        playlistsPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (playlistsPendingEntranceViews.remove(view)) {
+                            evaluatePlaylistsEntrance(view)
+                        }
+                    }
                 } else {
-                    resetPlaylistsItemAnimation(view)
+                    evaluatePlaylistsEntrance(view)
                 }
             }
 
             override fun onChildViewDetachedFromWindow(view: View) {
+                playlistsPendingEntranceViews.remove(view)
                 resetPlaylistsItemAnimation(view)
             }
         }
+
+    private fun evaluatePlaylistsEntrance(view: View) {
+        if (playlistsScrollingDown && !playlistsFastScrolling && Preferences.songListAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 24f * view.resources.displayMetrics.density
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetPlaylistsItemAnimation(view)
+        }
+    }
+
+    private fun flushPlaylistsPendingEntrances() {
+        if (playlistsPendingEntranceViews.isEmpty()) return
+        val pending = playlistsPendingEntranceViews.toList()
+        playlistsPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluatePlaylistsEntrance(view)
+        }
+    }
 
     private fun resetPlaylistsItemAnimation(view: View) {
         view.animate().cancel()
@@ -149,6 +188,10 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         recyclerView.removeOnChildAttachStateChangeListener(playlistsChildAttachListener)
         playlistsScrollingDown = false
         playlistsFastScrolling = false
+        for (view in playlistsPendingEntranceViews) {
+            resetPlaylistsItemAnimation(view)
+        }
+        playlistsPendingEntranceViews.clear()
         super.onDestroyView()
     }
 

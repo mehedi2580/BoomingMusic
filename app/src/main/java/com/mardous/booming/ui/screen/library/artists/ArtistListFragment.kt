@@ -57,6 +57,9 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
     // Fast fling: skip entrance animations so many rows
     // animating at once cannot jank the scroll.
     private var artistsFastScrolling = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val artistsPendingEntranceViews = mutableListOf<View>()
 
     private val artistsScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -71,10 +74,15 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
                     }
                 }
             }
+            flushArtistsPendingEntrances()
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in artistsPendingEntranceViews.toList()) {
+                    resetArtistsItemAnimation(view)
+                }
+                artistsPendingEntranceViews.clear()
                 artistsScrollingDown = false
                 artistsFastScrolling = false
             }
@@ -89,30 +97,61 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
                     resetArtistsItemAnimation(view)
                     return
                 }
-                if (artistsScrollingDown && !artistsFastScrolling &&
-                        Preferences.songListAnimation) {
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
                     view.animate().cancel()
                     view.alpha = 0f
-                    view.translationY = 24f * view.resources.displayMetrics.density
-                    view.scaleX = 0.96f
-                    view.scaleY = 0.96f
-                    view.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(260)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
+                    if (view !in artistsPendingEntranceViews) {
+                        artistsPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (artistsPendingEntranceViews.remove(view)) {
+                            evaluateArtistsEntrance(view)
+                        }
+                    }
                 } else {
-                    resetArtistsItemAnimation(view)
+                    evaluateArtistsEntrance(view)
                 }
             }
 
             override fun onChildViewDetachedFromWindow(view: View) {
+                artistsPendingEntranceViews.remove(view)
                 resetArtistsItemAnimation(view)
             }
         }
+
+    private fun evaluateArtistsEntrance(view: View) {
+        if (artistsScrollingDown && !artistsFastScrolling && Preferences.songListAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 24f * view.resources.displayMetrics.density
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetArtistsItemAnimation(view)
+        }
+    }
+
+    private fun flushArtistsPendingEntrances() {
+        if (artistsPendingEntranceViews.isEmpty()) return
+        val pending = artistsPendingEntranceViews.toList()
+        artistsPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateArtistsEntrance(view)
+        }
+    }
 
     private fun resetArtistsItemAnimation(view: View) {
         view.animate().cancel()
@@ -229,6 +268,10 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
         recyclerView.removeOnChildAttachStateChangeListener(artistsChildAttachListener)
         artistsScrollingDown = false
         artistsFastScrolling = false
+        for (view in artistsPendingEntranceViews) {
+            resetArtistsItemAnimation(view)
+        }
+        artistsPendingEntranceViews.clear()
         super.onDestroyView()
     }
 

@@ -109,6 +109,9 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
     // Fast fling: skip entrance animations so many rows
     // animating at once cannot jank the scroll.
     private var searchFastScrolling = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val searchPendingEntranceViews = mutableListOf<View>()
 
     private val searchScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -123,10 +126,15 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
                     }
                 }
             }
+            flushSearchPendingEntrances()
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in searchPendingEntranceViews.toList()) {
+                    resetSearchItemAnimation(view)
+                }
+                searchPendingEntranceViews.clear()
                 searchScrollingDown = false
                 searchFastScrolling = false
             }
@@ -141,30 +149,61 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
                     resetSearchItemAnimation(view)
                     return
                 }
-                if (searchScrollingDown && !searchFastScrolling &&
-                        Preferences.songListAnimation) {
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
                     view.animate().cancel()
                     view.alpha = 0f
-                    view.translationY = 24f * view.resources.displayMetrics.density
-                    view.scaleX = 0.96f
-                    view.scaleY = 0.96f
-                    view.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(260)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
+                    if (view !in searchPendingEntranceViews) {
+                        searchPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (searchPendingEntranceViews.remove(view)) {
+                            evaluateSearchEntrance(view)
+                        }
+                    }
                 } else {
-                    resetSearchItemAnimation(view)
+                    evaluateSearchEntrance(view)
                 }
             }
 
             override fun onChildViewDetachedFromWindow(view: View) {
+                searchPendingEntranceViews.remove(view)
                 resetSearchItemAnimation(view)
             }
         }
+
+    private fun evaluateSearchEntrance(view: View) {
+        if (searchScrollingDown && !searchFastScrolling && Preferences.songListAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 24f * view.resources.displayMetrics.density
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetSearchItemAnimation(view)
+        }
+    }
+
+    private fun flushSearchPendingEntrances() {
+        if (searchPendingEntranceViews.isEmpty()) return
+        val pending = searchPendingEntranceViews.toList()
+        searchPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateSearchEntrance(view)
+        }
+    }
 
     private fun resetSearchItemAnimation(view: View) {
         view.animate().cancel()
@@ -439,6 +478,10 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         binding.recyclerView.removeOnChildAttachStateChangeListener(searchChildAttachListener)
         searchScrollingDown = false
         searchFastScrolling = false
+        for (view in searchPendingEntranceViews) {
+            resetSearchItemAnimation(view)
+        }
+        searchPendingEntranceViews.clear()
         hideSoftKeyboard()
         super.onDestroyView()
         searchAdapter.unregisterAdapterDataObserver(adapterDataObserver)

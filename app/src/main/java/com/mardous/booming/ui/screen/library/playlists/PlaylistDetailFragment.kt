@@ -107,6 +107,9 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
     // Fast fling: skip entrance animations so many rows
     // animating at once cannot jank the scroll.
     private var playlistDetailFastScrolling = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val playlistDetailPendingEntranceViews = mutableListOf<View>()
 
     private val playlistDetailScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -121,10 +124,15 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
                     }
                 }
             }
+            flushPlaylistDetailPendingEntrances()
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in playlistDetailPendingEntranceViews.toList()) {
+                    resetPlaylistDetailItemAnimation(view)
+                }
+                playlistDetailPendingEntranceViews.clear()
                 playlistDetailScrollingDown = false
                 playlistDetailFastScrolling = false
             }
@@ -139,30 +147,61 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
                     resetPlaylistDetailItemAnimation(view)
                     return
                 }
-                if (playlistDetailScrollingDown && !playlistDetailFastScrolling &&
-                        Preferences.songListAnimation) {
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
                     view.animate().cancel()
                     view.alpha = 0f
-                    view.translationY = 24f * view.resources.displayMetrics.density
-                    view.scaleX = 0.96f
-                    view.scaleY = 0.96f
-                    view.animate()
-                        .alpha(1f)
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(260)
-                        .setInterpolator(DecelerateInterpolator())
-                        .start()
+                    if (view !in playlistDetailPendingEntranceViews) {
+                        playlistDetailPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (playlistDetailPendingEntranceViews.remove(view)) {
+                            evaluatePlaylistDetailEntrance(view)
+                        }
+                    }
                 } else {
-                    resetPlaylistDetailItemAnimation(view)
+                    evaluatePlaylistDetailEntrance(view)
                 }
             }
 
             override fun onChildViewDetachedFromWindow(view: View) {
+                playlistDetailPendingEntranceViews.remove(view)
                 resetPlaylistDetailItemAnimation(view)
             }
         }
+
+    private fun evaluatePlaylistDetailEntrance(view: View) {
+        if (playlistDetailScrollingDown && !playlistDetailFastScrolling && Preferences.songListAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 24f * view.resources.displayMetrics.density
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetPlaylistDetailItemAnimation(view)
+        }
+    }
+
+    private fun flushPlaylistDetailPendingEntrances() {
+        if (playlistDetailPendingEntranceViews.isEmpty()) return
+        val pending = playlistDetailPendingEntranceViews.toList()
+        playlistDetailPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluatePlaylistDetailEntrance(view)
+        }
+    }
 
     private fun resetPlaylistDetailItemAnimation(view: View) {
         view.animate().cancel()
@@ -360,6 +399,10 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         binding.recyclerView.removeOnChildAttachStateChangeListener(playlistDetailChildAttachListener)
         playlistDetailScrollingDown = false
         playlistDetailFastScrolling = false
+        for (view in playlistDetailPendingEntranceViews) {
+            resetPlaylistDetailItemAnimation(view)
+        }
+        playlistDetailPendingEntranceViews.clear()
         playlistSongAdapter?.unregisterAdapterDataObserver(adapterDataObserver)
 
         recyclerViewDragDropManager?.release()
