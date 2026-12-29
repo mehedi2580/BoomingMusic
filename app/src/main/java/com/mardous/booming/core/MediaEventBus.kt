@@ -18,6 +18,7 @@
 package com.mardous.booming.core
 
 import com.mardous.booming.core.model.MediaEvent
+import com.mardous.booming.data.model.Song
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +61,54 @@ class MediaEventBus {
     val coverArtChange = _coverArtChange.asStateFlow()
 
     /**
+     * Songs currently visible (plus a few neighbours) in the
+     * foreground list, published by each list's own visible-row
+     * precompute batch. The Mini Player collects this and
+     * precomputes its own exact title/control colors for those
+     * songs in its own cache, so tapping a visible song paints
+     * the real music color immediately instead of the pending
+     * default while the scheme generates. State, not an event:
+     * a recreated Mini Player replays the visible batches.
+     * Each screen keeps its own batch: publishing from one
+     * screen must not erase another screen's batch, or
+     * returning to that screen and tapping before it
+     * republishes would lose the instant color. The Mini
+     * cache itself is LRU-capped, so scrolled-away songs
+     * age out there.
+     */
+    private val _visibleSongsForMiniPlayer =
+        MutableStateFlow<Map<VisibleSongsScreen, List<Song>>>(
+            emptyMap()
+        )
+    val visibleSongsForMiniPlayer =
+        _visibleSongsForMiniPlayer.asStateFlow()
+
+    fun postVisibleSongsForMiniPlayer(
+        screen: VisibleSongsScreen,
+        songs: List<Song>
+    ) {
+        _visibleSongsForMiniPlayer.update { batches ->
+            batches + (screen to songs)
+        }
+    }
+
+    // A screen that goes away drops its batch, so stale
+    // rows do not keep Mini precompute (and its retained
+    // cache entries) alive for a list nobody can tap.
+    // Returning republishes the visible batch.
+    fun clearVisibleSongsForMiniPlayer(
+        screen: VisibleSongsScreen
+    ) {
+        _visibleSongsForMiniPlayer.update { batches ->
+            batches - screen
+        }
+    }
+
+    enum class VisibleSongsScreen {
+        Songs, Search, Files, Queue, Home
+    }
+
+    /**
      * Posts a new [MediaEvent] to the bus.
      *
      * @param event The event to broadcast.
@@ -69,6 +118,10 @@ class MediaEventBus {
     }
 
     fun postCoverArtChanged(songIds: Set<Long>, albumIds: Set<Long>) {
+        // Persisted-color invalidation already ran before
+        // the cover write, volume-aware, in the tag editor;
+        // repeating it here with ids alone could delete a
+        // same-id record from another volume.
         _coverArtChange.update { history ->
             val change = CoverArtChange(
                 version = (history.lastOrNull()?.version ?: 0L) + 1L,

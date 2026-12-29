@@ -1,4 +1,4 @@
-Booming Music to nowoczesny i wydajny odtwarzacz lokalnych plików na Androida, zaprojektowany z myślą o płynnym działaniu, szerokiej personalizacji i atrakcyjnym wyglądzie. Zbudowany w stylu Material You i oparty na Media3, łączy prostotę z zaawansowanymi funkcjami odtwarzania.
+Music to nowoczesny i wydajny odtwarzacz lokalnych plików na Androida, zaprojektowany z myślą o płynnym działaniu, szerokiej personalizacji i atrakcyjnym wyglądzie. Zbudowany w stylu Material You i oparty na Media3, łączy prostotę z zaawansowanymi funkcjami odtwarzania.
 
 Słuchaj ulubionych utworów z tekstami piosenek synchronizowanymi słowo po słowie, obsługą tłumaczeń tekstów (TTML/LRC) i dopracowanym ekranem „Teraz odtwarzane” z bogatą oprawą wizualną, płynnymi przejściami i rozbudowanymi opcjami personalizacji.
 

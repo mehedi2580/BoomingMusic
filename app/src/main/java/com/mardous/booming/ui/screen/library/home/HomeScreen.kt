@@ -60,7 +60,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.preference.PreferenceManager
 import coil3.SingletonImageLoader
@@ -78,6 +77,7 @@ import com.mardous.booming.data.model.ContentType
 import com.mardous.booming.data.model.Song
 import com.mardous.booming.data.model.Suggestion
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.systemContrast
 import com.mardous.booming.extensions.observeKeyAsState
 import com.mardous.booming.ui.component.compose.BoomingMusicTopAppBar
 import com.mardous.booming.ui.component.compose.EmptyView
@@ -190,19 +190,10 @@ fun HomeScreen(
     val preferredMode = remember(preferenceChangeVersion, nowPlayingStyle) {
         Preferences.getNowPlayingColorSchemeMode(nowPlayingStyle)
     }
-    // Song-row titles sit on a surfaceContainerLow card, so
-    // they adjust against that exact card color (the same
-    // tone the lists/Mini Player check against). Album names
-    // sit on the cover's black gradient, so they adjust
-    // against the gradient's worst case instead: the
-    // card-adjusted color is darkened in light mode and
-    // would be unreadable there.
+    // Backgrounds kept in cache keys so colors are not
+    // reused across surface/theme changes. Title colors
+    // themselves stay exact, with no contrast adjustment.
     val cardBackground = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
-    // Album gradient at the title's position (the gradient
-    // only reaches 80% black at the card's bottom edge, the
-    // title sits above it) over a white cover: adjusting
-    // against pure black left the title weak over bright
-    // covers.
     val albumBackground = 0xFF666666.toInt()
     // Retained outside the composition (see the store at
     // the bottom of this file): leaving and returning to
@@ -283,10 +274,13 @@ fun HomeScreen(
         background = cardBackground,
         rawDateModified = currentSong.rawDateModified,
         isNightMode = isNightMode,
+        systemContrast = context.systemContrast,
+        volumeName = currentSong.volumeName,
         // MediaStore ids can collide across volumes; the
         // file path keeps another volume's same-id song
         // from hitting this color.
-        identity = currentSong.data
+        identity = currentSong.data,
+        albumId = currentSong.albumId
     )
     // Keyed by album, not song: any track of the album keeps
     // the album name colored, and the precomputed color comes
@@ -301,6 +295,8 @@ fun HomeScreen(
         background = albumBackground,
         rawDateModified = 0L,
         isNightMode = isNightMode,
+        systemContrast = context.systemContrast,
+        volumeName = currentSong.volumeName,
         // Album identity is the volume the computing
         // track lives on (same album id, other volume =
         // different album).
@@ -332,16 +328,31 @@ fun HomeScreen(
             preferredMode == PlayerColorScheme.Mode.VibrantColor ||
             preferredMode ==
             PlayerColorScheme.Mode.VibrantColorEnhanced)
+    remember(
+        songCacheKey, albumCacheKey, currentSong.albumId,
+        currentSong.volumeName, nowPlayingStyle,
+        context.systemContrast
+    ) {
+        if (hasCurrentSong) {
+            restorePersistedHomeTitleColors(
+                context, currentSong, songCacheKey,
+                albumCacheKey, preferredMode,
+                cardBackground, albumBackground,
+                highlightColorCache
+            )
+        }
+        true
+    }
     val resolvedSongColor = if (hasCurrentSong && !schemeIsStale) {
         resolveHomeHighlightColor(
-            colorScheme, currentSong.id, preferredMode, cardBackground
+            colorScheme, currentSong, preferredMode, cardBackground
         )
     } else {
         null
     }
     val resolvedAlbumColor = if (hasCurrentSong && !schemeIsStale) {
         resolveHomeHighlightColor(
-            colorScheme, currentSong.id, preferredMode, albumBackground
+            colorScheme, currentSong, preferredMode, albumBackground
         )
     } else {
         null
@@ -350,7 +361,10 @@ fun HomeScreen(
         songCacheKey, albumCacheKey, resolvedSongColor, resolvedAlbumColor
     ) {
         if (colorScheme.mode == preferredMode &&
-            colorScheme.songId == currentSong.id
+            colorScheme.songId == currentSong.id &&
+            colorScheme.songDataPath == currentSong.data &&
+            colorScheme.songVolumeName ==
+            currentSong.volumeName
         ) {
             val protectedKeys = setOf(songCacheKey, albumCacheKey)
             resolvedSongColor?.let {
@@ -361,6 +375,15 @@ fun HomeScreen(
             resolvedAlbumColor?.let {
                 storeHomeHighlightColor(
                     highlightColorCache, albumCacheKey, it, protectedKeys
+                )
+            }
+            if (resolvedSongColor != null &&
+                resolvedAlbumColor != null
+            ) {
+                savePersistedHomeTitleColors(
+                    context, currentSong, preferredMode,
+                    cardBackground, albumBackground,
+                    resolvedSongColor, resolvedAlbumColor
                 )
             }
         }
@@ -429,6 +452,7 @@ fun HomeScreen(
         cacheKey: HomeHighlightCacheKey,
         priority: Boolean = false
     ) {
+        val coverEpoch = Preferences.coverColorEpoch
         if (song.id == -1L) {
             return
         }
@@ -546,6 +570,13 @@ fun HomeScreen(
                 // (stale mode/suggestions, or Home left): do
                 // not cache or repaint from a superseded job.
                 ensureActive()
+                if (Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
+                    return@launch
+                }
                 if (color != null) {
                     storeHomeHighlightColor(
                         highlightColorCache, cacheKey, color,
@@ -556,6 +587,25 @@ fun HomeScreen(
                     if (cacheKey == latestSongCacheKey ||
                         cacheKey == latestAlbumCacheKey
                     ) {
+                        val songColor = homeHighlightColorFromCache(
+                            highlightColorCache, latestSongCacheKey
+                        )
+                        val albumColor =
+                            homeHighlightColorFromCache(
+                                highlightColorCache,
+                                latestAlbumCacheKey
+                            )
+                        if (songColor != null &&
+                            albumColor != null
+                        ) {
+                            savePersistedHomeTitleColors(
+                                context, latestCurrentSong,
+                                latestPreferredMode,
+                                latestCardBackground,
+                                albumBackground,
+                                songColor, albumColor, coverEpoch
+                            )
+                        }
                         highlightCacheVersion++
                     }
                 }
@@ -642,7 +692,7 @@ fun HomeScreen(
         // jobs right away, before launching the current
         // song/album below, so the new mode's on-screen
         // color is not stuck behind the stale queue. Album
-        // colors adjust against a constant, so only song-row
+        // colors use a constant background key, so only song-row
         // jobs go stale on a card-background change.
         cancelStaleHomePrecomputeJobs { key ->
             key.mode != preferredMode ||
@@ -665,8 +715,10 @@ fun HomeScreen(
     // screen on purpose, same
     // as each list adapter keeps its own.
     val suggestions = (uiState as? HomeUiState.Success)?.suggestions.orEmpty()
+    val homeSystemContrast = context.systemContrast
     LaunchedEffect(
-        suggestions, preferredMode, cardBackground, isLandscape, isNightMode
+        suggestions, preferredMode, cardBackground, isLandscape,
+        isNightMode, homeSystemContrast
     ) {
         // Other modes paint exact blue as their final color,
         // so there is nothing to precompute for them.
@@ -725,6 +777,8 @@ fun HomeScreen(
                                 background = albumBackground,
                                 rawDateModified = 0L,
                                 isNightMode = isNightMode,
+                                systemContrast = context.systemContrast,
+                                volumeName = firstSong.volumeName,
                                 identity = firstSong.volumeName.orEmpty()
                             )
                         )
@@ -741,7 +795,10 @@ fun HomeScreen(
                                 background = cardBackground,
                                 rawDateModified = song.rawDateModified,
                                 isNightMode = isNightMode,
-                                identity = song.data
+                                systemContrast = context.systemContrast,
+                                volumeName = song.volumeName,
+                                identity = song.data,
+                                albumId = song.albumId
                             )
                         )
                     }
@@ -761,6 +818,8 @@ fun HomeScreen(
                                     background = cardBackground,
                                     rawDateModified = song.rawDateModified,
                                     isNightMode = isNightMode,
+                                    systemContrast = context.systemContrast,
+                                    volumeName = song.volumeName,
                                     identity = song.data
                                 )
                             )
@@ -793,6 +852,23 @@ fun HomeScreen(
             }
         }
         val distinctTargets = targets.distinctBy { it.second }
+        // Visible-first Home items for the Mini Player's own
+        // instant-color precompute (see MediaEventBus).
+        // Publish past the first screenful too: scrolling
+        // Home brings later suggestion songs into view, and
+        // tapping one must paint instantly like the first
+        // items. Capped at the Mini cache's 128-entry LRU
+        // size so a long suggestion tail cannot flood it;
+        // the interleaved order keeps visible items first.
+        // Home's own title-color precompute below already
+        // covers every distinct target in its separate
+        // cache, so title text past item 32 is instant too.
+        mediaEventBus.postVisibleSongsForMiniPlayer(
+            MediaEventBus.VisibleSongsScreen.Home,
+            distinctTargets.map { it.first }
+                .distinctBy { Triple(it.id, it.data, it.volumeName) }
+                .take(128)
+        )
         // Cancel jobs this batch supersedes (suggestions
         // or orientation changed) instead of letting them
         // run ahead of this batch in the semaphore queue.
@@ -819,6 +895,13 @@ fun HomeScreen(
     // retained store, so an edit made while Home is away
     // is handled on return and handled edits are not
     // replayed on re-entry.
+    DisposableEffect(mediaEventBus) {
+        onDispose {
+            mediaEventBus.clearVisibleSongsForMiniPlayer(
+                MediaEventBus.VisibleSongsScreen.Home
+            )
+        }
+    }
     val latestSuggestions by rememberUpdatedState(suggestions)
     LaunchedEffect(mediaEventBus) {
         mediaEventBus.coverArtChange.collect { history ->
@@ -848,6 +931,9 @@ fun HomeScreen(
                 .flatMap { it.songIds }.toSet()
             val affectedAlbumIds = unseen
                 .flatMap { it.albumIds }.toSet()
+            clearPersistedHomeTitleColorsForCoverEdit(
+                affectedSongIds, affectedAlbumIds
+            )
             if (affectedSongIds.isEmpty() &&
                 affectedAlbumIds.isEmpty()
             ) {
@@ -857,7 +943,9 @@ fun HomeScreen(
                 return if (key.isAlbum) {
                     key.id in affectedAlbumIds
                 } else {
-                    key.id in affectedSongIds
+                    key.id in affectedSongIds ||
+                        (key.albumId != -1L &&
+                            key.albumId in affectedAlbumIds)
                 }
             }
             highlightColorCache.keys.filter { isAffected(it) }
@@ -928,6 +1016,8 @@ fun HomeScreen(
                                     background = albumBackground,
                                     rawDateModified = 0L,
                                     isNightMode = latestIsNightMode,
+                                    systemContrast = context.systemContrast,
+                                    volumeName = firstSong.volumeName,
                                     identity = firstSong.volumeName
                                         .orEmpty()
                                 )
@@ -950,7 +1040,10 @@ fun HomeScreen(
                                     rawDateModified =
                                         item.rawDateModified,
                                     isNightMode = latestIsNightMode,
-                                    identity = item.data
+                                    systemContrast = context.systemContrast,
+                                    volumeName = item.volumeName,
+                                    identity = item.data,
+                                        albumId = item.albumId
                                 )
                             )
                         }
@@ -975,7 +1068,11 @@ fun HomeScreen(
                                             item.rawDateModified,
                                         isNightMode =
                                             latestIsNightMode,
-                                        identity = item.data
+                                        systemContrast =
+                                            context.systemContrast,
+                                        volumeName = item.volumeName,
+                                        identity = item.data,
+                                        albumId = item.albumId
                                     )
                                 )
                             }
@@ -1007,10 +1104,6 @@ fun HomeScreen(
                 title = {
                     Text(
                         text = buildAnnotatedString {
-                            withStyle(
-                                style = SpanStyle(color = MaterialTheme.colorScheme.onSurface)
-                            ) { append("Booming") }
-                            append(" ")
                             withStyle(
                                 style = SpanStyle(
                                     color = MaterialTheme.colorScheme.primary,
@@ -1137,11 +1230,17 @@ private data class HomeHighlightCacheKey(
     val background: Int,
     val rawDateModified: Long,
     val isNightMode: Boolean,
+    val systemContrast: Float,
+    val volumeName: String?,
     // Identity beyond the id, which can collide across
     // volumes: song entries carry the song's data (file
     // path), album entries the computing track's
     // volumeName (or empty when unknown).
-    val identity: String
+    val identity: String,
+    // Song entries: owning album, so a cover edit evicts
+    // cached album mates and an album move cannot reuse
+    // the old album's color. Album entries keep -1.
+    val albumId: Long = -1L
 )
 
 // Home's retained highlight-color cache, kept in this
@@ -1214,9 +1313,241 @@ private fun storeHomeHighlightColor(
  * the default color until it arrives, never the previous song's
  * color.
  */
+
+// Home own persisted last-song title colors (song row
+// + album name): restored before first paint on
+// reopen for the same file identity, cover version
+// (dateModified + album), color mode, style,
+// backgrounds, night mode and system contrast. Any
+// mismatch or cover edit deletes it, so no
+// stale/default flash.
+private const val HOME_PERSISTED_COLOR_KEY =
+    "home_last_song_title_colors"
+
+private fun homePersistedField(value: String): String =
+    android.util.Base64.encodeToString(
+        value.toByteArray(Charsets.UTF_8),
+        android.util.Base64.NO_WRAP
+    )
+
+private fun homePersistedUnfield(value: String): String =
+    String(
+        android.util.Base64.decode(
+            value, android.util.Base64.NO_WRAP
+        ),
+        Charsets.UTF_8
+    )
+
+private fun savePersistedHomeTitleColors(
+    context: android.content.Context,
+    song: Song,
+    mode: PlayerColorScheme.Mode,
+    cardBackground: Int,
+    albumBackground: Int,
+    songColor: Int,
+    albumColor: Int,
+    epoch: Long = Preferences.coverColorEpoch
+) {
+    if (mode != PlayerColorScheme.Mode.MaterialYou &&
+        mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
+        mode != PlayerColorScheme.Mode.VibrantColor &&
+        mode != PlayerColorScheme.Mode.VibrantColorEnhanced
+    ) {
+        return
+    }
+    if (songColor == 0 || albumColor == 0 ||
+        Color.alpha(songColor) == 0 ||
+        Color.alpha(albumColor) == 0
+    ) {
+        return
+    }
+    val record = listOf(
+        "2",
+        song.id.toString(),
+        homePersistedField(song.data),
+        homePersistedField(song.volumeName.orEmpty()),
+        song.albumId.toString(),
+        song.rawDateModified.toString(),
+        mode.name,
+        Preferences.nowPlayingScreen.name,
+        cardBackground.toString(),
+        albumBackground.toString(),
+        context.isNightMode.toString(),
+        context.systemContrast.toString(),
+        songColor.toString(),
+        albumColor.toString()
+    ).joinToString("|")
+    Preferences.putPersistedColorRecord(
+        HOME_PERSISTED_COLOR_KEY, record, epoch
+    )
+}
+
+private fun restorePersistedHomeTitleColors(
+    context: android.content.Context,
+    song: Song,
+    songCacheKey: HomeHighlightCacheKey,
+    albumCacheKey: HomeHighlightCacheKey,
+    mode: PlayerColorScheme.Mode,
+    cardBackground: Int,
+    albumBackground: Int,
+    cache: MutableMap<HomeHighlightCacheKey, Int>
+) {
+    if (songCacheKey in cache && albumCacheKey in cache) {
+        return
+    }
+    val record = Preferences.persistedColorRecord(
+        HOME_PERSISTED_COLOR_KEY
+    )
+    if (record == null) {
+        restorePersistedHomeTitleColorsFromMini(
+            context, song, songCacheKey, albumCacheKey,
+            mode, cardBackground, albumBackground, cache
+        )
+        return
+    }
+    val parts = record.split("|")
+    val valid = try {
+        parts.size == 14 && parts[0] == "2" &&
+            parts[1].toLong() == song.id &&
+            homePersistedUnfield(parts[2]) == song.data &&
+            homePersistedUnfield(parts[3]) ==
+            song.volumeName.orEmpty() &&
+            parts[4].toLong() == song.albumId &&
+            parts[5].toLong() == song.rawDateModified &&
+            parts[6] == mode.name &&
+            parts[7] == Preferences.nowPlayingScreen.name &&
+            parts[8].toInt() == cardBackground &&
+            parts[9].toInt() == albumBackground &&
+            parts[10].toBooleanStrict() == context.isNightMode &&
+            parts[11].toFloat() == context.systemContrast
+    } catch (t: Throwable) {
+        false
+    }
+    if (!valid) {
+        Preferences.removePersistedColorRecord(
+            HOME_PERSISTED_COLOR_KEY
+        )
+        restorePersistedHomeTitleColorsFromMini(
+            context, song, songCacheKey, albumCacheKey,
+            mode, cardBackground, albumBackground, cache
+        )
+        return
+    }
+    try {
+        val songColor = parts[12].toInt()
+        val albumColor = parts[13].toInt()
+        if (songColor == 0 || albumColor == 0 ||
+            Color.alpha(songColor) == 0 ||
+            Color.alpha(albumColor) == 0
+        ) {
+            Preferences.removePersistedColorRecord(
+                HOME_PERSISTED_COLOR_KEY
+            )
+            return
+        }
+        val protectedKeys = setOf(songCacheKey, albumCacheKey)
+        storeHomeHighlightColor(
+            cache, songCacheKey, songColor, protectedKeys
+        )
+        storeHomeHighlightColor(
+            cache, albumCacheKey, albumColor, protectedKeys
+        )
+    } catch (t: Throwable) {
+        Preferences.removePersistedColorRecord(
+            HOME_PERSISTED_COLOR_KEY
+        )
+    }
+}
+
+
+// Fallback when Home was not open last session: derive
+// Home's own song/album title colors from the Mini
+// Player's saved scheme colors, with Home's own
+// exact color.
+private fun restorePersistedHomeTitleColorsFromMini(
+    context: android.content.Context,
+    song: Song,
+    songCacheKey: HomeHighlightCacheKey,
+    albumCacheKey: HomeHighlightCacheKey,
+    mode: PlayerColorScheme.Mode,
+    cardBackground: Int,
+    albumBackground: Int,
+    cache: MutableMap<HomeHighlightCacheKey, Int>
+) {
+    val record = Preferences.persistedColorRecord(
+        "mini_player_last_song_colors"
+    ) ?: return
+    val parts = record.split("|")
+    val valid = try {
+        parts.size == 19 && parts[0] == "2" &&
+            parts[1].toLong() == song.id &&
+            homePersistedUnfield(parts[2]) == song.data &&
+            homePersistedUnfield(parts[3]) ==
+            song.volumeName.orEmpty() &&
+            parts[4].toLong() == song.albumId &&
+            parts[5].toLong() == song.rawDateModified &&
+            parts[6] == mode.name &&
+            parts[7] == Preferences.nowPlayingScreen.name &&
+            parts[9].toBooleanStrict() == context.isNightMode &&
+            parts[10].toFloat() == context.systemContrast
+    } catch (t: Throwable) {
+        false
+    }
+    if (!valid) return
+    try {
+        val raw = when (mode) {
+            PlayerColorScheme.Mode.MaterialYou,
+            PlayerColorScheme.Mode.MaterialYouEnhanced ->
+                parts[16].toInt()
+            PlayerColorScheme.Mode.VibrantColor,
+            PlayerColorScheme.Mode.VibrantColorEnhanced ->
+                parts[17].toInt()
+            else -> return
+        }
+        if (raw == 0 || Color.alpha(raw) == 0) return
+        val songColor = exactHomeHighlightColor(raw)
+        val albumColor = exactHomeHighlightColor(raw)
+        val protectedKeys = setOf(songCacheKey, albumCacheKey)
+        storeHomeHighlightColor(
+            cache, songCacheKey, songColor, protectedKeys
+        )
+        storeHomeHighlightColor(
+            cache, albumCacheKey, albumColor, protectedKeys
+        )
+        savePersistedHomeTitleColors(
+            context, song, mode, cardBackground,
+            albumBackground, songColor, albumColor
+        )
+    } catch (t: Throwable) {
+        // Best-effort restore; precompute still applies.
+    }
+}
+
+private fun clearPersistedHomeTitleColorsForCoverEdit(
+    songIds: Set<Long>,
+    albumIds: Set<Long>
+) {
+    val record = Preferences.persistedColorRecord(
+        HOME_PERSISTED_COLOR_KEY
+    ) ?: return
+    val parts = record.split("|")
+    val affected = try {
+        parts.size == 14 &&
+            (parts[1].toLong() in songIds ||
+                parts[4].toLong() in albumIds)
+    } catch (t: Throwable) {
+        true
+    }
+    if (affected) {
+        Preferences.removePersistedColorRecord(
+            HOME_PERSISTED_COLOR_KEY
+        )
+    }
+}
+
 private fun resolveHomeHighlightColor(
     scheme: PlayerColorScheme,
-    songId: Long,
+    song: Song,
     preferredMode: PlayerColorScheme.Mode,
     background: Int
 ): Int? {
@@ -1227,53 +1558,22 @@ private fun resolveHomeHighlightColor(
         PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
         else -> return HOME_FALLBACK_BLUE
     }
-    if (scheme.mode != preferredMode || scheme.songId != songId) return null
+    if (scheme.mode != preferredMode ||
+        scheme.songId != song.id ||
+        scheme.songDataPath != song.data ||
+        scheme.songVolumeName != song.volumeName
+    ) return null
     val usable = raw != 0 && Color.alpha(raw) != 0
     // Exact fallback blue, matching the other blue paths;
-    // only real scheme colors go through contrast adjustment.
+    // real scheme colors stay exact.
     if (!usable) return HOME_FALLBACK_BLUE
-    return adjustHomeHighlightContrast(raw, background)
+    return exactHomeHighlightColor(raw)
 }
 
-private fun adjustHomeHighlightContrast(raw: Int, background: Int): Int {
-    // Title text is normal-size, so 3.0 (large text / graphics)
-    // still read weak: adjust to 4.5 against the actual row
-    // background. Already-readable colors return untouched, so
-    // the player title color itself is kept whenever it reads
-    // well here. A translucent scheme color would blend into
-    // the background and lose contrast, so it is made opaque
-    // first (scheme colors are opaque in practice).
-    val opaque = ColorUtils.setAlphaComponent(raw, 255)
-    if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-        return opaque
-    }
-    // Move lightness in whichever direction has more headroom
-    // against this background (the old luminance > 0.5 split
-    // picked the weaker direction on mid-tone backgrounds and
-    // could never reach the target there). Black or white
-    // always reaches at least ~4.58 against any background,
-    // so 4.5 is always reachable. Hue and saturation are
-    // kept, so the color stays recognizably the cover color,
-    // only darker on light backgrounds / lighter on dark ones.
-    val darken = ColorUtils.calculateContrast(Color.BLACK, background) >=
-        ColorUtils.calculateContrast(Color.WHITE, background)
-    val hsl = FloatArray(3)
-    ColorUtils.colorToHSL(opaque, hsl)
-    var adjusted = opaque
-    var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-        steps < 50
-    ) {
-        hsl[2] = if (darken) {
-            (hsl[2] - 0.02f).coerceAtLeast(0f)
-        } else {
-            (hsl[2] + 0.02f).coerceAtMost(1f)
-        }
-        adjusted = ColorUtils.HSLToColor(hsl)
-        steps++
-        if (hsl[2] == 0f || hsl[2] == 1f) break
-    }
-    return adjusted
+private fun exactHomeHighlightColor(raw: Int): Int {
+    // Home own code: exact scheme color,
+    // no contrast adjustment.
+    return raw
 }
 
 /**
@@ -1307,6 +1607,10 @@ private suspend fun computeHomeHighlightColor(
     // the precomputed color is identical to the scheme color
     // that replaces it (no subtle shift on scheme arrival).
     val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
-        .copy(songId = song.id)
-    return resolveHomeHighlightColor(scheme, song.id, mode, background)
+        .copy(
+            songId = song.id,
+            songDataPath = song.data,
+            songVolumeName = song.volumeName
+        )
+    return resolveHomeHighlightColor(scheme, song, mode, background)
 }

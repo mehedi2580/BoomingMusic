@@ -125,7 +125,7 @@
     <string name="permission_bluetooth_title">Dispositivos próximos</string>
     <string name="permission_bluetooth_description">O aplicativo precisa de permissão de dispositivos próximos para verificar por dispositivos bluetooth</string>
     <string name="permission_read_images_title">Ler imagens (opcional)</string>
-    <string name="permission_read_images_summary">Esta permissão é necessária para que o Booming Music encontre ficheiros de capas de álbuns nas suas pastas de música. Se não pretende usar este recurso, pode optar por não conceder a permissão.</string>
+    <string name="permission_read_images_summary">Esta permissão é necessária para que o Music encontre ficheiros de capas de álbuns nas suas pastas de música. Se não pretende usar este recurso, pode optar por não conceder a permissão.</string>
     <string name="permission_read_images_denied">Precisa conceder permissão para ler imagens do dispositivo.</string>
     <string name="permissions_denied">Permissão negada</string>
     <string name="permissions_needed">Permissões necessárias</string>
@@ -389,7 +389,7 @@
     <string name="profiles_exported_successfully">Perfis exportados com sucesso.</string>
     <string name="import_profiles">Importar perfis</string>
     <string name="select_profiles_to_import">Selecione perfis para importar:</string>
-    <string name="select_a_file_containing_booming_eq_profiles">Selecionar um ficheiro a conter Perfis de Equalizador Booming Music.</string>
+    <string name="select_a_file_containing_booming_eq_profiles">Selecionar um ficheiro a conter Perfis de Equalizador Music.</string>
     <string name="imported_x_profiles">Foram importados %d perfis.</string>
     <string name="no_profile_imported">Nenhum perfil importado.</string>
     <string name="import_autoeq_profile">Importe perfil AutoEq</string>
@@ -490,22 +490,22 @@
     <string name="mardous_summary">Programador Líder</string>
     <string name="contributors">Colaboradores</string>
     <string name="translators_title">Tradutores</string>
-    <string name="translators_summary">Obrigado a todos que fazem Booming Music disponível em vários idiomas.</string>
+    <string name="translators_summary">Obrigado a todos que fazem Music disponível em vários idiomas.</string>
     <string name="view_profile_on_github">Ver perfil no GitHub</string>
     <string name="write_an_email">Escreva um e-mail</string>
     <string name="support_development">Apoie o desenvolvimento</string>
     <string name="help_with_translations">Ajuda com traduções</string>
-    <string name="help_with_translations_summary">Você pode contribuir para o projeto, ajudando a traduzir Booming Music para outras línguas.</string>
+    <string name="help_with_translations_summary">Você pode contribuir para o projeto, ajudando a traduzir Music para outras línguas.</string>
     <string name="report_bugs">Relatar erros</string>
     <string name="report_bugs_summary">Reporte erros ou solicite novas funcionalidades.</string>
     <string name="share_app">Compartilhar este aplicativo</string>
     <string name="share_app_summary">Você pode ajudar este aplicativo a crescer se você compartilhá-lo com os amigos.</string>
     <string name="send_invitation_message">Enviar mensagem de convite</string>
-    <string name="invitation_message_content">Oi. Confira o Booming Music! O melhor aplicativo para ouvir música local no Android. Você pode baixá-lo aqui: %s</string>
+    <string name="invitation_message_content">Oi. Confira o Music! O melhor aplicativo para ouvir música local no Android. Você pode baixá-lo aqui: %s</string>
     <!-- Bug report -->
     <!-- SAF -->
     <string name="saf_access_required_title">Acesso ao armazenamento necessário</string>
-    <string name="saf_access_required_message">O Booming Music requer permissão para acessar esses arquivos. Por favor, selecione a pasta onde os seus arquivos de música são armazenados.</string>
+    <string name="saf_access_required_message">O Music requer permissão para acessar esses arquivos. Por favor, selecione a pasta onde os seus arquivos de música são armazenados.</string>
     <string name="saf_show_files_button">Mostrar arquivos</string>
     <string name="saf_error_uri">Não é possível obter URI SAF</string>
     <string name="saf_write_failed">Falha ao escrever arquivo: %s</string>
@@ -526,7 +526,7 @@
     <string name="advanced_summary">Idioma no aplicativo e outras configurações para usuários avançados.</string>
     <string name="update_title">Atualização</string>
     <string name="about_title">Sobre</string>
-    <string name="about_summary">Booming Music %s, toque para obter mais informações.</string>
+    <string name="about_summary">Music %s, toque para obter mais informações.</string>
     <!-- Preference headers -->
     <string name="general_header">Gerais</string>
     <string name="library_header">Biblioteca</string>
@@ -796,7 +796,7 @@
     <string name="update_available_title">Atualização disponível</string>
     <string name="more_info_action">Mais informações.</string>
     <string name="download_action">Transferir</string>
-    <string name="downloading_update">Baixando atualização do Booming.</string>
+    <string name="downloading_update">Baixando atualização de Music.</string>
     <string name="uncaught_error_title">Ops! Algo inesperado aconteceu!</string>
     <string name="uncaught_error_message">Algo deu errado e a app foi encerrada inesperadamente. Enviar o relatório de erro por Telegram ou e-mail ajudaria-nos a resolver o problema.</string>
     <string name="uncaught_error_report">Error report</string>
@@ -894,7 +894,7 @@
     <string name="ttml_file_lyrics">TTML</string>
     <string name="lrc_file_lyrics">LRC</string>
     <string name="undo_changes">Desfazer alterações</string>
-    <string name="cannot_edit_lyrics_file">Não é possível editar o conteúdo do ficheiro diretamente no Booming Music.</string>
+    <string name="cannot_edit_lyrics_file">Não é possível editar o conteúdo do ficheiro diretamente no Music.</string>
     <string name="lyrics_by_x">Letra de %s</string>
     <string name="preferred_lyrics_file_format_title">Formato de ficheiro preferido</string>
     <string name="preferred_lyrics_file_format_summary">Se uma música tiver ficheiros de letras em formatos diferentes, esta opção permite que escolha qual terá prioridade.</string>

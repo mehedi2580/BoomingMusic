@@ -125,7 +125,7 @@
     <string name="permission_bluetooth_title">Dispositivos próximos</string>
     <string name="permission_bluetooth_description">O aplicativo precisa da permissão de dispositivos próximos para localizar dispositivos via Bluetooth</string>
     <string name="permission_read_images_title">Ler imagens (opcional)</string>
-    <string name="permission_read_images_summary">Essa permissão é necessária para que o Booming Music encontre arquivos de capas de álbuns nas suas pastas de música. Se você não pretende usar esse recurso, pode optar por não conceder a permissão.</string>
+    <string name="permission_read_images_summary">Essa permissão é necessária para que o Music encontre arquivos de capas de álbuns nas suas pastas de música. Se você não pretende usar esse recurso, pode optar por não conceder a permissão.</string>
     <string name="permission_read_images_denied">Você precisa conceder permissão para ler imagens do dispositivo.</string>
     <string name="permissions_denied">Permissões negadas</string>
     <string name="permissions_needed">Permissões necessárias</string>
@@ -389,7 +389,7 @@
     <string name="profiles_exported_successfully">Perfis exportados com sucesso.</string>
     <string name="import_profiles">Importar perfis</string>
     <string name="select_profiles_to_import">Selecione perfis para importar:</string>
-    <string name="select_a_file_containing_booming_eq_profiles">Selecionar um arquivo contendo Perfis de Equalizador Booming Music.</string>
+    <string name="select_a_file_containing_booming_eq_profiles">Selecionar um arquivo contendo Perfis de Equalizador Music.</string>
     <string name="imported_x_profiles">Foram importados %d perfis.</string>
     <string name="no_profile_imported">Nenhum perfil importado.</string>
     <string name="import_autoeq_profile">Importe perfil AutoEq</string>
@@ -450,7 +450,7 @@
     <string name="synced_lyrics">Sincronizada</string>
     <string name="embedded_lyrics">Incorporada</string>
     <string name="downloaded_lyrics">Baixada</string>
-    <string name="cannot_download_lyrics">O Booming Music não encontrou a letra desta música. Você deseja procurar manualmente?</string>
+    <string name="cannot_download_lyrics">O Music não encontrou a letra desta música. Você deseja procurar manualmente?</string>
     <string name="search_lyrics">Buscar letras</string>
     <string name="choose_lyrics">Escolha o tipo de letra</string>
     <string name="download_lyrics">Baixar letras</string>
@@ -490,22 +490,22 @@
     <string name="mardous_summary">Desenvolvedor Líder</string>
     <string name="contributors">Colaboradores</string>
     <string name="translators_title">Tradutores</string>
-    <string name="translators_summary">Agradecemos a todos que disponibilizam o Booming Music em diversos idiomas.</string>
+    <string name="translators_summary">Agradecemos a todos que disponibilizam o Music em diversos idiomas.</string>
     <string name="view_profile_on_github">Ver perfil no GitHub</string>
     <string name="write_an_email">Escreva um e-mail</string>
     <string name="support_development">Apoie o desenvolvimento</string>
     <string name="help_with_translations">Ajuda com traduções</string>
-    <string name="help_with_translations_summary">Você pode contribuir para o projeto ajudando a traduzir o Booming Music para outros idiomas.</string>
+    <string name="help_with_translations_summary">Você pode contribuir para o projeto ajudando a traduzir o Music para outros idiomas.</string>
     <string name="report_bugs">Relatar erros</string>
     <string name="report_bugs_summary">Reporte erros ou solicite novas funcionalidades.</string>
     <string name="share_app">Compartilhar este aplicativo</string>
     <string name="share_app_summary">Você pode ajudar este aplicativo a crescer compartilhando-o com os amigos.</string>
     <string name="send_invitation_message">Enviar mensagem de convite</string>
-    <string name="invitation_message_content">Olá! Confira o Booming Music! O melhor aplicativo para ouvir música local no Android. Você pode baixá-lo aqui: %s</string>
+    <string name="invitation_message_content">Olá! Confira o Music! O melhor aplicativo para ouvir música local no Android. Você pode baixá-lo aqui: %s</string>
     <!-- Bug report -->
     <!-- SAF -->
     <string name="saf_access_required_title">Acesso ao armazenamento necessário</string>
-    <string name="saf_access_required_message">O Booming Music requer permissão para acessar esses arquivos. Por favor, selecione a pasta raiz onde seus arquivos de música são armazenados.</string>
+    <string name="saf_access_required_message">O Music requer permissão para acessar esses arquivos. Por favor, selecione a pasta raiz onde seus arquivos de música são armazenados.</string>
     <string name="saf_show_files_button">Mostrar arquivos</string>
     <string name="saf_error_uri">Falha ao obter o URI do SAF</string>
     <string name="saf_write_failed">Falha ao escrever arquivo: %s</string>
@@ -526,7 +526,7 @@
     <string name="advanced_summary">Idioma do aplicativo e outras configurações para usuários avançados.</string>
     <string name="update_title">Atualização</string>
     <string name="about_title">Sobre</string>
-    <string name="about_summary">Booming Music %s, toque para obter mais informações.</string>
+    <string name="about_summary">Music %s, toque para obter mais informações.</string>
     <!-- Preference headers -->
     <string name="general_header">Geral</string>
     <string name="library_header">Biblioteca</string>
@@ -691,7 +691,7 @@
     <string name="online_album_covers_title">Baixar capas de álbuns ausentes</string>
     <string name="online_album_covers_summary">As imagens baixadas não são incorporadas nos arquivos de áudio; ficam disponíveis apenas no aplicativo.</string>
     <string name="delete_downloaded_lyrics_title">Excluir letras baixadas</string>
-    <string name="delete_downloaded_lyrics_summary">Somente letras baixadas pelo Booming Music. Não afeta letras incorporadas em tags ID3v2 ou arquivos LRC.</string>
+    <string name="delete_downloaded_lyrics_summary">Somente letras baixadas pelo Music. Não afeta letras incorporadas em tags ID3v2 ou arquivos LRC.</string>
     <string name="lyrics_cleared">Letra excluída.</string>
     <!-- Library preferences -->
     <string name="ignore_articles_when_sorting_title">Ignorar artigos ao ordenar</string>
@@ -797,7 +797,7 @@
     <string name="update_available_title">Atualização disponível</string>
     <string name="more_info_action">Mais informações.</string>
     <string name="download_action">Baixar</string>
-    <string name="downloading_update">Baixando atualização do Booming Music.</string>
+    <string name="downloading_update">Baixando atualização do Music.</string>
     <string name="uncaught_error_title">Ops! Algo inesperado aconteceu!</string>
     <string name="uncaught_error_message">Algo deu errado e o aplicativo foi encerrado inesperadamente. Enviar o relatório de erro por Telegram ou e-mail nos ajudaria a resolver o problema.</string>
     <string name="uncaught_error_report">Relatório de erro</string>
@@ -894,7 +894,7 @@
     <string name="ttml_file_lyrics">TTML</string>
     <string name="lrc_file_lyrics">LRC</string>
     <string name="undo_changes">Desfazer alterações</string>
-    <string name="cannot_edit_lyrics_file">Não é possível editar o conteúdo do arquivo diretamente no Booming Music.</string>
+    <string name="cannot_edit_lyrics_file">Não é possível editar o conteúdo do arquivo diretamente no Music.</string>
     <string name="preferred_lyrics_file_format_title">Formato de arquivo preferido</string>
     <string name="preferred_lyrics_file_format_summary">Se uma música tiver arquivos de letras em formatos diferentes, esta opção permite que você escolha qual terá prioridade.</string>
     <string name="lyrics_by_x">Letra de %s</string>

@@ -116,6 +116,7 @@ import com.mardous.booming.core.MediaEventBus
 import com.mardous.booming.core.model.PaletteColor
 import com.mardous.booming.core.palette.PaletteProcessor
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.systemContrast
 import com.mardous.booming.core.model.player.PlayerColorScheme
 import com.mardous.booming.data.model.QueueSong
 import com.mardous.booming.data.model.Song
@@ -129,7 +130,6 @@ import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.playback.QUEUE_DEBOUNCE
 import com.mardous.booming.ui.adapters.PlayingIndicatorState
 import com.mardous.booming.ui.adapters.playingIndicatorState
-import androidx.core.graphics.ColorUtils
 import com.mardous.booming.ui.component.compose.BottomSheetDialogSurface
 import com.mardous.booming.ui.component.compose.MediaImage
 import com.mardous.booming.ui.component.compose.ObserveAsEvent
@@ -279,7 +279,8 @@ fun QueueScreen(
         Preferences.nowPlayingScreen
     )
     // Cache key: (songId, mode, background,
-    // rawDateModified, night, data). Data last: MediaStore
+    // rawDateModified, night, data, volume, contrast).
+    // MediaStore
     // ids can collide across volumes, so the file path
     // keeps another volume's same-id song from hitting
     // this color; key[0] stays the song id for cover-edit
@@ -287,7 +288,8 @@ fun QueueScreen(
     val highlightCacheKey = listOf<Any>(
         currentSong.id, preferredMode, indicatorBackground,
         currentSong.rawDateModified, context.isNightMode,
-        currentSong.data
+        currentSong.data, currentSong.volumeName.orEmpty(),
+        context.systemContrast, currentSong.albumId
     )
     // Latest values for precompute completions and the
     // cover-edit collector, which must act on the
@@ -314,11 +316,25 @@ fun QueueScreen(
             preferredMode == PlayerColorScheme.Mode.VibrantColor ||
             preferredMode ==
             PlayerColorScheme.Mode.VibrantColorEnhanced)
+    remember(
+        highlightCacheKey, currentSong.albumId,
+        currentSong.volumeName, Preferences.nowPlayingScreen,
+        context.systemContrast
+    ) {
+        if (indicatorActive && currentSong.id != -1L) {
+            restorePersistedQueueTitleColor(
+                context, currentSong, highlightCacheKey,
+                preferredMode, indicatorBackground,
+                highlightColorCache
+            )
+        }
+        true
+    }
     val resolvedHighlightColor = if (indicatorActive &&
         !schemeIsStale
     ) {
         resolveQueueHighlightColor(
-            colorScheme, currentSong.id, preferredMode, indicatorBackground
+            colorScheme, currentSong, preferredMode, indicatorBackground
         )
     } else {
         null
@@ -326,11 +342,18 @@ fun QueueScreen(
     LaunchedEffect(highlightCacheKey, resolvedHighlightColor) {
         if (resolvedHighlightColor != null &&
             colorScheme.mode == preferredMode &&
-            colorScheme.songId == currentSong.id
+            colorScheme.songId == currentSong.id &&
+            colorScheme.songDataPath == currentSong.data &&
+            colorScheme.songVolumeName ==
+            currentSong.volumeName
         ) {
             storeQueueHighlightColor(
                 highlightColorCache, highlightCacheKey,
                 resolvedHighlightColor, currentSong.id
+            )
+            savePersistedQueueTitleColor(
+                context, currentSong, preferredMode,
+                indicatorBackground, resolvedHighlightColor
             )
         }
     }
@@ -443,6 +466,13 @@ fun QueueScreen(
     DisposableEffect(queueBackdropLayer) {
         onDispose { queueBackdropLayer.renderEffect = null }
     }
+    DisposableEffect(mediaEventBus) {
+        onDispose {
+            mediaEventBus.clearVisibleSongsForMiniPlayer(
+                MediaEventBus.VisibleSongsScreen.Queue
+            )
+        }
+    }
     // Backdrop refresh counter. A snapshotFlow watches the
     // exact scroll position and bumps this on every scroll
     // step in either direction while the button shows; the
@@ -513,6 +543,7 @@ fun QueueScreen(
         background: Int,
         priority: Boolean = false
     ) {
+        val coverEpoch = Preferences.coverColorEpoch
         if (song.id == -1L) {
             return
         }
@@ -634,6 +665,13 @@ fun QueueScreen(
                 // (stale row/mode): do not cache or repaint
                 // from a superseded job.
                 ensureActive()
+                if (Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
+                    return@launch
+                }
                 if (color != null) {
                     // No clear-all eviction from precompute:
                     // scrolling would thrash the cache.
@@ -655,6 +693,10 @@ fun QueueScreen(
                     // current (the song flow recomposes
                     // then).
                     if (cacheKey == latestHighlightCacheKey) {
+                        savePersistedQueueTitleColor(
+                            context, song, mode, background, color,
+                            coverEpoch
+                        )
                         highlightCacheVersion++
                     }
                 }
@@ -750,12 +792,22 @@ fun QueueScreen(
             lastSeenCoverArtVersion = unseen.maxOf { it.version }
             val affectedSongIds = unseen
                 .flatMap { it.songIds }.toSet()
-            if (affectedSongIds.isEmpty()) {
+            val affectedAlbumIds = unseen
+                .flatMap { it.albumIds }.toSet()
+            clearPersistedQueueTitleColorForCoverEdit(
+                affectedSongIds, affectedAlbumIds
+            )
+            if (affectedSongIds.isEmpty() &&
+                affectedAlbumIds.isEmpty()
+            ) {
                 return@collect
             }
             fun isAffected(key: List<Any>): Boolean {
+                val albumId = key.getOrNull(8) as? Long
                 return (key.firstOrNull() as? Long) in
-                    affectedSongIds
+                    affectedSongIds ||
+                    (albumId != null && albumId != -1L &&
+                        albumId in affectedAlbumIds)
             }
             highlightColorCache.keys.filter { isAffected(it) }
                 .forEach { highlightColorCache.remove(it) }
@@ -826,7 +878,8 @@ fun QueueScreen(
         cancelStaleQueuePrecomputeJobs { key ->
             key.getOrNull(1) != preferredMode ||
                 key.getOrNull(2) != indicatorBackground ||
-                key.getOrNull(4) != context.isNightMode
+                key.getOrNull(4) != context.isNightMode ||
+                key.getOrNull(7) != context.systemContrast
         }
         // Current song first and immediately (dedupe makes
         // repeat effect restarts on scroll cheap): its
@@ -850,13 +903,16 @@ fun QueueScreen(
         // Priority order: current song, then visible rows
         // in order, then neighbours.
         val orderedSongs = mutableListOf<Song>()
-        // Identity is id + data: same-id songs from
-        // different volumes are distinct colors, while
+        // Identity is id + data + volume: same-id songs
+        // from different volumes are distinct colors, while
         // duplicate copies of one file still dedupe.
-        val seenIdentities = mutableSetOf<Pair<Long, String>>()
+        val seenIdentities =
+            mutableSetOf<Triple<Long, String, String?>>()
         fun addSong(song: Song?) {
             if (song != null && song.id != -1L &&
-                seenIdentities.add(song.id to song.data)
+                seenIdentities.add(
+                    Triple(song.id, song.data, song.volumeName)
+                )
             ) {
                 orderedSongs.add(song)
             }
@@ -870,11 +926,18 @@ fun QueueScreen(
         for (index in from..to) {
             addSong(playQueue.getOrNull(index))
         }
+        // Same visible batch for the Mini Player's own
+        // instant-color precompute (see MediaEventBus).
+        mediaEventBus.postVisibleSongsForMiniPlayer(
+            MediaEventBus.VisibleSongsScreen.Queue,
+            orderedSongs
+        )
         val desiredTargets = orderedSongs.map { song ->
             song to listOf<Any>(
                 song.id, preferredMode, indicatorBackground,
                 song.rawDateModified, context.isNightMode,
-                song.data
+                song.data, song.volumeName.orEmpty(),
+                context.systemContrast, song.albumId
             )
         }
         // Cancel jobs this batch supersedes (scrolled away,
@@ -1731,8 +1794,12 @@ private suspend fun computeQueueHighlightColor(
     // precomputed color is identical to the scheme color that
     // replaces it (no subtle shift on scheme arrival).
     val scheme = PlayerColorScheme.autoColorScheme(context, palette, mode)
-        .copy(songId = song.id)
-    return resolveQueueHighlightColor(scheme, song.id, mode, background)
+        .copy(
+            songId = song.id,
+            songDataPath = song.data,
+            songVolumeName = song.volumeName
+        )
+    return resolveQueueHighlightColor(scheme, song, mode, background)
 }
 
 // Queue title/EQ color helpers. Kept separate in this file,
@@ -1831,8 +1898,8 @@ private fun queueTrackLocateIconColor(
     }
     val schemeMatchesSong = scheme.mode == preferredMode &&
         scheme.songId == song.id &&
-        (scheme.songDataPath.isEmpty() || song.data.isEmpty() ||
-            scheme.songDataPath == song.data)
+        scheme.songDataPath == song.data &&
+        scheme.songVolumeName == song.volumeName
     return if (schemeMatchesSong &&
         android.graphics.Color.alpha(raw) != 0
     ) {
@@ -1844,7 +1911,7 @@ private fun queueTrackLocateIconColor(
 
 private fun resolveQueueHighlightColor(
     scheme: PlayerColorScheme,
-    songId: Long,
+    song: Song,
     preferredMode: PlayerColorScheme.Mode,
     background: Int
 ): Int? {
@@ -1855,53 +1922,22 @@ private fun resolveQueueHighlightColor(
         PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
         else -> return QUEUE_FALLBACK_BLUE
     }
-    if (scheme.mode != preferredMode || scheme.songId != songId) return null
+    if (scheme.mode != preferredMode ||
+        scheme.songId != song.id ||
+        scheme.songDataPath != song.data ||
+        scheme.songVolumeName != song.volumeName
+    ) return null
     val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
     // Exact blue, matching the other blue paths; only real
-    // scheme colors go through contrast adjustment.
+    // scheme colors stay exact.
     if (!usable) return QUEUE_FALLBACK_BLUE
-    return adjustQueueHighlightContrast(raw, background)
+    return exactQueueHighlightColor(raw)
 }
 
-private fun adjustQueueHighlightContrast(raw: Int, background: Int): Int {
-    // Title text is normal-size, so 3.0 (large text / graphics)
-    // still read weak: adjust to 4.5 against the actual row
-    // background. Already-readable colors return untouched, so
-    // the player title color itself is kept whenever it reads
-    // well here. A translucent scheme color would blend into
-    // the background and lose contrast, so it is made opaque
-    // first (scheme colors are opaque in practice).
-    val opaque = ColorUtils.setAlphaComponent(raw, 255)
-    if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-        return opaque
-    }
-    // Move lightness in whichever direction has more headroom
-    // against this background (the old luminance > 0.5 split
-    // picked the weaker direction on mid-tone backgrounds and
-    // could never reach the target there). Black or white
-    // always reaches at least ~4.58 against any background,
-    // so 4.5 is always reachable. Hue and saturation are
-    // kept, so the color stays recognizably the cover color,
-    // only darker on light backgrounds / lighter on dark ones.
-    val darken = ColorUtils.calculateContrast(android.graphics.Color.BLACK, background) >=
-        ColorUtils.calculateContrast(android.graphics.Color.WHITE, background)
-    val hsl = FloatArray(3)
-    ColorUtils.colorToHSL(opaque, hsl)
-    var adjusted = opaque
-    var steps = 0
-    while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-        steps < 50
-    ) {
-        hsl[2] = if (darken) {
-            (hsl[2] - 0.02f).coerceAtLeast(0f)
-        } else {
-            (hsl[2] + 0.02f).coerceAtMost(1f)
-        }
-        adjusted = ColorUtils.HSLToColor(hsl)
-        steps++
-        if (hsl[2] == 0f || hsl[2] == 1f) break
-    }
-    return adjusted
+private fun exactQueueHighlightColor(raw: Int): Int {
+    // Queue own code: exact scheme color,
+    // no contrast adjustment.
+    return raw
 }
 
 /**
@@ -2010,5 +2046,206 @@ private fun QueueEqBars(
             )
             x += barWidthPx + gapPx
         }
+    }
+}
+
+// Queue own persisted last-song title color: restored
+// before first paint on reopen for the same file
+// identity, cover version (dateModified + album),
+// color mode, style, background, night mode and
+// system contrast. Any mismatch or cover edit
+// deletes it, so no stale/default flash.
+private const val QUEUE_PERSISTED_COLOR_KEY =
+    "queue_last_song_title_color"
+
+private fun queuePersistedField(value: String): String =
+    android.util.Base64.encodeToString(
+        value.toByteArray(Charsets.UTF_8),
+        android.util.Base64.NO_WRAP
+    )
+
+private fun queuePersistedUnfield(value: String): String =
+    String(
+        android.util.Base64.decode(
+            value, android.util.Base64.NO_WRAP
+        ),
+        Charsets.UTF_8
+    )
+
+private fun savePersistedQueueTitleColor(
+    context: android.content.Context,
+    song: Song,
+    mode: PlayerColorScheme.Mode,
+    background: Int,
+    color: Int,
+    epoch: Long = Preferences.coverColorEpoch
+) {
+    if (mode != PlayerColorScheme.Mode.MaterialYou &&
+        mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
+        mode != PlayerColorScheme.Mode.VibrantColor &&
+        mode != PlayerColorScheme.Mode.VibrantColorEnhanced
+    ) {
+        return
+    }
+    if (color == 0 || android.graphics.Color.alpha(color) == 0) {
+        return
+    }
+    val record = listOf(
+        "2",
+        song.id.toString(),
+        queuePersistedField(song.data),
+        queuePersistedField(song.volumeName.orEmpty()),
+        song.albumId.toString(),
+        song.rawDateModified.toString(),
+        mode.name,
+        Preferences.nowPlayingScreen.name,
+        background.toString(),
+        context.isNightMode.toString(),
+        context.systemContrast.toString(),
+        color.toString()
+    ).joinToString("|")
+    Preferences.putPersistedColorRecord(
+        QUEUE_PERSISTED_COLOR_KEY, record, epoch
+    )
+}
+
+private fun restorePersistedQueueTitleColor(
+    context: android.content.Context,
+    song: Song,
+    cacheKey: List<Any>,
+    mode: PlayerColorScheme.Mode,
+    background: Int,
+    cache: MutableMap<List<Any>, Int>
+) {
+    if (cacheKey in cache) return
+    val record = Preferences.persistedColorRecord(
+        QUEUE_PERSISTED_COLOR_KEY
+    )
+    if (record == null) {
+        restorePersistedQueueTitleColorFromMini(
+            context, song, cacheKey, mode, background, cache
+        )
+        return
+    }
+    val parts = record.split("|")
+    val valid = try {
+        parts.size == 12 && parts[0] == "2" &&
+            parts[1].toLong() == song.id &&
+            queuePersistedUnfield(parts[2]) == song.data &&
+            queuePersistedUnfield(parts[3]) ==
+            song.volumeName.orEmpty() &&
+            parts[4].toLong() == song.albumId &&
+            parts[5].toLong() == song.rawDateModified &&
+            parts[6] == mode.name &&
+            parts[7] == Preferences.nowPlayingScreen.name &&
+            parts[8].toInt() == background &&
+            parts[9].toBooleanStrict() == context.isNightMode &&
+            parts[10].toFloat() == context.systemContrast
+    } catch (t: Throwable) {
+        false
+    }
+    if (!valid) {
+        Preferences.removePersistedColorRecord(
+            QUEUE_PERSISTED_COLOR_KEY
+        )
+        restorePersistedQueueTitleColorFromMini(
+            context, song, cacheKey, mode, background, cache
+        )
+        return
+    }
+    try {
+        val color = parts[11].toInt()
+        if (color == 0 ||
+            android.graphics.Color.alpha(color) == 0
+        ) {
+            Preferences.removePersistedColorRecord(
+                QUEUE_PERSISTED_COLOR_KEY
+            )
+            return
+        }
+        storeQueueHighlightColor(cache, cacheKey, color, song.id)
+    } catch (t: Throwable) {
+        Preferences.removePersistedColorRecord(
+            QUEUE_PERSISTED_COLOR_KEY
+        )
+    }
+}
+
+
+// Fallback when Queue was not open last session: derive
+// Queue's own title color from the Mini Player's saved
+// scheme colors, with Queue's own exact color.
+private fun restorePersistedQueueTitleColorFromMini(
+    context: android.content.Context,
+    song: Song,
+    cacheKey: List<Any>,
+    mode: PlayerColorScheme.Mode,
+    background: Int,
+    cache: MutableMap<List<Any>, Int>
+) {
+    val record = Preferences.persistedColorRecord(
+        "mini_player_last_song_colors"
+    ) ?: return
+    val parts = record.split("|")
+    val valid = try {
+        parts.size == 19 && parts[0] == "2" &&
+            parts[1].toLong() == song.id &&
+            queuePersistedUnfield(parts[2]) == song.data &&
+            queuePersistedUnfield(parts[3]) ==
+            song.volumeName.orEmpty() &&
+            parts[4].toLong() == song.albumId &&
+            parts[5].toLong() == song.rawDateModified &&
+            parts[6] == mode.name &&
+            parts[7] == Preferences.nowPlayingScreen.name &&
+            parts[9].toBooleanStrict() == context.isNightMode &&
+            parts[10].toFloat() == context.systemContrast
+    } catch (t: Throwable) {
+        false
+    }
+    if (!valid) return
+    try {
+        val raw = when (mode) {
+            PlayerColorScheme.Mode.MaterialYou,
+            PlayerColorScheme.Mode.MaterialYouEnhanced ->
+                parts[16].toInt()
+            PlayerColorScheme.Mode.VibrantColor,
+            PlayerColorScheme.Mode.VibrantColorEnhanced ->
+                parts[17].toInt()
+            else -> return
+        }
+        if (raw == 0 ||
+            android.graphics.Color.alpha(raw) == 0
+        ) {
+            return
+        }
+        val color = exactQueueHighlightColor(raw)
+        storeQueueHighlightColor(cache, cacheKey, color, song.id)
+        savePersistedQueueTitleColor(
+            context, song, mode, background, color
+        )
+    } catch (t: Throwable) {
+        // Best-effort restore; precompute still applies.
+    }
+}
+
+private fun clearPersistedQueueTitleColorForCoverEdit(
+    songIds: Set<Long>,
+    albumIds: Set<Long>
+) {
+    val record = Preferences.persistedColorRecord(
+        QUEUE_PERSISTED_COLOR_KEY
+    ) ?: return
+    val parts = record.split("|")
+    val affected = try {
+        parts.size == 12 &&
+            (parts[1].toLong() in songIds ||
+                parts[4].toLong() in albumIds)
+    } catch (t: Throwable) {
+        true
+    }
+    if (affected) {
+        Preferences.removePersistedColorRecord(
+            QUEUE_PERSISTED_COLOR_KEY
+        )
     }
 }

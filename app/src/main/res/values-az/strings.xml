@@ -9,7 +9,7 @@
     <string name="app_widget_library">Kitabxana</string>
     <string name="app_widget_library_desc">Seçdiyiniz siyahıdan üz qabıqları şəbəkəsi</string>
     <string name="app_widget_nothing_playing">Heç nə səsləndirilmir</string>
-    <string name="app_widget_tap_to_play">Booming Music açmaq üçün toxunun</string>
+    <string name="app_widget_tap_to_play">Music açmaq üçün toxunun</string>
     <string name="app_widget_card">Kart</string>
     <string name="app_widget_card_desc">Minimalist və sadələşdirilmiş üslub</string>
     <string name="action_play">Oynat</string>

@@ -67,6 +67,213 @@ object Preferences : KoinComponent {
         preferences.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    // Raw storage for each screen's own last-song color
+    // record. Encoding/validation stays in that screen's
+    // code; a wrong-typed value is dropped, never crashes.
+    fun persistedColorRecord(key: String): String? {
+        val raw = preferences.all[key] ?: return null
+        val value = raw as? String
+        if (value == null) {
+            preferences.edit { remove(key) }
+        }
+        return value
+    }
+
+    // Bumped on every cover-edit invalidation. A color job
+    // that started before the edit captures the epoch at
+    // launch and passes it back when saving; a mismatch
+    // means its color came from the old cover, so the save
+    // is dropped instead of resurrecting stale colors
+    // after the invalidation removed them.
+    @Volatile
+    var coverColorEpoch: Long = 0L
+        private set
+
+    private data class CoverColorInvalidation(
+        val epoch: Long,
+        val songIds: Set<Long>,
+        val albumIds: Set<Long>,
+        val songVolumes: Map<Long, Set<String>>,
+        val albumVolumes: Map<Long, Set<String>>
+    )
+
+    private val coverColorInvalidations =
+        mutableListOf<CoverColorInvalidation>()
+
+    // True when a cover edit after [epoch] touched this
+    // song/album on this volume: colors computed from the
+    // old cover must not be cached or persisted. Unrelated
+    // edits do not drop in-flight work.
+    fun wasCoverEditedSince(
+        epoch: Long,
+        songId: Long,
+        albumId: Long,
+        volumeName: String?
+    ): Boolean {
+        if (epoch == coverColorEpoch) return false
+        val volume = volumeName.orEmpty()
+        synchronized(coverColorInvalidations) {
+            return coverColorInvalidations.any { inv ->
+                inv.epoch > epoch &&
+                    ((songId in inv.songIds &&
+                        (inv.songVolumes[songId]
+                            .isNullOrEmpty() ||
+                            volume in
+                            inv.songVolumes[songId].orEmpty())) ||
+                        (albumId != -1L &&
+                            albumId in inv.albumIds &&
+                            (inv.albumVolumes[albumId]
+                                .isNullOrEmpty() ||
+                                volume in inv.albumVolumes[albumId]
+                                    .orEmpty())))
+            }
+        }
+    }
+
+    fun putPersistedColorRecord(
+        key: String,
+        value: String,
+        epoch: Long = coverColorEpoch
+    ) {
+        if (epoch != coverColorEpoch) {
+            // Only drop the save when the intervening edit
+            // touched this record's song/album/volume.
+            val parts = value.split("|")
+            val stale = try {
+                parts.size >= 5 && wasCoverEditedSince(
+                    epoch,
+                    parts[1].toLong(),
+                    parts[4].toLong(),
+                    String(
+                        android.util.Base64.decode(
+                            parts[3],
+                            android.util.Base64.NO_WRAP
+                        ),
+                        Charsets.UTF_8
+                    )
+                )
+            } catch (t: Throwable) {
+                true
+            }
+            if (stale) return
+        }
+        if (preferences.all[key] != value) {
+            preferences.edit { putString(key, value) }
+        }
+    }
+
+    // Put back records a cover edit removed when the edit
+    // itself failed, so a failed save does not discard the
+    // saved instant colors. Only fills keys that are still
+    // empty, never overwriting a newer record.
+    fun restorePersistedColorRecords(records: Map<String, String>) {
+        if (records.isEmpty()) return
+        preferences.edit(commit = true) {
+            for ((key, value) in records) {
+                if (!preferences.contains(key)) {
+                    putString(key, value)
+                }
+            }
+        }
+    }
+
+    fun removePersistedColorRecord(key: String) {
+        if (preferences.contains(key)) {
+            preferences.edit { remove(key) }
+        }
+    }
+
+    // An in-place cover edit invalidates only saved
+    // last-song colors for the edited song/album,
+    // including screens that are not open to hear about
+    // the edit themselves. Unrelated saved colors stay,
+    // so their instant paint survives. Every record
+    // starts version|songId|path|volume|albumId, so the
+    // affected check needs no screen-specific decoding.
+    // Synchronous commit: this runs before the cover
+    // write commits, and process death during that write
+    // must not resurrect the old cover's saved color.
+    fun removePersistedColorRecordsForCoverEdit(
+        songIds: Set<Long>,
+        albumIds: Set<Long>,
+        songVolumes: Map<Long, Set<String>> = emptyMap(),
+        albumVolumes: Map<Long, Set<String>> = emptyMap()
+    ): Map<String, String> {
+        coverColorEpoch++
+        synchronized(coverColorInvalidations) {
+            coverColorInvalidations.add(
+                CoverColorInvalidation(
+                    coverColorEpoch, songIds, albumIds,
+                    songVolumes, albumVolumes
+                )
+            )
+            while (coverColorInvalidations.size > 32) {
+                coverColorInvalidations.removeAt(0)
+            }
+        }
+        if (songIds.isEmpty() && albumIds.isEmpty()) {
+            return emptyMap()
+        }
+        val removed = mutableMapOf<String, String>()
+        val keys = listOf(
+            "mini_player_last_song_colors",
+            "songs_last_song_title_color",
+            "search_last_song_title_color",
+            "files_last_song_title_color",
+            "queue_last_song_title_color",
+            "home_last_song_title_colors"
+        )
+        preferences.edit(commit = true) {
+            for (key in keys) {
+                val record = preferences.all[key] as? String
+                    ?: continue
+                val parts = record.split("|")
+                val affected = try {
+                    // Record volume is Base64 (field 3): ids
+                    // are only unique per volume, so a
+                    // same-id record on another volume is a
+                    // different file and keeps its color.
+                    val volume = if (parts.size >= 4) {
+                        String(
+                            android.util.Base64.decode(
+                                parts[3],
+                                android.util.Base64.NO_WRAP
+                            ),
+                            Charsets.UTF_8
+                        )
+                    } else {
+                        null
+                    }
+                    fun volumeMatches(
+                        volumes: Map<Long, Set<String>>,
+                        id: Long
+                    ): Boolean {
+                        val allowed = volumes[id]
+                        return allowed.isNullOrEmpty() ||
+                            volume in allowed
+                    }
+                    parts.size >= 5 &&
+                        ((parts[1].toLong() in songIds &&
+                            volumeMatches(
+                                songVolumes, parts[1].toLong()
+                            )) ||
+                            (parts[4].toLong() in albumIds &&
+                                volumeMatches(
+                                    albumVolumes,
+                                    parts[4].toLong()
+                                )))
+                } catch (t: Throwable) {
+                    true
+                }
+                if (affected) {
+                    removed[key] = record
+                    remove(key)
+                }
+            }
+        }
+        return removed
+    }
+
     // Wrong-typed stored values (hand-edited backup, downgrade /
     // upgrade key reuse) must never crash-loop a getter: drop the
     // bad value and fall back to the default, like the progress
