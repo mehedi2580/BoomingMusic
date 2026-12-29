@@ -175,7 +175,7 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         }
 
     private fun evaluatePlaylistDetailEntrance(view: View) {
-        if (playlistDetailScrollingDown && !playlistDetailFastScrolling && Preferences.songListAnimation) {
+        if (playlistDetailScrollingDown && !playlistDetailFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

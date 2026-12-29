@@ -177,7 +177,7 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         }
 
     private fun evaluateSearchEntrance(view: View) {
-        if (searchScrollingDown && !searchFastScrolling && Preferences.songListAnimation) {
+        if (searchScrollingDown && !searchFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

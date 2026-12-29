@@ -149,7 +149,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateHistoryEntrance(view: View) {
-        if (historyScrollingDown && !historyFastScrolling && Preferences.songListAnimation) {
+        if (historyScrollingDown && !historyFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density
@@ -260,7 +260,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateRediscoverEntrance(view: View) {
-        if (rediscoverScrollingDown && !rediscoverFastScrolling && Preferences.songListAnimation) {
+        if (rediscoverScrollingDown && !rediscoverFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density
@@ -372,7 +372,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateFavoritesEntrance(view: View) {
-        if (favoritesScrollingDown && !favoritesFastScrolling && Preferences.songListAnimation) {
+        if (favoritesScrollingDown && !favoritesFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density
@@ -484,7 +484,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateTopTracksEntrance(view: View) {
-        if (topTracksScrollingDown && !topTracksFastScrolling && Preferences.songListAnimation) {
+        if (topTracksScrollingDown && !topTracksFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

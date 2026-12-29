@@ -138,7 +138,7 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         }
 
     private fun evaluatePlaylistsEntrance(view: View) {
-        if (playlistsScrollingDown && !playlistsFastScrolling && Preferences.songListAnimation) {
+        if (playlistsScrollingDown && !playlistsFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

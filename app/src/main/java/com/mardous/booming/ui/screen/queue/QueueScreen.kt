@@ -1317,7 +1317,7 @@ fun QueueScreen(
                         ReorderableItem(reorderableListState, key = song.key) {
                             val queueAnimateEntrance = remember(song.key) {
                                 queueScrollingDown && !queueFastScrolling &&
-                                    Preferences.songListAnimation
+                                    Preferences.listAnimation
                             }
                             val queueEntrance = remember(song.key) {
                                 Animatable(if (queueAnimateEntrance) 0f else 1f)

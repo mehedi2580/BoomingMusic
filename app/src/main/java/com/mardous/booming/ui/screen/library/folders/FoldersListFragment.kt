@@ -154,7 +154,7 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
         }
 
     private fun evaluateFilesEntrance(view: View) {
-        if (filesScrollingDown && !filesFastScrolling && Preferences.songListAnimation) {
+        if (filesScrollingDown && !filesFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

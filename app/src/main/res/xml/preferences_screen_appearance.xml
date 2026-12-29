@@ -111,12 +111,12 @@
 
         <SwitchPreferenceCompat
             app:iconSpaceReserved="true"
-            app:title="@string/song_list_animation_title"
-            app:summary="@string/song_list_animation_summary"
+            app:title="@string/list_animation_title"
+            app:summary="@string/list_animation_summary"
             app:defaultValue="true"
             app:layout="@layout/list_item_view"
             app:widgetLayout="@layout/preference_switch"
-            app:key="song_list_animation"/>
+            app:key="list_animation"/>
 
     </PreferenceCategory>
 

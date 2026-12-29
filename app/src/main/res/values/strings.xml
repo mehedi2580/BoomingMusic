@@ -730,8 +730,8 @@
     <string name="larger_header_image_summary">Show a bigger cover image in album, artist, and playlist details.</string>
     <string name="show_shuffle_button_title">Show shuffle button</string>
     <string name="show_shuffle_button_summary">Show the shuffle button on the Songs screen.</string>
-    <string name="song_list_animation_title">Song list animation</string>
-    <string name="song_list_animation_summary">Animate items as they appear while scrolling.</string>
+    <string name="list_animation_title">List animation</string>
+    <string name="list_animation_summary">Animate items as they appear while scrolling.</string>
     <string name="widget_dynamic_colors_title">Dynamic colors</string>
     <string name="widget_dynamic_colors_summary">Adapt widget colors to the current track artwork.</string>
     <string name="widget_settings_title">Widget settings</string>

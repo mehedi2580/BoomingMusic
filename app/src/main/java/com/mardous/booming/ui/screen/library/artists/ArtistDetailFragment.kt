@@ -201,7 +201,7 @@ class ArtistDetailFragment : AbsMainActivityFragment(R.layout.fragment_artist_de
         }
 
     private fun evaluateArtistDetailEntrance(view: View) {
-        if (artistDetailScrollingDown && !artistDetailFastScrolling && Preferences.songListAnimation) {
+        if (artistDetailScrollingDown && !artistDetailFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

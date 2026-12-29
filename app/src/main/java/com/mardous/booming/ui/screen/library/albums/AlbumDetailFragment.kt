@@ -194,7 +194,7 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         }
 
     private fun evaluateAlbumDetailEntrance(view: View) {
-        if (albumDetailScrollingDown && !albumDetailFastScrolling && Preferences.songListAnimation) {
+        if (albumDetailScrollingDown && !albumDetailFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

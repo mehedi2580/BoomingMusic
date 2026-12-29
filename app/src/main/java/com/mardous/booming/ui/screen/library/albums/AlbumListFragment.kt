@@ -125,7 +125,7 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
         }
 
     private fun evaluateAlbumsEntrance(view: View) {
-        if (albumsScrollingDown && !albumsFastScrolling && Preferences.songListAnimation) {
+        if (albumsScrollingDown && !albumsFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density

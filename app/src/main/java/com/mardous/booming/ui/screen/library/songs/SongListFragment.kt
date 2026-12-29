@@ -129,7 +129,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         }
 
     private fun evaluateSongsEntrance(view: View) {
-        if (scrollingDown && !fastScrolling && Preferences.songListAnimation) {
+        if (scrollingDown && !fastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 24f * view.resources.displayMetrics.density
