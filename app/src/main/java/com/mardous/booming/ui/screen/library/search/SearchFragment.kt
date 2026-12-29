@@ -132,7 +132,7 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
                 if (searchScrollingDown && Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
-                    view.translationY = 60f
+                    view.translationY = 24f * view.resources.displayMetrics.density
                     view.scaleX = 0.96f
                     view.scaleY = 0.96f
                     view.animate()
