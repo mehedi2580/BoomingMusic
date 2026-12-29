@@ -755,14 +755,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
             resetFavoritesItemAnimation(view)
         }
         favoritesPendingEntranceViews.clear()
-        binding.recyclerView.removeOnScrollListener(historyScrollListener)
-        binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
-        historyScrollingDown = false
-        historyFastScrolling = false
-        for (view in historyPendingEntranceViews) {
-            resetHistoryItemAnimation(view)
-        }
-        historyPendingEntranceViews.clear()
         binding.recyclerView.removeOnScrollListener(rediscoverScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(rediscoverChildAttachListener)
         rediscoverScrollingDown = false
@@ -771,6 +763,14 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
             resetRediscoverItemAnimation(view)
         }
         rediscoverPendingEntranceViews.clear()
+        binding.recyclerView.removeOnScrollListener(historyScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
+        historyScrollingDown = false
+        historyFastScrolling = false
+        for (view in historyPendingEntranceViews) {
+            resetHistoryItemAnimation(view)
+        }
+        historyPendingEntranceViews.clear()
         super.onDestroyView()
         _binding = null
     }
