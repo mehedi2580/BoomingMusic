@@ -92,7 +92,21 @@ class MarqueeTextView : MaterialTextView {
      */
     var marqueeEnabled: Boolean = true
         set(value) {
-            if (field == value) return
+            if (field == value) {
+                // Re-applying the same value (the player being
+                // shown for the first time after app start, when
+                // the text was set before the first layout) must
+                // still recompute the metrics and redraw, or the
+                // title/artist can stay invisible until the next
+                // song changes the text.
+                if (initialized) {
+                    applyEllipsizeMode()
+                    updateMetrics()
+                    updateRunning()
+                    invalidate()
+                }
+                return
+            }
             field = value
             if (!initialized) return
             if (!value) {
@@ -213,15 +227,35 @@ class MarqueeTextView : MaterialTextView {
     }
 
     override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (!needsMarquee || cycleDistancePx <= 0f) return
+        if (!needsMarquee || cycleDistancePx <= 0f) {
+            super.onDraw(canvas)
+            return
+        }
         val currentText = text ?: return
         if (currentText.isEmpty()) return
-        // Ghost copy one cycle after the text. The canvas is
-        // already translated by the scroll offset, so at the end
-        // of a cycle this copy sits exactly where the text
-        // started and the wrap back to offset 0 is seamless.
+        // Draw the scrolling text here instead of letting
+        // TextView draw its layout: with centered gravity a
+        // horizontally scrolling TextView lays its line out at
+        // a huge width and centers that, and when the gravity
+        // flip in applyAlignmentForMarquee lands during a
+        // layout pass the relayout can be missed, leaving the
+        // layout centered off-screen and the title/artist
+        // invisible. Drawing directly cannot drift: the canvas
+        // is already translated by the scroll offset, so the
+        // text drawn at the start padding rests exactly where
+        // its alignment puts it (centered in the main player,
+        // at the start edge in the mini player) and scrolls
+        // from there with no jump. The ghost copy one cycle
+        // later makes the wrap back to the resting position
+        // seamless. These views have no compound drawables,
+        // so skipping super.onDraw loses nothing.
         paint.color = currentTextColor
+        canvas.drawText(
+            currentText.toString(),
+            compoundPaddingLeft.toFloat(),
+            baseline.toFloat(),
+            paint
+        )
         canvas.drawText(
             currentText.toString(),
             compoundPaddingLeft + cycleDistancePx,
@@ -265,7 +299,15 @@ class MarqueeTextView : MaterialTextView {
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
         aggregatedVisible = isVisible
-        if (initialized) updateRunning()
+        if (initialized) {
+            // Becoming visible (entering the player) recomputes
+            // the metrics, so a first layout that ran before the
+            // text or width was ready cannot leave the text
+            // invisible until the next song.
+            if (isVisible) updateMetrics()
+            updateRunning()
+            if (isVisible) invalidate()
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -274,6 +316,15 @@ class MarqueeTextView : MaterialTextView {
         applyEllipsizeMode()
         updateMetrics()
         updateRunning()
+        // One more pass after the first layout, in case the
+        // text or width was not ready when this ran.
+        post {
+            if (isAttachedToWindow) {
+                updateMetrics()
+                updateRunning()
+                invalidate()
+            }
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -377,6 +428,7 @@ class MarqueeTextView : MaterialTextView {
         // frame is running to apply it (first layout, toggle
         // back on, text that now fits).
         if (!running) scrollTo(offsetPx.roundToInt(), 0)
+        invalidate()
     }
 
     /**
