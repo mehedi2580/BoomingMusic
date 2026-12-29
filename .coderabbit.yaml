@@ -1,0 +1,12 @@
+version: 3
+inheritance: true
+language: en-GB
+reviews:
+  behavior:
+    profile: chill
+  auto_review:
+    enabled: true
+    incremental_review: true
+    drafts: false
+  output:
+    review_info: true
