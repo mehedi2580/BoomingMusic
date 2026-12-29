@@ -215,7 +215,9 @@ class MarqueeTextView : MaterialTextView {
     fun setMarqueeText(newText: CharSequence) {
         if (text?.toString() == newText.toString()) {
             if (!isSelected) isSelected = true
+            updateMetrics()
             updateRunning()
+            invalidate()
             return
         }
         // onTextChanged resets the offset/phase for the new text.
@@ -293,7 +295,11 @@ class MarqueeTextView : MaterialTextView {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (initialized) updateRunning()
+        if (initialized) {
+            if (hasWindowFocus) updateMetrics()
+            updateRunning()
+            if (hasWindowFocus) invalidate()
+        }
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -381,6 +387,7 @@ class MarqueeTextView : MaterialTextView {
             if (currentText.isEmpty()) {
                 offsetPx = 0f
                 pendingReset = false
+                if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
             }
             applyAlignmentForMarquee()
             return
@@ -392,7 +399,9 @@ class MarqueeTextView : MaterialTextView {
             // set while off) is applied when it turns on.
             needsMarquee = false
             cycleDistancePx = 0f
+            if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
             applyAlignmentForMarquee()
+            invalidate()
             return
         }
         val textWidth = paint.measureText(currentText)
@@ -426,8 +435,14 @@ class MarqueeTextView : MaterialTextView {
         applyAlignmentForMarquee()
         // Show the kept/resting position right away when no
         // frame is running to apply it (first layout, toggle
-        // back on, text that now fits).
-        if (!running) scrollTo(offsetPx.roundToInt(), 0)
+        // back on, text that now fits). Text that fits is
+        // always shown at offset 0, even if a frame was still
+        // running for the previous longer text.
+        if (!needsMarquee) {
+            if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
+        } else if (!running) {
+            scrollTo(offsetPx.roundToInt(), 0)
+        }
         invalidate()
     }
 
