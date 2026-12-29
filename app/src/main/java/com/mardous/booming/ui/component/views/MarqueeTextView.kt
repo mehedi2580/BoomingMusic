@@ -96,14 +96,24 @@ class MarqueeTextView : MaterialTextView {
             field = value
             if (!initialized) return
             if (!value) {
-                resetScroll()
+                // Keep the current scroll position so turning
+                // scrolling back on resumes from where the text
+                // was instead of jumping back to the beginning.
+                // Only the displayed offset returns to zero, which
+                // the ellipsized static text needs.
+                stopFrames()
+                if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
             } else {
                 // Turning scrolling back on starts moving right
-                // away instead of waiting out the cycle hold.
+                // away from the kept position instead of waiting
+                // out the cycle hold.
                 holdRemainingMs = 0f
             }
             applyEllipsizeMode()
             updateMetrics()
+            if (value && needsMarquee) {
+                scrollTo(offsetPx.roundToInt(), 0)
+            }
             updateRunning()
             invalidate()
         }
@@ -117,8 +127,26 @@ class MarqueeTextView : MaterialTextView {
     /** Scroll distance of one full loop: text width + ghost gap. */
     private var cycleDistancePx: Float = 0f
 
-    /** Current scroll offset within the cycle. */
+    /**
+     * Scroll offset of the text's own resting position: where
+     * the layout alignment puts it (centered in the main
+     * player, at the start edge in the mini player). Scrolling
+     * starts from this position and each cycle holds here, so
+     * the text never jumps to a different position when
+     * scrolling turns on or a cycle restarts. The offset runs
+     * from here to here plus [cycleDistancePx].
+     */
+    private var baseOffsetPx: Float = 0f
+
+    /** Current scroll offset, within the cycle from [baseOffsetPx]. */
     private var offsetPx: Float = 0f
+
+    /**
+     * True when the next metrics pass must place the text at
+     * its resting position (new text), instead of keeping the
+     * current phase of the cycle.
+     */
+    private var pendingReset: Boolean = true
 
     /** Remaining hold-at-the-start time before scrolling resumes. */
     private var holdRemainingMs: Float = INITIAL_DELAY_MS
@@ -178,9 +206,9 @@ class MarqueeTextView : MaterialTextView {
         }
         // onTextChanged resets the offset/phase for the new text.
         text = newText
-        scrollTo(0, 0)
         if (!isSelected) isSelected = true
         updateMetrics()
+        scrollTo(offsetPx.roundToInt(), 0)
         updateRunning()
     }
 
@@ -218,7 +246,9 @@ class MarqueeTextView : MaterialTextView {
     override fun setSelected(selected: Boolean) {
         super.setSelected(selected)
         if (!initialized) return
-        if (!selected) resetScroll()
+        // Losing selection only pauses the scroll; the text
+        // keeps its position and resumes from there instead
+        // of jumping back to the beginning.
         updateRunning()
     }
 
@@ -257,7 +287,12 @@ class MarqueeTextView : MaterialTextView {
         // Deliberately no offset/clock reset here: a resize (the
         // usual song-change relayout) must not restart the scroll.
         updateMetrics()
-        if (!needsMarquee) resetScroll()
+        if (!needsMarquee) {
+            if (marqueeEnabled) resetScroll()
+            if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
+        } else if (!running) {
+            scrollTo(offsetPx.roundToInt(), 0)
+        }
         updateRunning()
     }
 
@@ -291,11 +326,27 @@ class MarqueeTextView : MaterialTextView {
         ) {
             needsMarquee = false
             cycleDistancePx = 0f
+            baseOffsetPx = 0f
+            if (currentText.isEmpty()) {
+                offsetPx = 0f
+                pendingReset = false
+            }
+            applyAlignmentForMarquee()
+            return
+        }
+        if (!marqueeEnabled) {
+            // Static ellipsized text; keep the scroll position
+            // untouched so turning scrolling back on resumes
+            // from the same place. A pending reset (new text
+            // set while off) is applied when it turns on.
+            needsMarquee = false
+            cycleDistancePx = 0f
             applyAlignmentForMarquee()
             return
         }
         val textWidth = paint.measureText(currentText)
-        needsMarquee = marqueeEnabled && textWidth > availableWidth + 1f
+        val oldBaseOffsetPx = baseOffsetPx
+        needsMarquee = textWidth > availableWidth + 1f
         cycleDistancePx = if (needsMarquee) {
             // Ghost gap of a third of the view width, like the
             // platform marquee, so the copies never overlap.
@@ -303,19 +354,59 @@ class MarqueeTextView : MaterialTextView {
         } else {
             0f
         }
-        if (cycleDistancePx > 0f && offsetPx >= cycleDistancePx) {
-            offsetPx %= cycleDistancePx
+        baseOffsetPx = if (needsMarquee) {
+            restingOffsetPx(textWidth, availableWidth.toFloat())
+        } else {
+            0f
         }
+        offsetPx = when {
+            pendingReset || !needsMarquee -> baseOffsetPx
+            cycleDistancePx > 0f -> {
+                // Keep the phase of the cycle when the resting
+                // position moves (resize, toggle back on), so
+                // the text stays where it was.
+                val phasePx = offsetPx - oldBaseOffsetPx
+                baseOffsetPx + ((phasePx % cycleDistancePx) +
+                    cycleDistancePx) % cycleDistancePx
+            }
+            else -> baseOffsetPx
+        }
+        pendingReset = false
         applyAlignmentForMarquee()
+        // Show the kept/resting position right away when no
+        // frame is running to apply it (first layout, toggle
+        // back on, text that now fits).
+        if (!running) scrollTo(offsetPx.roundToInt(), 0)
     }
 
     /**
-     * While scrolling, the text must start at the start edge:
-     * with centered gravity a horizontally scrolling TextView
-     * lays its line out at a huge width and centers that, which
-     * pushes long text completely off-screen (the main player
-     * title/artist disappeared). Short or non-scrolling text
-     * keeps the layout's original (centered) alignment.
+     * Offset that leaves the text at the position its layout
+     * alignment gives it: centered text stays centered (the
+     * overflow is split over both edges), end-aligned text
+     * stays at the end, start-aligned text at the start edge.
+     * Scrolling and syncing happen from this position.
+     */
+    private fun restingOffsetPx(textWidth: Float, availableWidth: Float): Float {
+        val overflowPx = (textWidth - availableWidth).coerceAtLeast(0f)
+        val horizontal = originalHorizontalGravity and
+            Gravity.HORIZONTAL_GRAVITY_MASK
+        return when (horizontal) {
+            Gravity.CENTER_HORIZONTAL -> overflowPx / 2f
+            Gravity.RIGHT -> overflowPx
+            else -> 0f
+        }
+    }
+
+    /**
+     * While scrolling, the line itself must be laid out from
+     * the start edge: with centered gravity a horizontally
+     * scrolling TextView lays its line out at a huge width and
+     * centers that, which pushes long text completely
+     * off-screen (the main player title/artist disappeared).
+     * The centered position is kept through [baseOffsetPx]
+     * instead, so the text still rests where its alignment
+     * puts it and scrolls from there. Short or non-scrolling
+     * text keeps the layout's original alignment.
      */
     private fun applyAlignmentForMarquee() {
         if (!initialized) return
@@ -339,10 +430,12 @@ class MarqueeTextView : MaterialTextView {
     }
 
     private fun resetScroll() {
-        offsetPx = 0f
+        // The resting position depends on the text and view
+        // width, so the actual offset is applied by the next
+        // updateMetrics() pass.
+        pendingReset = true
         holdRemainingMs = INITIAL_DELAY_MS
         lastFrameNanos = 0L
-        if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
     }
 
     private fun updateRunning() {
@@ -384,17 +477,18 @@ class MarqueeTextView : MaterialTextView {
                     holdRemainingMs -= consumed
                     dtMs -= consumed
                 } else {
-                    val remainingPx = cycleDistancePx - offsetPx
+                    val remainingPx = baseOffsetPx + cycleDistancePx - offsetPx
                     val advancePx = speedPxPerMs * dtMs
                     if (advancePx < remainingPx) {
                         offsetPx += advancePx
                         dtMs = 0f
                     } else {
                         // Wrap: the ghost copy is now exactly at
-                        // the start position, so resetting the
-                        // offset is invisible; hold, then scroll.
+                        // the resting position, so returning the
+                        // offset there is invisible; hold, then
+                        // scroll again from the same position.
                         dtMs -= remainingPx / speedPxPerMs
-                        offsetPx = 0f
+                        offsetPx = baseOffsetPx
                         holdRemainingMs = syncHoldMs()
                     }
                 }
@@ -445,7 +539,8 @@ class MarqueeTextView : MaterialTextView {
         if (holdRemainingMs > 0f) return holdRemainingMs
         val speedPxPerMs = scrollSpeedPxPerSecond() / 1000f
         if (speedPxPerMs <= 0f) return INITIAL_DELAY_MS
-        val remainingPx = (cycleDistancePx - offsetPx).coerceAtLeast(0f)
+        val remainingPx = (baseOffsetPx + cycleDistancePx - offsetPx)
+            .coerceAtLeast(0f)
         return remainingPx / speedPxPerMs + INITIAL_DELAY_MS
     }
 
