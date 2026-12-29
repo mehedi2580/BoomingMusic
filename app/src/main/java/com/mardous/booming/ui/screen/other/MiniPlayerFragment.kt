@@ -58,6 +58,7 @@ import com.mardous.booming.ui.component.base.SkipButtonTouchHandler
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_NEXT
 import com.mardous.booming.ui.component.base.SkipButtonTouchHandler.Companion.DIRECTION_PREVIOUS
 import com.mardous.booming.ui.screen.player.PlayerViewModel
+import com.mardous.booming.util.MINI_PLAYER_SCROLLING_TEXT
 import com.mardous.booming.util.NOW_PLAYING_SCREEN
 import com.mardous.booming.util.PROGRESS_BAR_STYLE
 import com.mardous.booming.util.Preferences
@@ -590,6 +591,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         defaultPlayPauseTint = binding.actionPlayPause.iconTint
         defaultRingColor = binding.progressBar.indicatorColor.firstOrNull()
         defaultRingTrackColor = binding.progressBar.trackColor
+        applyMiniScrollingText()
         controlsPending = false
         lastCoverSongId = Long.MIN_VALUE
         lastCoverDateModified = Long.MIN_VALUE
@@ -824,6 +826,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // play/pause change.
         if (_binding != null) {
             setUpProgressStyle()
+            applyMiniScrollingText()
             // The color mode may have changed in Settings while
             // paused; re-apply instead of keeping the old mode's
             // title color until the next song change, and
@@ -867,6 +870,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         if (key == PROGRESS_BAR_STYLE || key == SQUIGGLY_SEEK_BAR) {
             setUpProgressStyle()
         }
+        if (key == MINI_PLAYER_SCROLLING_TEXT) {
+            applyMiniScrollingText()
+        }
         // Color mode (per now-playing style) or the style itself
         // changed: repaint the title for the new mode right away
         // instead of waiting for the regenerated scheme, and
@@ -885,6 +891,13 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 precomputeCurrentAndNeighbours()
             }
         }
+    }
+
+    private fun applyMiniScrollingText() {
+        val currentBinding = _binding ?: return
+        val enabled = Preferences.miniPlayerScrollingText
+        currentBinding.songTitle.marqueeEnabled = enabled
+        currentBinding.songArtist.marqueeEnabled = enabled
     }
 
     fun setupButtonStyle() {

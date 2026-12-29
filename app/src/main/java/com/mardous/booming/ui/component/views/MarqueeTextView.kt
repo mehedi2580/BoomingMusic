@@ -74,6 +74,22 @@ class MarqueeTextView : MaterialTextView {
     /** False until [init] has run; guards virtual calls from super. */
     private var initialized: Boolean = false
 
+    /**
+     * Whether the marquee may scroll. When false the text stays
+     * still and ellipsizes at the end instead.
+     */
+    var marqueeEnabled: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!initialized) return
+            if (!value) resetScroll()
+            applyEllipsizeMode()
+            updateMetrics()
+            updateRunning()
+            invalidate()
+        }
+
     /** True while the frame callback is scheduled. */
     private var running: Boolean = false
 
@@ -223,10 +239,14 @@ class MarqueeTextView : MaterialTextView {
     }
 
     private fun applyEllipsizeMode() {
-        val target = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) {
-            TextUtils.TruncateAt.MARQUEE
-        } else {
-            null
+        // Horizontal scrolling would defeat the end ellipsis
+        // shown while the marquee is disabled.
+        setHorizontallyScrolling(marqueeEnabled)
+        val target = when {
+            !marqueeEnabled -> TextUtils.TruncateAt.END
+            layoutDirection == View.LAYOUT_DIRECTION_RTL ->
+                TextUtils.TruncateAt.MARQUEE
+            else -> null
         }
         if (ellipsize != target) ellipsize = target
     }
@@ -242,7 +262,7 @@ class MarqueeTextView : MaterialTextView {
             return
         }
         val textWidth = paint.measureText(currentText)
-        needsMarquee = textWidth > availableWidth + 1f
+        needsMarquee = marqueeEnabled && textWidth > availableWidth + 1f
         cycleDistancePx = if (needsMarquee) {
             // Ghost gap of a third of the view width, like the
             // platform marquee, so the copies never overlap.
@@ -264,7 +284,7 @@ class MarqueeTextView : MaterialTextView {
 
     private fun updateRunning() {
         cachedAnimatorScale = animatorDurationScale()
-        val shouldRun = initialized && needsMarquee &&
+        val shouldRun = initialized && marqueeEnabled && needsMarquee &&
             isAttachedToWindow && aggregatedVisible && hasWindowFocus() &&
             (isSelected || isFocused) && cachedAnimatorScale != 0f
         if (shouldRun && !running) {

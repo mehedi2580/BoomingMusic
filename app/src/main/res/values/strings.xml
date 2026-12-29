@@ -816,6 +816,8 @@
     <string name="progress_bar_style_squiggly">Squiggly</string>
     <string name="scrolling_text_title">Enable scrolling text</string>
     <string name="scrolling_text_summary">Scrolls song titles when too long to fit. May use slightly more battery.</string>
+    <string name="mini_player_scrolling_text_title">Mini Player scrolling text</string>
+    <string name="mini_player_scrolling_text_summary">Scrolls song titles in the Mini Player when too long to fit. May use slightly more battery.</string>
     <string name="extra_controls_title">Extra controls</string>
     <string name="extra_controls_summary">Add extra controls for mini player</string>
     <string name="adaptive_controls_title">Adaptive controls</string>

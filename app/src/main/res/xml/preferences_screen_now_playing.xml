@@ -189,6 +189,15 @@
 
         <SwitchPreferenceCompat
             app:iconSpaceReserved="true"
+            app:title="@string/mini_player_scrolling_text_title"
+            app:summary="@string/mini_player_scrolling_text_summary"
+            app:defaultValue="true"
+            app:layout="@layout/list_item_view"
+            app:widgetLayout="@layout/preference_switch"
+            app:key="mini_player_scrolling_text" />
+
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="true"
             app:title="@string/prefer_remaining_time_title"
             app:summary="@string/prefer_remaining_time_summary"
             app:defaultValue="false"
