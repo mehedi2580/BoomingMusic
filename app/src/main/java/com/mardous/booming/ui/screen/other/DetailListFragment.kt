@@ -152,7 +152,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         if (historyScrollingDown && !historyFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
-            view.translationY = 24f * view.resources.displayMetrics.density
+            view.translationY = 60f
             view.scaleX = 0.96f
             view.scaleY = 0.96f
             view.animate()
@@ -263,7 +263,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         if (rediscoverScrollingDown && !rediscoverFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
-            view.translationY = 24f * view.resources.displayMetrics.density
+            view.translationY = 60f
             view.scaleX = 0.96f
             view.scaleY = 0.96f
             view.animate()
@@ -375,7 +375,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         if (favoritesScrollingDown && !favoritesFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
-            view.translationY = 24f * view.resources.displayMetrics.density
+            view.translationY = 60f
             view.scaleX = 0.96f
             view.scaleY = 0.96f
             view.animate()
@@ -487,7 +487,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         if (topTracksScrollingDown && !topTracksFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
-            view.translationY = 24f * view.resources.displayMetrics.density
+            view.translationY = 60f
             view.scaleX = 0.96f
             view.scaleY = 0.96f
             view.animate()

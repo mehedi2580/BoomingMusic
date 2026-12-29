@@ -157,7 +157,7 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
         if (filesScrollingDown && !filesFastScrolling && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
-            view.translationY = 24f * view.resources.displayMetrics.density
+            view.translationY = 60f
             view.scaleX = 0.96f
             view.scaleY = 0.96f
             view.animate()
