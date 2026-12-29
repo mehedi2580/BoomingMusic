@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="metadata/en-US/images/icon.png" width="160" height="160" alt="Booming Music icon">
+<img src="metadata/en-US/images/icon.png" width="160" height="160" alt="Music icon">
 
-# Booming Music
+# Music
 
 A fork of [BoomingMusic](https://github.com/mardous/BoomingMusic), made better
 than the original with extra options and refinements.
 
-[![Latest Release](https://img.shields.io/github/v/release/mehedi2580/BoomingMusic?style=for-the-badge&label=Release&logo=github)](https://github.com/mehedi2580/BoomingMusic/releases/latest)
-[![License: GPL v3](https://img.shields.io/github/license/mehedi2580/BoomingMusic?style=for-the-badge&color=orange&label=License&logo=gnu)](LICENSE.txt)
+[![Latest Release](https://img.shields.io/github/v/release/mehedi2580/Music?style=for-the-badge&label=Release&logo=github)](https://github.com/mehedi2580/Music/releases/latest)
+[![License: GPL v3](https://img.shields.io/github/license/mehedi2580/Music?style=for-the-badge&color=orange&label=License&logo=gnu)](LICENSE.txt)
 
 </div>
 
@@ -35,7 +35,7 @@ More improvements will be added over time.
 ## Download
 
 Download the latest stable release from
-**[GitHub Releases](https://github.com/mehedi2580/BoomingMusic/releases/latest)**
+**[GitHub Releases](https://github.com/mehedi2580/Music/releases/latest)**
 — APKs for arm64-v8a, armeabi-v7a, universal, x86 and x86_64, as separate
 downloads. Most phones need **arm64-v8a**.
 

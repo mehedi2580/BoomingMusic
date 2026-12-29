@@ -229,7 +229,7 @@
     <string name="shuffle_mode">โหมดสุ่ม</string>
     <string name="repeat_mode">โหมดทำซ้ำ</string>
     <string name="action_more">เพิ่มเติม</string>
-    <string name="app_widget_tap_to_play">แตะเพื่อเปิดBooming Music</string>
+    <string name="app_widget_tap_to_play">แตะเพื่อเปิดMusic</string>
     <string name="app_widget_card">การ์ด</string>
     <string name="app_widget_card_desc">สไตล์มินิมอลและเรียบง่าย</string>
     <string name="action_seek_backward">กรอกลับ</string>
@@ -446,7 +446,7 @@
     <string name="telegram_community_summary">เข้าร่วมคอมมูนิตี้ Telegram ของเราเพื่อติดตามข่าวสารการอัปเดตใหม่ๆ</string>
     <string name="view_profile_on_github">ดูโปรไฟล์บน GitHub</string>
     <string name="telegram_community">คอมมูนิตี้ Telegram</string>
-    <string name="translators_summary">ขอบคุณทุกคนที่ทำให้ Booming Music มีให้พร้อมใช้งานหลายภาษา</string>
+    <string name="translators_summary">ขอบคุณทุกคนที่ทำให้ Music มีให้พร้อมใช้งานหลายภาษา</string>
     <string name="support_my_work">สนับสนุนงานของฉัน</string>
     <string name="report_bugs">รายงาน bugs</string>
     <string name="report_bugs_summary">รายงาน bugs หรือ ขอเพิ่มฟีเจอร์ใหม่ๆ</string>
@@ -463,7 +463,7 @@
     <string name="advanced_title">ขั้นสูง</string>
     <string name="advanced_summary">ภาษาและการตั้งค่าอื่นๆ สำหรับผู้ใช้ขั้นสูง</string>
     <string name="about_title">เกี่ยวกับ</string>
-    <string name="about_summary">Booming Music %s, แตะเพื่อดูข้อมูลเพิ่มเติม</string>
+    <string name="about_summary">Music %s, แตะเพื่อดูข้อมูลเพิ่มเติม</string>
     <string name="general_header">ทั่วไป</string>
     <string name="library_header">ไลบรารี</string>
     <string name="headphones_header">หูฟัง</string>
@@ -579,7 +579,7 @@
     <string name="listenbrainz_title">ListenBrainz</string>
     <string name="preferred_image_size_title">ขนาดรูปภาพที่ต้องการ</string>
     <string name="listenbrainz_now_playing_summary">แสดงการเล่นที่กำลังเล่นอยู่ติดตามเพลงได้แบบเรียลไทม์บนโปรไฟล์ ListenBrainz ของคุณ</string>
-    <string name="cannot_download_lyrics">Booming Music ไม่พบเนื้อเพลงสำหรับเพลงนี้ คุณต้องการค้นหาด้วยตนเองหรือไม่?</string>
+    <string name="cannot_download_lyrics">Music ไม่พบเนื้อเพลงสำหรับเพลงนี้ คุณต้องการค้นหาด้วยตนเองหรือไม่?</string>
     <string name="remove_from_whitelist">คุณต้องการลบโฟลเดอร์นี้ออกจากรายการที่อนุญาตหรือไม่?</string>
     <string name="grant_access_action">ให้สิทธิ์การเข้าถึง</string>
     <string name="album_shuffle_mode_title">โหมดสุ่มอัลบั้ม</string>
@@ -596,7 +596,7 @@
     <string name="could_not_delete_backup">ไม่สามารถลบข้อมูลสำรองได้</string>
     <string name="online_artist_images_title">ดาวน์โหลดภาพศิลปิน</string>
     <string name="on_song_click_play_only_this_song_title">เล่นเฉพาะเพลงนี้เท่านั้น</string>
-    <string name="saf_access_required_message">Booming Music จำเป็นต้องได้รับอนุญาตในการเข้าถึงไฟล์เหล่านี้ โปรดเลือกโฟลเดอร์หลักที่เก็บไฟล์เพลงของคุณ</string>
+    <string name="saf_access_required_message">Music จำเป็นต้องได้รับอนุญาตในการเข้าถึงไฟล์เหล่านี้ โปรดเลือกโฟลเดอร์หลักที่เก็บไฟล์เพลงของคุณ</string>
     <string name="lastfm_login_title">เข้าสู่ระบบ Last.fm</string>
     <string name="reset_tempo">รีเซ็ตจังหวะเพลง</string>
     <string name="permission_external_storage_description">แอปจำเป็นต้องได้รับอนุญาตในการเข้าถึงพื้นที่จัดเก็บข้อมูลของอุปกรณ์เพื่อเล่นเพลง</string>
@@ -620,7 +620,7 @@
     <string name="playback_error_code">เกิดข้อผิดพลาดในการเล่น (%s)</string>
     <string name="the_profile_could_not_be_saved">ไม่สามารถบันทึกโปรไฟล์ได้</string>
     <string name="profile_saved_successfully">บันทึกโปรไฟล์สำเร็จแล้ว</string>
-    <string name="initial_configuration_subtitle">ปรับแต่ง Booming Music ให้ตรงกับความต้องการของคุณก่อนเริ่มต้นใช้งาน</string>
+    <string name="initial_configuration_subtitle">ปรับแต่ง Music ให้ตรงกับความต้องการของคุณก่อนเริ่มต้นใช้งาน</string>
     <string name="autoeq_profile_imported_successfully">นำเข้าโปรไฟล์ AutoEq สำเร็จแล้ว</string>
     <string name="playlist_x_not_imported">เพลย์ลิสต์ %s ไม่ได้ถูกนำเข้า</string>
     <string name="select_a_file_to_save_the_exported_profiles">เลือกไฟล์เพื่อบันทึกโปรไฟล์ที่จะส่งออก</string>
@@ -658,7 +658,7 @@
     <string name="listenbrainz_scrobbling_summary">บันทึกเพลงที่เล่นแล้วลงในประวัติการฟัง ListenBrainz ของคุณโดยอัตโนมัติ</string>
     <string name="checking_please_wait">กำลังตรวจสอบ โปรดรอสักครู่…</string>
     <string name="show_total_duration">แสดงระยะเวลา</string>
-    <string name="help_with_translations_summary">คุณสามารถมีส่วนร่วมในโปรเจคนี้ได้โดยการช่วยแปล Booming Music เป็นภาษาอื่นๆ</string>
+    <string name="help_with_translations_summary">คุณสามารถมีส่วนร่วมในโปรเจคนี้ได้โดยการช่วยแปล Music เป็นภาษาอื่นๆ</string>
     <string name="autoeq_profile_x_deleted">โปรไฟล์AutoEq \"%s\" ถูกลบแล้ว</string>
     <string name="import_autoeq_profile">นำเข้าโปรไฟล์ AutoEq</string>
     <string name="skip_silence_title">ข้ามความเงียบ</string>

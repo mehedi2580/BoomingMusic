@@ -67,7 +67,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
-          echo "Building BoomingMusic $VERSION (prerelease=$PRERELEASE)"
+          echo "Building Music $VERSION (prerelease=$PRERELEASE)"
       - name: Configure signing (required for publish, debug fallback for test builds)
         id: signing
         env:
@@ -116,7 +116,7 @@ jobs:
       - name: Collect APKs
         run: |
           mkdir -p dist
-          find app/build/outputs/apk/github/release -name 'BoomingMusic-*.apk' -exec cp {} dist/ \;
+          find app/build/outputs/apk/github/release -name 'Music-*.apk' -exec cp {} dist/ \;
           ls -lh dist
           COUNT=$(ls dist/*.apk | wc -l)
           echo "Collected $COUNT APKs"
@@ -148,32 +148,32 @@ jobs:
       - name: Upload arm64-v8a APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-${{ steps.version.outputs.version }}-github-arm64-v8a
-          path: dist/BoomingMusic-*-github-arm64-v8a.apk
+          name: Music-${{ steps.version.outputs.version }}-github-arm64-v8a
+          path: dist/Music-*-github-arm64-v8a.apk
           if-no-files-found: error
       - name: Upload armeabi-v7a APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-${{ steps.version.outputs.version }}-github-armeabi-v7a
-          path: dist/BoomingMusic-*-github-armeabi-v7a.apk
+          name: Music-${{ steps.version.outputs.version }}-github-armeabi-v7a
+          path: dist/Music-*-github-armeabi-v7a.apk
           if-no-files-found: error
       - name: Upload x86 APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-${{ steps.version.outputs.version }}-github-x86
-          path: dist/BoomingMusic-*-github-x86.apk
+          name: Music-${{ steps.version.outputs.version }}-github-x86
+          path: dist/Music-*-github-x86.apk
           if-no-files-found: error
       - name: Upload x86_64 APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-${{ steps.version.outputs.version }}-github-x86_64
-          path: dist/BoomingMusic-*-github-x86_64.apk
+          name: Music-${{ steps.version.outputs.version }}-github-x86_64
+          path: dist/Music-*-github-x86_64.apk
           if-no-files-found: error
       - name: Upload universal APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BoomingMusic-${{ steps.version.outputs.version }}-github-universal
-          path: dist/BoomingMusic-*-github-universal.apk
+          name: Music-${{ steps.version.outputs.version }}-github-universal
+          path: dist/Music-*-github-universal.apk
           if-no-files-found: error
   publish-release:
     name: Publish GitHub release with split APK assets
@@ -187,7 +187,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: dist
-          pattern: BoomingMusic-*-github-*
+          pattern: Music-*-github-*
           merge-multiple: true
       - name: Verify APK signer fingerprint
         env:

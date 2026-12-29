@@ -21,27 +21,27 @@ import com.mardous.booming.BuildConfig
 
 object Constants {
     // Support Email
-    const val SUPPORT_EMAIL = "support@boomingmusic.org"
+    const val SUPPORT_EMAIL = "mehedihasan1853@gmail.com"
 
     // App-related URLs
-    const val WEBSITE_LINK = "https://www.boomingmusic.org"
-    const val CHANGELOG_LINK = "$WEBSITE_LINK/changelog"
-    const val TERMS_OF_SERVICE_LINK = "$WEBSITE_LINK/terms-of-service"
-    const val PRIVACY_POLICY_LINK = "$WEBSITE_LINK/privacy-policy"
+    const val WEBSITE_LINK = "https://github.com/mehedi2580/Music"
+    const val CHANGELOG_LINK = "$WEBSITE_LINK/releases"
+    const val TERMS_OF_SERVICE_LINK = "https://www.boomingmusic.org/terms-of-service"
+    const val PRIVACY_POLICY_LINK = "https://www.boomingmusic.org/privacy-policy"
 
     const val AUTHOR_GITHUB_URL = "https://www.github.com/mardous"
-    const val APP_GITHUB_URL = "https://www.github.com/mardous/BoomingMusic"
+    const val APP_GITHUB_URL = "https://github.com/mehedi2580/Music"
     const val ISSUE_TRACKER_LINK = "$APP_GITHUB_URL/issues"
     const val COMMUNITY_LINK = "$APP_GITHUB_URL/wiki/Community"
     const val FAQ_LINK = "$APP_GITHUB_URL/wiki/FAQ"
 
     const val TRANSLATIONS_LINK = "https://hosted.weblate.org/engage/booming-music/"
-    const val TELEGRAM_LINK = "https://t.me/mardousdev"
+    const val TELEGRAM_LINK = "https://t.me/Mehedi322"
 
     // External Links
     const val DOWNLOAD_URL = BuildConfig.DOWNLOAD_URL
     const val DONATION_LINK = BuildConfig.DONATION_LINK
 
-    const val USER_AGENT = "BoomingMusic/${BuildConfig.VERSION_NAME} ($APP_GITHUB_URL)"
-    const val SIMPLE_USER_AGENT = "BoomingMusic/${BuildConfig.VERSION_NAME}"
+    const val USER_AGENT = "Music/${BuildConfig.VERSION_NAME} (https://github.com/mehedi2580/Music)"
+    const val SIMPLE_USER_AGENT = "Music/${BuildConfig.VERSION_NAME}"
 }
