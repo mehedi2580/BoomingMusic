@@ -299,7 +299,24 @@ class MarqueeTextView : MaterialTextView {
         // later makes the wrap back to the resting position
         // seamless. These views have no compound drawables,
         // so skipping super.onDraw loses nothing.
+        //
+        // Clip to the content area between the start and end
+        // padding lines: without this the scrolling text runs
+        // past both lines to the very edges of the view, so
+        // the ghost copy re-enters from the far edge of the
+        // screen instead of from the gap at the text's end
+        // line, and the tail likewise leaves past the start
+        // line. The canvas is translated by the scroll offset,
+        // so the clip bounds shift with it to stay fixed on
+        // the padding lines.
         paint.color = currentTextColor
+        val saveCount = canvas.save()
+        canvas.clipRect(
+            scrollX + compoundPaddingLeft,
+            0,
+            scrollX + width - compoundPaddingRight,
+            height
+        )
         canvas.drawText(
             currentText.toString(),
             compoundPaddingLeft.toFloat(),
@@ -316,6 +333,7 @@ class MarqueeTextView : MaterialTextView {
             baseline.toFloat(),
             paint
         )
+        canvas.restoreToCount(saveCount)
     }
 
     override fun onTextChanged(
