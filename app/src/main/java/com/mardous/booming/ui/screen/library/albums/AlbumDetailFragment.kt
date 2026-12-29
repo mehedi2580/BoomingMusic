@@ -23,6 +23,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.updatePadding
@@ -30,6 +31,7 @@ import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import coil3.request.crossfade
 import com.google.android.material.transition.MaterialArcMotion
 import com.google.android.material.transition.MaterialContainerTransform
@@ -116,9 +118,71 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         }
     }
 
+
+    // Album detail-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var albumDetailScrollingDown = false
+
+    private val albumDetailScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                albumDetailScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                albumDetailScrollingDown = false
+            }
+        }
+    }
+
+    private val albumDetailChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetAlbumDetailItemAnimation(view)
+                    return
+                }
+                if (albumDetailScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetAlbumDetailItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetAlbumDetailItemAnimation(view)
+            }
+        }
+
+    private fun resetAlbumDetailItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentAlbumDetailBinding.bind(view)
+        binding.recyclerView.addOnScrollListener(albumDetailScrollListener)
+        binding.recyclerView.addOnChildAttachStateChangeListener(albumDetailChildAttachListener)
         setSupportActionBar(binding.toolbar, "")
         materialSharedAxis(view, prepareTransition = false)
 
@@ -399,6 +463,9 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(albumDetailScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(albumDetailChildAttachListener)
+        albumDetailScrollingDown = false
         binding.recyclerView.layoutManager = null
         binding.recyclerView.adapter = null
         super.onDestroyView()

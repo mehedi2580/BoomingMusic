@@ -78,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -412,6 +413,33 @@ fun QueueScreen(
     val latestDisplayedCurrentIndex by rememberUpdatedState(displayedCurrentIndex)
 
     val listState = rememberLazyListState(position.current.coerceAtLeast(0))
+
+    // Queue-only downward entrance animation. Rows entering
+    // from the bottom while scrolling down animate every time;
+    // scrolling back up never animates. Direction is tracked
+    // from the first visible row position and cleared when
+    // scrolling stops, so the first paint never animates.
+    var queueScrollingDown by remember { mutableStateOf(false) }
+    LaunchedEffect(listState) {
+        var lastIndex = listState.firstVisibleItemIndex
+        var lastOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress
+            )
+        }.collect { (index, offset, scrolling) ->
+            if (!scrolling) {
+                queueScrollingDown = false
+            } else if (index != lastIndex || offset != lastOffset) {
+                queueScrollingDown =
+                    index > lastIndex || (index == lastIndex && offset > lastOffset)
+            }
+            lastIndex = index
+            lastOffset = offset
+        }
+    }
 
     // The locate button keeps the old Queue show rule (only
     // while the current row is off-screen), and never shows
@@ -1279,6 +1307,23 @@ fun QueueScreen(
                         key = { _, item -> item.key }
                     ) { index, song ->
                         ReorderableItem(reorderableListState, key = song.key) {
+                            val queueAnimateEntrance = remember(song.key) {
+                                queueScrollingDown && Preferences.songListAnimation
+                            }
+                            val queueEntrance = remember(song.key) {
+                                Animatable(if (queueAnimateEntrance) 0f else 1f)
+                            }
+                            LaunchedEffect(song.key) {
+                                if (queueAnimateEntrance) {
+                                    queueEntrance.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(
+                                            durationMillis = 260,
+                                            easing = LinearOutSlowInEasing
+                                        )
+                                    )
+                                }
+                            }
                             // Identity, not published index: during a
                             // drag this row's displayed index moves
                             // with the entry, and displayedCurrentIndex
@@ -1332,13 +1377,22 @@ fun QueueScreen(
                                 else -> "Paused"
                             }
                             Surface(
-                                modifier = if (isActiveCurrentSong) {
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = queueEntrance.value
+                                    translationY = 60f * (1f - queueEntrance.value)
+                                    val queueEntranceScale =
+                                        0.96f + 0.04f * queueEntrance.value
+                                    scaleX = queueEntranceScale
+                                    scaleY = queueEntranceScale
+                                }.then(
+                                    if (isActiveCurrentSong) {
                                     Modifier.semantics {
                                         stateDescription = nowPlayingDescription
                                     }
                                 } else {
                                     Modifier
-                                },
+                                }
+                                ),
                                 onClick = {
                                     if (isCurrentSong) {
                                         playerViewModel.togglePlayPause()

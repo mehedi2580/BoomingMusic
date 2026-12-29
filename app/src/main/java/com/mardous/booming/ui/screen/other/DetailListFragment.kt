@@ -192,6 +192,126 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         view.scaleY = 1f
     }
 
+
+    // Favorites-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var favoritesScrollingDown = false
+
+    private val favoritesScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                favoritesScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                favoritesScrollingDown = false
+            }
+        }
+    }
+
+    private val favoritesChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetFavoritesItemAnimation(view)
+                    return
+                }
+                if (favoritesScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetFavoritesItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetFavoritesItemAnimation(view)
+            }
+        }
+
+    private fun resetFavoritesItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
+
+    // Top Tracks-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var topTracksScrollingDown = false
+
+    private val topTracksScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                topTracksScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                topTracksScrollingDown = false
+            }
+        }
+    }
+
+    private val topTracksChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetTopTracksItemAnimation(view)
+                    return
+                }
+                if (topTracksScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetTopTracksItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetTopTracksItemAnimation(view)
+            }
+        }
+
+    private fun resetTopTracksItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         contentType = args.type
@@ -211,6 +331,14 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
             binding.recyclerView.addOnChildAttachStateChangeListener(rediscoverChildAttachListener)
         }
 
+        if (contentType == ContentType.Favorites) {
+            binding.recyclerView.addOnScrollListener(favoritesScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(favoritesChildAttachListener)
+        }
+        if (contentType == ContentType.TopTracks) {
+            binding.recyclerView.addOnScrollListener(topTracksScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(topTracksChildAttachListener)
+        }
         setupButtons()
         loadContent()
         binding.toolbar.setTitle(contentType.titleRes)
@@ -403,6 +531,12 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(topTracksScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(topTracksChildAttachListener)
+        topTracksScrollingDown = false
+        binding.recyclerView.removeOnScrollListener(favoritesScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(favoritesChildAttachListener)
+        favoritesScrollingDown = false
         binding.recyclerView.removeOnScrollListener(historyScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
         historyScrollingDown = false

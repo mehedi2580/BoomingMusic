@@ -23,6 +23,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.updatePadding
@@ -124,9 +125,71 @@ class ArtistDetailFragment : AbsMainActivityFragment(R.layout.fragment_artist_de
         }
     }
 
+
+    // Artist detail-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var artistDetailScrollingDown = false
+
+    private val artistDetailScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                artistDetailScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                artistDetailScrollingDown = false
+            }
+        }
+    }
+
+    private val artistDetailChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetArtistDetailItemAnimation(view)
+                    return
+                }
+                if (artistDetailScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetArtistDetailItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetArtistDetailItemAnimation(view)
+            }
+        }
+
+    private fun resetArtistDetailItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentArtistDetailBinding.bind(view)
+        binding.recyclerView.addOnScrollListener(artistDetailScrollListener)
+        binding.recyclerView.addOnChildAttachStateChangeListener(artistDetailChildAttachListener)
         setSupportActionBar(binding.toolbar, "")
         materialSharedAxis(view, prepareTransition = false)
 
@@ -483,6 +546,9 @@ class ArtistDetailFragment : AbsMainActivityFragment(R.layout.fragment_artist_de
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(artistDetailScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(artistDetailChildAttachListener)
+        artistDetailScrollingDown = false
         binding.recyclerView.layoutManager = null
         binding.recyclerView.adapter = null
         super.onDestroyView()

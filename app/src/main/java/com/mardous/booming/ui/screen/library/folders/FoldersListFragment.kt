@@ -23,9 +23,11 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.content.edit
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
 import com.mardous.booming.core.model.action.isPresent
@@ -76,8 +78,70 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
     private val isFlatView: Boolean
         get() = fileSystem?.isFlatView == true
 
+
+    // Files-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var filesScrollingDown = false
+
+    private val filesScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                filesScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                filesScrollingDown = false
+            }
+        }
+    }
+
+    private val filesChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetFilesItemAnimation(view)
+                    return
+                }
+                if (filesScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetFilesItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetFilesItemAnimation(view)
+            }
+        }
+
+    private fun resetFilesItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        recyclerView.addOnScrollListener(filesScrollListener)
+        recyclerView.addOnChildAttachStateChangeListener(filesChildAttachListener)
         libraryViewModel.getFileSystem().observe(viewLifecycleOwner) { fileSystem ->
             showFolders(fileSystem)
         }
@@ -302,6 +366,13 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
     override fun onGridSizeChanged(isLand: Boolean, gridColumns: Int) {
         layoutManager?.spanCount = gridColumns
         adapter?.notifyDataSetChanged()
+    }
+
+    override fun onDestroyView() {
+        recyclerView.removeOnScrollListener(filesScrollListener)
+        recyclerView.removeOnChildAttachStateChangeListener(filesChildAttachListener)
+        filesScrollingDown = false
+        super.onDestroyView()
     }
 
     companion object {

@@ -22,9 +22,11 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.content.edit
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
 import com.mardous.booming.core.sort.AlbumSortMode
@@ -37,6 +39,7 @@ import com.mardous.booming.ui.component.base.AbsRecyclerViewCustomGridSizeFragme
 import com.mardous.booming.ui.component.menu.onAlbumMenu
 import com.mardous.booming.ui.component.menu.onAlbumsMenu
 import com.mardous.booming.ui.screen.library.ReloadType
+import com.mardous.booming.util.Preferences
 
 class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, GridLayoutManager>(),
     IAlbumCallback {
@@ -46,8 +49,70 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
     override val emptyMessageRes: Int
         get() = R.string.no_albums_label
 
+
+    // Albums-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var albumsScrollingDown = false
+
+    private val albumsScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                albumsScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                albumsScrollingDown = false
+            }
+        }
+    }
+
+    private val albumsChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetAlbumsItemAnimation(view)
+                    return
+                }
+                if (albumsScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetAlbumsItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetAlbumsItemAnimation(view)
+            }
+        }
+
+    private fun resetAlbumsItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        recyclerView.addOnScrollListener(albumsScrollListener)
+        recyclerView.addOnChildAttachStateChangeListener(albumsChildAttachListener)
         libraryViewModel.getAlbums().observe(viewLifecycleOwner) { albums ->
             adapter?.dataSet = albums
         }
@@ -140,6 +205,13 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
     override fun onMediaContentChanged() {
         super.onMediaContentChanged()
         libraryViewModel.forceReload(ReloadType.Albums)
+    }
+
+    override fun onDestroyView() {
+        recyclerView.removeOnScrollListener(albumsScrollListener)
+        recyclerView.removeOnChildAttachStateChangeListener(albumsChildAttachListener)
+        albumsScrollingDown = false
+        super.onDestroyView()
     }
 
     companion object {

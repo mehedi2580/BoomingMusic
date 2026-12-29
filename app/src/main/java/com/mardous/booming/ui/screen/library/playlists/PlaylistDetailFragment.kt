@@ -23,6 +23,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
@@ -98,9 +99,71 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         }
     }
 
+
+    // Playlist detail-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var playlistDetailScrollingDown = false
+
+    private val playlistDetailScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                playlistDetailScrollingDown = dy > 0
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                playlistDetailScrollingDown = false
+            }
+        }
+    }
+
+    private val playlistDetailChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetPlaylistDetailItemAnimation(view)
+                    return
+                }
+                if (playlistDetailScrollingDown && Preferences.songListAnimation) {
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    view.translationY = 60f
+                    view.scaleX = 0.96f
+                    view.scaleY = 0.96f
+                    view.animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(260)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                } else {
+                    resetPlaylistDetailItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetPlaylistDetailItemAnimation(view)
+            }
+        }
+
+    private fun resetPlaylistDetailItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentPlaylistDetailBinding.bind(view)
+        binding.recyclerView.addOnScrollListener(playlistDetailScrollListener)
+        binding.recyclerView.addOnChildAttachStateChangeListener(playlistDetailChildAttachListener)
 
         setupButtons()
         setupRecyclerView()
@@ -280,6 +343,9 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(playlistDetailScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(playlistDetailChildAttachListener)
+        playlistDetailScrollingDown = false
         playlistSongAdapter?.unregisterAdapterDataObserver(adapterDataObserver)
 
         recyclerViewDragDropManager?.release()
