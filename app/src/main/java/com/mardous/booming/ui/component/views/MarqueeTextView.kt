@@ -145,9 +145,9 @@ class MarqueeTextView : MaterialTextView {
     private var cycleDistancePx: Float = 0f
 
     /**
-     * Scroll offset of the text's own resting position: where
-     * the layout alignment puts it (centered in the main
-     * player, at the start edge in the mini player). Scrolling
+     * Scroll offset of the text's own resting position: its
+     * beginning at the start line, in the main player and the
+     * mini player alike. Scrolling
      * starts from this position and each cycle holds here, so
      * the text never jumps to a different position when
      * scrolling turns on or a cycle restarts. The offset runs
@@ -292,10 +292,9 @@ class MarqueeTextView : MaterialTextView {
         // layout centered off-screen and the title/artist
         // invisible. Drawing directly cannot drift: the canvas
         // is already translated by the scroll offset, so the
-        // text drawn at the start padding rests exactly where
-        // its alignment puts it (centered in the main player,
-        // at the start edge in the mini player) and scrolls
-        // from there with no jump. The ghost copy one cycle
+        // text drawn at the start padding rests with its
+        // beginning at the start line and scrolls from there
+        // with no jump. The ghost copy one cycle
         // later makes the wrap back to the resting position
         // seamless. These views have no compound drawables,
         // so skipping super.onDraw loses nothing.
@@ -563,25 +562,35 @@ class MarqueeTextView : MaterialTextView {
         }
         pendingReset = false
         applyAlignmentForMarquee()
-        // Show the kept/resting position right away when no
-        // frame is running to apply it (first layout, toggle
-        // back on, text that now fits). Text that fits is
-        // always shown at offset 0, even if a frame was still
-        // running for the previous longer text.
+        // Show the kept/resting position right away, even
+        // while running: during a hold no frame runs to apply
+        // it, so leaving scrollX behind meant the text sat at
+        // the old position for the whole hold and then jumped
+        // to offsetPx in the first scrolling frame. Text that
+        // fits is always shown at offset 0, even if a frame
+        // was still running for the previous longer text.
         if (!needsMarquee) {
             if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
-        } else if (!running) {
+        } else if (scrollX != offsetPx.roundToInt() || scrollY != 0) {
             scrollTo(offsetPx.roundToInt(), 0)
         }
         invalidate()
     }
 
     /**
-     * Offset that leaves the text at the position its layout
-     * alignment gives it: centered text stays centered (the
-     * overflow is split over both edges), end-aligned text
-     * stays at the end, start-aligned text at the start edge.
-     * Scrolling and syncing happen from this position.
+     * Offset of the text's resting position: its beginning at
+     * the start line, like the platform marquee, so the start
+     * of the title/artist is fully visible while holding and
+     * scrolling moves on from exactly that position. Centered
+     * text (the main player) rests at the start too once it is
+     * too long to fit; only text that fits is centered, by its
+     * layout gravity. Resting centered instead split the
+     * overflow over both edges, so the beginning was cut off
+     * and, because the drawn offset only caught up when
+     * scrolling started, the text visibly jumped forward by
+     * half the overflow at that moment -- the artist, with
+     * more overflow, jumped further than the title.
+     * End-aligned text still rests at the end.
      */
     private fun restingOffsetPx(textWidth: Float, availableWidth: Float): Float {
         val overflowPx = (textWidth - availableWidth).coerceAtLeast(0f)
@@ -595,8 +604,8 @@ class MarqueeTextView : MaterialTextView {
             layoutDirection
         ) and Gravity.HORIZONTAL_GRAVITY_MASK
         return when (horizontal) {
-            Gravity.CENTER_HORIZONTAL -> overflowPx / 2f
             Gravity.RIGHT -> overflowPx
+            Gravity.CENTER_HORIZONTAL -> if (isRtl()) overflowPx else 0f
             else -> 0f
         }
     }
@@ -610,10 +619,10 @@ class MarqueeTextView : MaterialTextView {
      * scrolling TextView lays its line out at a huge width and
      * centers that, which pushes long text completely
      * off-screen (the main player title/artist disappeared).
-     * The centered position is kept through [baseOffsetPx]
-     * instead, so the text still rests where its alignment
-     * puts it and scrolls from there. Short or non-scrolling
-     * text keeps the layout's original alignment.
+     * Long text therefore rests with its beginning at the
+     * start line (see [restingOffsetPx]) and scrolls from
+     * there. Short or non-scrolling text keeps the layout's
+     * original alignment, so it stays centered.
      */
     private fun applyAlignmentForMarquee() {
         if (!initialized) return
