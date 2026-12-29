@@ -1378,7 +1378,10 @@ fun QueueScreen(
                             }
                             Surface(
                                 modifier = Modifier.graphicsLayer {
-                                    alpha = queueEntrance.value
+                                    // this.alpha: plain `alpha` would
+                                    // resolve to the outer delegated
+                                    // val above and not compile.
+                                    this.alpha = queueEntrance.value
                                     translationY = 60f * (1f - queueEntrance.value)
                                     val queueEntranceScale =
                                         0.96f + 0.04f * queueEntrance.value
