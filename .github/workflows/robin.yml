@@ -1,0 +1,21 @@
+name: Robin
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  robin:
+    uses: antongulin/robin/.github/workflows/robin-review.yml@v0
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_MODEL: ${{ secrets.LLM_MODEL }}
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_MAX_TOKENS: ${{ secrets.LLM_MAX_TOKENS }}
