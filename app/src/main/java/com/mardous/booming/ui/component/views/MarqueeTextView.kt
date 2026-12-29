@@ -138,9 +138,9 @@ class MarqueeTextView : MaterialTextView {
     /**
      * Other marquee views (e.g. title and artist) whose scroll
      * cycles this view waits for: after finishing its own cycle
-     * it holds at the start until the longest cycle in the group
-     * ends, so all of them restart together instead of the
-     * shorter text looping on its own.
+     * it holds at the start until the group restarts together,
+     * instead of the shorter text looping on its own. See
+     * [syncHoldMs] for how the hold is worked out.
      */
     private var syncGroup: List<WeakReference<MarqueeTextView>> = emptyList()
 
@@ -395,7 +395,7 @@ class MarqueeTextView : MaterialTextView {
                         // offset is invisible; hold, then scroll.
                         dtMs -= remainingPx / speedPxPerMs
                         offsetPx = 0f
-                        holdRemainingMs = INITIAL_DELAY_MS + syncWaitMs()
+                        holdRemainingMs = syncHoldMs()
                     }
                 }
             }
@@ -409,28 +409,44 @@ class MarqueeTextView : MaterialTextView {
     }
 
     /**
-     * Extra hold after this view's cycle ends so it restarts
-     * together with the longest cycle in its sync group.
-     * Zero when unlinked or when this is the longest text.
+     * Hold after this view's cycle ends so it starts scrolling
+     * again together with its sync group.
+     *
+     * The hold is based on where each other view actually is
+     * right now, not only on the cycle lengths: a view that
+     * started late (text changed, or it stopped and resumed)
+     * would otherwise keep its phase offset forever, because
+     * length-only waits preserve whatever gap already exists.
+     * Aligning to the latest upcoming restart in the group
+     * makes the group converge again within one cycle.
      */
-    private fun syncWaitMs(): Float {
-        if (syncGroup.isEmpty() || cycleDistancePx <= 0f) return 0f
-        val speedPxPerMs = scrollSpeedPxPerSecond() / 1000f
-        if (speedPxPerMs <= 0f) return 0f
-        val ownCycleMs = INITIAL_DELAY_MS + cycleDistancePx / speedPxPerMs
-        var longestCycleMs = ownCycleMs
+    private fun syncHoldMs(): Float {
+        var holdMs = INITIAL_DELAY_MS
         for (ref in syncGroup) {
             val other = ref.get() ?: continue
             if (!other.marqueeEnabled || !other.needsMarquee ||
-                other.cycleDistancePx <= 0f
+                other.cycleDistancePx <= 0f || !other.running
             ) {
                 continue
             }
-            val otherCycleMs =
-                INITIAL_DELAY_MS + other.cycleDistancePx / speedPxPerMs
-            if (otherCycleMs > longestCycleMs) longestCycleMs = otherCycleMs
+            holdMs = maxOf(holdMs, other.timeUntilNextScrollStartMs())
         }
-        return longestCycleMs - ownCycleMs
+        return holdMs
+    }
+
+    /**
+     * Time until this view next starts scrolling: the rest of
+     * its hold when holding at the start, or the rest of its
+     * scroll plus the usual start hold when still scrolling.
+     * A hold already in progress may include a sync wait, so
+     * it is the actual restart time.
+     */
+    private fun timeUntilNextScrollStartMs(): Float {
+        if (holdRemainingMs > 0f) return holdRemainingMs
+        val speedPxPerMs = scrollSpeedPxPerSecond() / 1000f
+        if (speedPxPerMs <= 0f) return INITIAL_DELAY_MS
+        val remainingPx = (cycleDistancePx - offsetPx).coerceAtLeast(0f)
+        return remainingPx / speedPxPerMs + INITIAL_DELAY_MS
     }
 
     private fun scrollSpeedPxPerSecond(): Float {
