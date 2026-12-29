@@ -200,7 +200,8 @@ class SearchAdapter(
     private fun savePersistedSearchTitleColor(
         song: Song,
         cacheKey: HighlightCacheKey,
-        color: Int
+        color: Int,
+        epoch: Long = Preferences.coverColorEpoch
     ) {
         if (!searchIsThemeColorMode(cacheKey.mode) ||
             color == 0 ||
@@ -222,7 +223,9 @@ class SearchAdapter(
             activity.systemContrast.toString(),
             color.toString()
         ).joinToString("|")
-        Preferences.putPersistedColorRecord(SEARCH_PERSISTED_COLOR_KEY, record)
+        Preferences.putPersistedColorRecord(
+            SEARCH_PERSISTED_COLOR_KEY, record, epoch
+        )
     }
 
     private fun restorePersistedSearchTitleColor(
@@ -435,7 +438,8 @@ class SearchAdapter(
         val rawDateModified: Long,
         val isNightMode: Boolean,
         val volumeName: String?,
-        val systemContrast: Float
+        val systemContrast: Float,
+        val albumId: Long
     )
 
     private data class PrecomputeTarget(
@@ -520,7 +524,8 @@ class SearchAdapter(
         val background = highlightBackground()
         val cacheKey = HighlightCacheKey(
             song.id, song.data, preferredMode, background,
-            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
         )
         // New mode not ready yet: cached/precomputed color for
         // that mode, or null (pending default) — never the
@@ -724,7 +729,8 @@ class SearchAdapter(
         val background = highlightBackground()
         val cacheKey = HighlightCacheKey(
             song.id, song.data, preferredMode, background,
-            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
         )
         // Stale-scheme guard (cover edited in place): the
         // exact scheme object from before the edit carries
@@ -833,11 +839,17 @@ class SearchAdapter(
         clearPersistedSearchTitleColorForCoverEdit(
             affectedIds, editedAlbumIds
         )
-        if (affectedIds.isEmpty()) return
+        if (affectedIds.isEmpty() &&
+            editedAlbumIds.isEmpty()
+        ) return
         highlightColorCache.keys.removeAll {
-            it.songId in affectedIds
+            it.songId in affectedIds ||
+                (it.albumId != -1L && it.albumId in editedAlbumIds)
         }
-        cancelStalePrecomputeJobs { it.songId in affectedIds }
+        cancelStalePrecomputeJobs {
+            it.songId in affectedIds ||
+                (it.albumId != -1L && it.albumId in editedAlbumIds)
+        }
         val currentIdentity = searchPlayingIdentity
         if (currentIdentity != null &&
             currentIdentity.id in affectedIds
@@ -1030,6 +1042,9 @@ class SearchAdapter(
         }
         attachedRecyclerViews.remove(recyclerView)
         if (attachedRecyclerViews.isEmpty()) {
+            mediaEventBus.clearVisibleSongsForMiniPlayer(
+                MediaEventBus.VisibleSongsScreen.Search
+            )
             stopPlayingIndicator()
         } else {
             scheduleHighlightPrecompute()
@@ -1377,7 +1392,8 @@ class SearchAdapter(
         val desiredKeys = orderedSongs.map { song ->
             HighlightCacheKey(
                 song.id, song.data, mode, background,
-                song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
+                song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
             )
         }.toSet()
         cancelStalePrecomputeJobs { it !in desiredKeys }
@@ -1399,10 +1415,12 @@ class SearchAdapter(
         background: Int,
         priority: Boolean = false
     ) {
+        val coverEpoch = Preferences.coverColorEpoch
         if (song.id == -1L) return
         val cacheKey = HighlightCacheKey(
             song.id, song.data, mode, background,
-            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
         )
         if (cacheKey in highlightColorCache) {
             precomputeBacklog.remove(cacheKey)
@@ -1461,7 +1479,12 @@ class SearchAdapter(
                 // Cancelled while palette work was blocking
                 // (stale row/mode): do not cache or repaint
                 // from a superseded job.
-                if (!currentCoroutineContext().isActive) {
+                if (!currentCoroutineContext().isActive ||
+                    Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
                     return@launch
                 }
                 if (color != null) {
@@ -1483,7 +1506,7 @@ class SearchAdapter(
                         )
                     ) {
                         savePersistedSearchTitleColor(
-                            song, cacheKey, color
+                            song, cacheKey, color, coverEpoch
                         )
                     }
                     // The song became current before its color was

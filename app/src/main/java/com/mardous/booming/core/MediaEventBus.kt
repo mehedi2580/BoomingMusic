@@ -19,7 +19,6 @@ package com.mardous.booming.core
 
 import com.mardous.booming.core.model.MediaEvent
 import com.mardous.booming.data.model.Song
-import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,6 +92,18 @@ class MediaEventBus {
         }
     }
 
+    // A screen that goes away drops its batch, so stale
+    // rows do not keep Mini precompute (and its retained
+    // cache entries) alive for a list nobody can tap.
+    // Returning republishes the visible batch.
+    fun clearVisibleSongsForMiniPlayer(
+        screen: VisibleSongsScreen
+    ) {
+        _visibleSongsForMiniPlayer.update { batches ->
+            batches - screen
+        }
+    }
+
     enum class VisibleSongsScreen {
         Songs, Search, Files, Queue, Home
     }
@@ -107,9 +118,10 @@ class MediaEventBus {
     }
 
     fun postCoverArtChanged(songIds: Set<Long>, albumIds: Set<Long>) {
-        Preferences.removePersistedColorRecordsForCoverEdit(
-            songIds, albumIds
-        )
+        // Persisted-color invalidation already ran before
+        // the cover write, volume-aware, in the tag editor;
+        // repeating it here with ids alone could delete a
+        // same-id record from another volume.
         _coverArtChange.update { history ->
             val change = CoverArtChange(
                 version = (history.lastOrNull()?.version ?: 0L) + 1L,

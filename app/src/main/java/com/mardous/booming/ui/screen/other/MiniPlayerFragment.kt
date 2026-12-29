@@ -216,7 +216,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         style: NowPlayingScreen,
         titleColor: Int,
         controlColors: MiniControlColors,
-        schemeColors: MiniSchemeColors
+        schemeColors: MiniSchemeColors,
+        epoch: Long = Preferences.coverColorEpoch
     ) {
         if (song.id == -1L ||
             song.id != playerViewModel.currentSong.id ||
@@ -248,7 +249,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             schemeColors.onSurfaceVariantColor.toString()
         ).joinToString("|")
         Preferences.putPersistedColorRecord(
-            MINI_PERSISTED_COLOR_KEY, record
+            MINI_PERSISTED_COLOR_KEY, record, epoch
         )
     }
 
@@ -364,7 +365,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         cacheKey: TitleColorCacheKey
     ) = MiniSongCacheKey(
         cacheKey.songId, cacheKey.dataPath,
-        cacheKey.volumeName, cacheKey.rawDateModified
+        cacheKey.volumeName, cacheKey.rawDateModified,
+        cacheKey.albumId
     )
 
     private fun miniVariantKey(
@@ -399,11 +401,16 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // by exactly the retained overflow. Non-retained
         // entries still age out LRU under the cap.
         val retainedIdentities = visibleListSongs.map {
-            Triple(it.id, it.data, it.volumeName)
+            listOf(
+                it.id, it.data, it.volumeName,
+                it.rawDateModified, it.albumId
+            )
         }.toSet()
         fun isRetained(key: MiniSongCacheKey): Boolean =
-            Triple(key.songId, key.dataPath, key.volumeName) in
-                retainedIdentities
+            listOf(
+                key.songId, key.dataPath, key.volumeName,
+                key.rawDateModified, key.albumId
+            ) in retainedIdentities
         while (miniColorCache.size > TITLE_COLOR_CACHE_MAX) {
             val eldest = miniColorCache.keys.firstOrNull {
                 it != songKey && it.songId != protectedSongId &&
@@ -492,6 +499,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         val songId: Long,
         val dataPath: String,
         val volumeName: String?,
+        val albumId: Long,
         val mode: PlayerColorScheme.Mode,
         val background: Int,
         val rawDateModified: Long,
@@ -511,7 +519,13 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         val songId: Long,
         val dataPath: String,
         val volumeName: String?,
-        val rawDateModified: Long
+        val rawDateModified: Long,
+        // Album identity: a cover edit rewrites the album
+        // art, so cached album mates (even ones outside
+        // the queue/visible batches) must be evictable,
+        // and a song that moved albums must not reuse
+        // colors extracted from the old album's art.
+        val albumId: Long
     )
 
     private data class MiniColorVariantKey(
@@ -701,10 +715,14 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                     songIds, albumIds
                 )
                 miniColorCache.keys.removeAll {
-                    it.songId in editedIds
+                    it.songId in editedIds ||
+                        (it.albumId != -1L &&
+                            it.albumId in albumIds)
                 }
                 cancelStalePrecomputeJobs {
-                    it.titleKey.songId in editedIds
+                    it.titleKey.songId in editedIds ||
+                        (it.titleKey.albumId != -1L &&
+                            it.titleKey.albumId in albumIds)
                 }
                 val editedCurrent =
                     playerViewModel.currentSong.id in songIds ||
@@ -949,7 +967,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         )
         val background = titleBackgroundColor()
         val cacheKey = TitleColorCacheKey(
-            song.id, song.data, song.volumeName,
+            song.id, song.data, song.volumeName, song.albumId,
             preferredMode, background,
             song.rawDateModified, requireContext().isNightMode,
             requireContext().systemContrast
@@ -1058,7 +1076,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         val background = titleBackgroundColor()
         val cacheKey = ControlColorCacheKey(
             TitleColorCacheKey(
-                song.id, song.data, song.volumeName,
+                song.id, song.data, song.volumeName, song.albumId,
                 preferredMode, background,
                 song.rawDateModified, requireContext().isNightMode,
                 requireContext().systemContrast
@@ -1649,7 +1667,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         }
         if (song.id == -1L || _binding == null) return
         val cacheKey = TitleColorCacheKey(
-            song.id, song.data, song.volumeName,
+            song.id, song.data, song.volumeName, song.albumId,
             mode, background,
             song.rawDateModified, isNightMode, systemContrast
         )
@@ -1748,6 +1766,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // The job is in the view lifecycle scope, so it does not
         // outlive the view.
         val activityContext = requireContext()
+        val coverEpoch = Preferences.coverColorEpoch
         // LAZY + assign-then-start: with Main.immediate the body
         // could otherwise run (and finish) before the job is in
         // the map, and its identity-checked finally would leave
@@ -1810,7 +1829,12 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 // Cancelled while palette work was blocking
                 // (stale neighbour/mode): do not cache or
                 // repaint from a superseded job.
-                if (!currentCoroutineContext().isActive) {
+                if (!currentCoroutineContext().isActive ||
+                    Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
                     return@launch
                 }
                 if (color != null) {
@@ -1877,7 +1901,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                         ) {
                             savePersistedMiniColors(
                                 song, cacheKey, style,
-                                color, controlColors, schemeColors
+                                color, controlColors, schemeColors,
+                                coverEpoch
                             )
                         }
                     }

@@ -289,7 +289,7 @@ fun QueueScreen(
         currentSong.id, preferredMode, indicatorBackground,
         currentSong.rawDateModified, context.isNightMode,
         currentSong.data, currentSong.volumeName.orEmpty(),
-        context.systemContrast
+        context.systemContrast, currentSong.albumId
     )
     // Latest values for precompute completions and the
     // cover-edit collector, which must act on the
@@ -466,6 +466,13 @@ fun QueueScreen(
     DisposableEffect(queueBackdropLayer) {
         onDispose { queueBackdropLayer.renderEffect = null }
     }
+    DisposableEffect(mediaEventBus) {
+        onDispose {
+            mediaEventBus.clearVisibleSongsForMiniPlayer(
+                MediaEventBus.VisibleSongsScreen.Queue
+            )
+        }
+    }
     // Backdrop refresh counter. A snapshotFlow watches the
     // exact scroll position and bumps this on every scroll
     // step in either direction while the button shows; the
@@ -536,6 +543,7 @@ fun QueueScreen(
         background: Int,
         priority: Boolean = false
     ) {
+        val coverEpoch = Preferences.coverColorEpoch
         if (song.id == -1L) {
             return
         }
@@ -657,6 +665,13 @@ fun QueueScreen(
                 // (stale row/mode): do not cache or repaint
                 // from a superseded job.
                 ensureActive()
+                if (Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
+                    return@launch
+                }
                 if (color != null) {
                     // No clear-all eviction from precompute:
                     // scrolling would thrash the cache.
@@ -679,7 +694,8 @@ fun QueueScreen(
                     // then).
                     if (cacheKey == latestHighlightCacheKey) {
                         savePersistedQueueTitleColor(
-                            context, song, mode, background, color
+                            context, song, mode, background, color,
+                            coverEpoch
                         )
                         highlightCacheVersion++
                     }
@@ -781,12 +797,17 @@ fun QueueScreen(
             clearPersistedQueueTitleColorForCoverEdit(
                 affectedSongIds, affectedAlbumIds
             )
-            if (affectedSongIds.isEmpty()) {
+            if (affectedSongIds.isEmpty() &&
+                affectedAlbumIds.isEmpty()
+            ) {
                 return@collect
             }
             fun isAffected(key: List<Any>): Boolean {
+                val albumId = key.getOrNull(8) as? Long
                 return (key.firstOrNull() as? Long) in
-                    affectedSongIds
+                    affectedSongIds ||
+                    (albumId != null && albumId != -1L &&
+                        albumId in affectedAlbumIds)
             }
             highlightColorCache.keys.filter { isAffected(it) }
                 .forEach { highlightColorCache.remove(it) }
@@ -916,7 +937,7 @@ fun QueueScreen(
                 song.id, preferredMode, indicatorBackground,
                 song.rawDateModified, context.isNightMode,
                 song.data, song.volumeName.orEmpty(),
-                context.systemContrast
+                context.systemContrast, song.albumId
             )
         }
         // Cancel jobs this batch supersedes (scrolled away,
@@ -2056,7 +2077,8 @@ private fun savePersistedQueueTitleColor(
     song: Song,
     mode: PlayerColorScheme.Mode,
     background: Int,
-    color: Int
+    color: Int,
+    epoch: Long = Preferences.coverColorEpoch
 ) {
     if (mode != PlayerColorScheme.Mode.MaterialYou &&
         mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
@@ -2083,7 +2105,7 @@ private fun savePersistedQueueTitleColor(
         color.toString()
     ).joinToString("|")
     Preferences.putPersistedColorRecord(
-        QUEUE_PERSISTED_COLOR_KEY, record
+        QUEUE_PERSISTED_COLOR_KEY, record, epoch
     )
 }
 

@@ -279,7 +279,8 @@ fun HomeScreen(
         // MediaStore ids can collide across volumes; the
         // file path keeps another volume's same-id song
         // from hitting this color.
-        identity = currentSong.data
+        identity = currentSong.data,
+        albumId = currentSong.albumId
     )
     // Keyed by album, not song: any track of the album keeps
     // the album name colored, and the precomputed color comes
@@ -451,6 +452,7 @@ fun HomeScreen(
         cacheKey: HomeHighlightCacheKey,
         priority: Boolean = false
     ) {
+        val coverEpoch = Preferences.coverColorEpoch
         if (song.id == -1L) {
             return
         }
@@ -568,6 +570,13 @@ fun HomeScreen(
                 // (stale mode/suggestions, or Home left): do
                 // not cache or repaint from a superseded job.
                 ensureActive()
+                if (Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
+                    return@launch
+                }
                 if (color != null) {
                     storeHomeHighlightColor(
                         highlightColorCache, cacheKey, color,
@@ -594,7 +603,7 @@ fun HomeScreen(
                                 latestPreferredMode,
                                 latestCardBackground,
                                 albumBackground,
-                                songColor, albumColor
+                                songColor, albumColor, coverEpoch
                             )
                         }
                         highlightCacheVersion++
@@ -706,8 +715,10 @@ fun HomeScreen(
     // screen on purpose, same
     // as each list adapter keeps its own.
     val suggestions = (uiState as? HomeUiState.Success)?.suggestions.orEmpty()
+    val homeSystemContrast = context.systemContrast
     LaunchedEffect(
-        suggestions, preferredMode, cardBackground, isLandscape, isNightMode
+        suggestions, preferredMode, cardBackground, isLandscape,
+        isNightMode, homeSystemContrast
     ) {
         // Other modes paint exact blue as their final color,
         // so there is nothing to precompute for them.
@@ -786,7 +797,8 @@ fun HomeScreen(
                                 isNightMode = isNightMode,
                                 systemContrast = context.systemContrast,
                                 volumeName = song.volumeName,
-                                identity = song.data
+                                identity = song.data,
+                                albumId = song.albumId
                             )
                         )
                     }
@@ -883,6 +895,13 @@ fun HomeScreen(
     // retained store, so an edit made while Home is away
     // is handled on return and handled edits are not
     // replayed on re-entry.
+    DisposableEffect(mediaEventBus) {
+        onDispose {
+            mediaEventBus.clearVisibleSongsForMiniPlayer(
+                MediaEventBus.VisibleSongsScreen.Home
+            )
+        }
+    }
     val latestSuggestions by rememberUpdatedState(suggestions)
     LaunchedEffect(mediaEventBus) {
         mediaEventBus.coverArtChange.collect { history ->
@@ -924,7 +943,9 @@ fun HomeScreen(
                 return if (key.isAlbum) {
                     key.id in affectedAlbumIds
                 } else {
-                    key.id in affectedSongIds
+                    key.id in affectedSongIds ||
+                        (key.albumId != -1L &&
+                            key.albumId in affectedAlbumIds)
                 }
             }
             highlightColorCache.keys.filter { isAffected(it) }
@@ -1021,7 +1042,8 @@ fun HomeScreen(
                                     isNightMode = latestIsNightMode,
                                     systemContrast = context.systemContrast,
                                     volumeName = item.volumeName,
-                                    identity = item.data
+                                    identity = item.data,
+                                        albumId = item.albumId
                                 )
                             )
                         }
@@ -1049,7 +1071,8 @@ fun HomeScreen(
                                         systemContrast =
                                             context.systemContrast,
                                         volumeName = item.volumeName,
-                                        identity = item.data
+                                        identity = item.data,
+                                        albumId = item.albumId
                                     )
                                 )
                             }
@@ -1217,7 +1240,11 @@ private data class HomeHighlightCacheKey(
     // volumes: song entries carry the song's data (file
     // path), album entries the computing track's
     // volumeName (or empty when unknown).
-    val identity: String
+    val identity: String,
+    // Song entries: owning album, so a cover edit evicts
+    // cached album mates and an album move cannot reuse
+    // the old album's color. Album entries keep -1.
+    val albumId: Long = -1L
 )
 
 // Home's retained highlight-color cache, kept in this
@@ -1322,7 +1349,8 @@ private fun savePersistedHomeTitleColors(
     cardBackground: Int,
     albumBackground: Int,
     songColor: Int,
-    albumColor: Int
+    albumColor: Int,
+    epoch: Long = Preferences.coverColorEpoch
 ) {
     if (mode != PlayerColorScheme.Mode.MaterialYou &&
         mode != PlayerColorScheme.Mode.MaterialYouEnhanced &&
@@ -1354,7 +1382,7 @@ private fun savePersistedHomeTitleColors(
         albumColor.toString()
     ).joinToString("|")
     Preferences.putPersistedColorRecord(
-        HOME_PERSISTED_COLOR_KEY, record
+        HOME_PERSISTED_COLOR_KEY, record, epoch
     )
 }
 

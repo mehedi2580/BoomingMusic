@@ -96,6 +96,8 @@ class TagEditorViewModel(
         } else {
             emptyList()
         }
+        var removedColorRecords: Map<String, String> =
+            emptyMap()
         if (pictureWillWrite) {
             // Invalidate saved last-song colors before the
             // cover write commits: if the process ends
@@ -103,15 +105,42 @@ class TagEditorViewModel(
             // the old cover's color. Only records for the
             // edited songs/albums are removed; unrelated
             // saved colors keep their instant paint.
-            Preferences.removePersistedColorRecordsForCoverEdit(
-                songIds = oldCoverSongs.map { it.id }.toSet() +
-                    target.contents.map { it.id },
-                albumIds = oldCoverSongs.map { it.albumId }
-                    .filter { it > -1L }.toSet() +
-                    setOfNotNull(
-                        target.artworkId.takeIf { it > -1L }
-                    )
-            )
+            removedColorRecords =
+                Preferences.removePersistedColorRecordsForCoverEdit(
+                    songIds = oldCoverSongs.map { it.id }.toSet() +
+                        target.contents.map { it.id },
+                    albumIds = oldCoverSongs.map { it.albumId }
+                        .filter { it > -1L }.toSet() +
+                        setOfNotNull(
+                            target.artworkId.takeIf { it > -1L }
+                        ),
+                    songVolumes = (oldCoverSongs +
+                        target.contents).groupBy(
+                        { it.id },
+                        { it.volumeName.orEmpty() }
+                    ).mapValues { it.value.toSet() },
+                    albumVolumes = buildMap {
+                        for (song in oldCoverSongs) {
+                            if (song.albumId > -1L) {
+                                put(
+                                    song.albumId,
+                                    (get(song.albumId).orEmpty() +
+                                        song.volumeName.orEmpty())
+                                        .toSet()
+                                )
+                            }
+                        }
+                        if (target.artworkId > -1L) {
+                            put(
+                                target.artworkId,
+                                (get(target.artworkId).orEmpty() +
+                                    target.contents.map {
+                                        it.volumeName.orEmpty()
+                                    }).toSet()
+                            )
+                        }
+                    }
+                )
         }
         val result = runCatching {
             metadataWriter.propertyMap(propertyMap)
@@ -158,6 +187,11 @@ class TagEditorViewModel(
                     albumIds = editedAlbumIds
                 )
             }
+            if (pictureWillWrite && coverChangedIds.isEmpty()) {
+                Preferences.restorePersistedColorRecords(
+                    removedColorRecords
+                )
+            }
             if (writeResult.successIds.isNotEmpty() ||
                 coverChangedIds.isNotEmpty()
             ) {
@@ -173,6 +207,11 @@ class TagEditorViewModel(
                 )
             )
         } else {
+            // The cover never changed: give back the saved
+            // colors removed before the write.
+            Preferences.restorePersistedColorRecords(
+                removedColorRecords
+            )
             emit(SaveTagsResult(isLoading = false, isSuccess = false))
         }
 
