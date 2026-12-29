@@ -612,6 +612,9 @@ object Preferences : KoinComponent {
     val enableScrollingText: Boolean
         get() = safeBoolean(ENABLE_SCROLLING_TEXT, false)
 
+    val miniPlayerScrollingText: Boolean
+        get() = safeBoolean(MINI_PLAYER_SCROLLING_TEXT, true)
+
     val displayAlbumTitle
         get() = safeBoolean(DISPLAY_ALBUM_TITLE, true)
 
@@ -940,6 +943,7 @@ const val COVER_LONG_PRESS_ACTION = "cover_long_press_action"
 const val ANIMATE_PLAYER_CONTROL = "animate_player_control"
 const val CIRCLE_PLAY_BUTTON = "circle_play_button"
 const val ENABLE_SCROLLING_TEXT = "enable_scrolling_text"
+const val MINI_PLAYER_SCROLLING_TEXT = "mini_player_scrolling_text"
 const val DISPLAY_ALBUM_TITLE = "display_album_title"
 const val DISPLAY_EXTRA_INFO = "display_extra_info"
 const val NOW_PLAYING_EXTRA_INFO = "now_playing_extra_info"
