@@ -21,7 +21,7 @@ import com.mardous.booming.BuildConfig
 
 object Constants {
     // Support Email
-    const val SUPPORT_EMAIL = "support@boomingmusic.org"
+    const val SUPPORT_EMAIL = "mehedihasan1853@gmail.com"
 
     // App-related URLs
     const val WEBSITE_LINK = "https://github.com/mehedi2580/Music"
@@ -42,6 +42,6 @@ object Constants {
     const val DOWNLOAD_URL = BuildConfig.DOWNLOAD_URL
     const val DONATION_LINK = BuildConfig.DONATION_LINK
 
-    const val USER_AGENT = "BoomingMusic/${BuildConfig.VERSION_NAME} (https://www.github.com/mardous/BoomingMusic)"
-    const val SIMPLE_USER_AGENT = "BoomingMusic/${BuildConfig.VERSION_NAME}"
+    const val USER_AGENT = "Music/${BuildConfig.VERSION_NAME} (https://github.com/mehedi2580/Music)"
+    const val SIMPLE_USER_AGENT = "Music/${BuildConfig.VERSION_NAME}"
 }
