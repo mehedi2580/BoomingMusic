@@ -27,13 +27,10 @@ import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.GridLayoutManager
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
-import com.mardous.booming.core.model.sort.SortKey
 import com.mardous.booming.core.sort.ArtistSortMode
-import com.mardous.booming.core.sort.SongSortMode
 import com.mardous.booming.data.model.Artist
 import com.mardous.booming.extensions.navigation.artistDetailArgs
 import com.mardous.booming.extensions.navigation.asFragmentExtras
-import com.mardous.booming.extensions.showToast
 import com.mardous.booming.ui.IArtistCallback
 import com.mardous.booming.ui.adapters.artist.ArtistAdapter
 import com.mardous.booming.ui.component.base.AbsRecyclerViewCustomGridSizeFragment
@@ -46,7 +43,7 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
     IArtistCallback {
 
     override val titleRes: Int = R.string.artists_label
-    override val isShuffleVisible: Boolean = true
+    override val isShuffleVisible: Boolean = false
     override val emptyMessageRes: Int
         get() = R.string.no_artists_label
 
@@ -54,21 +51,6 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
         super.onViewCreated(view, savedInstanceState)
         libraryViewModel.getArtists().observe(viewLifecycleOwner) { artists ->
             adapter?.dataSet = artists
-        }
-    }
-
-    override fun onShuffleClicked() {
-        super.onShuffleClicked()
-        adapter?.dataSet?.let {
-            playerViewModel.openShuffle(
-                providers = it,
-                mode = Preferences.artistShuffleMode,
-                sortMode = SongSortMode.Dynamic(SortKey.Name)
-            ).observe(viewLifecycleOwner) { success ->
-                if (success) {
-                    showToast(R.string.artists_shuffle)
-                }
-            }
         }
     }
 

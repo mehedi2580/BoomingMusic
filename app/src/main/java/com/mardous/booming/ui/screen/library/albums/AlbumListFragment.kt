@@ -27,26 +27,22 @@ import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.GridLayoutManager
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
-import com.mardous.booming.core.model.sort.SortKey
 import com.mardous.booming.core.sort.AlbumSortMode
-import com.mardous.booming.core.sort.SongSortMode
 import com.mardous.booming.data.model.Album
 import com.mardous.booming.extensions.navigation.albumDetailArgs
 import com.mardous.booming.extensions.navigation.asFragmentExtras
-import com.mardous.booming.extensions.showToast
 import com.mardous.booming.ui.IAlbumCallback
 import com.mardous.booming.ui.adapters.album.AlbumAdapter
 import com.mardous.booming.ui.component.base.AbsRecyclerViewCustomGridSizeFragment
 import com.mardous.booming.ui.component.menu.onAlbumMenu
 import com.mardous.booming.ui.component.menu.onAlbumsMenu
 import com.mardous.booming.ui.screen.library.ReloadType
-import com.mardous.booming.util.Preferences
 
 class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, GridLayoutManager>(),
     IAlbumCallback {
 
     override val titleRes: Int = R.string.albums_label
-    override val isShuffleVisible: Boolean = true
+    override val isShuffleVisible: Boolean = false
     override val emptyMessageRes: Int
         get() = R.string.no_albums_label
 
@@ -54,21 +50,6 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
         super.onViewCreated(view, savedInstanceState)
         libraryViewModel.getAlbums().observe(viewLifecycleOwner) { albums ->
             adapter?.dataSet = albums
-        }
-    }
-
-    override fun onShuffleClicked() {
-        super.onShuffleClicked()
-        adapter?.dataSet?.let {
-            playerViewModel.openShuffle(
-                providers = it,
-                mode = Preferences.albumShuffleMode,
-                sortMode = SongSortMode.Dynamic(SortKey.Track)
-            ).observe(viewLifecycleOwner) { success ->
-                if (success) {
-                    showToast(R.string.albums_shuffle)
-                }
-            }
         }
     }
 
