@@ -21,9 +21,17 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.edit
+import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.mardous.booming.R
 import com.mardous.booming.core.model.GridViewType
 import com.mardous.booming.core.sort.SongSortMode
@@ -52,11 +60,164 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         get() = if (isLandscape) resources.getInteger(R.integer.default_list_columns_land)
         else resources.getInteger(R.integer.default_list_columns)
 
+    // Songs-only downward entrance animation state. Items animate once,
+    // only when scrolling down brings a not-yet-seen position in from
+    // the bottom; scrolling back up never re-animates.
+    private var lastAnimatedPosition = -1
+    private var lastSongIds: List<Long>? = null
+    private var scrollingDown = false
+    private var scrollToTopButton: FloatingActionButton? = null
+    private var scrollToTopShown = false
+
+    private val songsScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                scrollingDown = dy > 0
+                hideScrollToTopButton()
+            }
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                scrollingDown = false
+                if (recyclerView.canScrollVertically(-1)) {
+                    showScrollToTopButton()
+                } else {
+                    hideScrollToTopButton()
+                }
+            }
+        }
+    }
+
+    private val songsChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetItemAnimation(view)
+                    return
+                }
+                if (scrollingDown && position > lastAnimatedPosition) {
+                    lastAnimatedPosition = position
+                    if (Preferences.songListAnimation) {
+                        view.animate().cancel()
+                        view.alpha = 0f
+                        view.translationY = 60f
+                        view.scaleX = 0.96f
+                        view.scaleY = 0.96f
+                        view.animate()
+                            .alpha(1f)
+                            .translationY(0f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(260)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
+                    } else {
+                        resetItemAnimation(view)
+                    }
+                } else {
+                    resetItemAnimation(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                resetItemAnimation(view)
+            }
+        }
+
+    private fun resetItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
+    private fun showScrollToTopButton() {
+        val button = scrollToTopButton ?: return
+        if (scrollToTopShown) return
+        scrollToTopShown = true
+        button.animate().cancel()
+        button.isVisible = true
+        button.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(200)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun hideScrollToTopButton() {
+        val button = scrollToTopButton ?: return
+        if (!scrollToTopShown) return
+        scrollToTopShown = false
+        button.animate().cancel()
+        button.animate()
+            .alpha(0f)
+            .scaleX(0.75f)
+            .scaleY(0.75f)
+            .setDuration(180)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                if (!scrollToTopShown) button.isVisible = false
+            }
+            .start()
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        recyclerView.addOnScrollListener(songsScrollListener)
+        recyclerView.addOnChildAttachStateChangeListener(songsChildAttachListener)
+
+        // Scroll-to-top button, bottom centre above the Mini Player /
+        // navigation bar (same bottom margin as the shuffle FAB).
+        val button = FloatingActionButton(requireContext()).apply {
+            setImageResource(R.drawable.ic_keyboard_arrow_up_24dp)
+            contentDescription = getString(R.string.scroll_to_top_label)
+            alpha = 0f
+            scaleX = 0.75f
+            scaleY = 0.75f
+            isVisible = false
+            setOnClickListener {
+                hideScrollToTopButton()
+                recyclerView.smoothScrollToPosition(0)
+            }
+        }
+        scrollToTopButton = button
+        (container as? CoordinatorLayout)?.addView(
+            button,
+            CoordinatorLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL }
+        )
+        libraryViewModel.getFabMargin().observe(viewLifecycleOwner) { margin ->
+            button.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                bottomMargin = margin.totalMargin
+            }
+        }
+
         libraryViewModel.getSongs().observe(viewLifecycleOwner) { songs ->
+            val ids = songs.map { it.id }
+            if (ids != lastSongIds) {
+                // List fully replaced: entrance animation may run again.
+                lastSongIds = ids
+                lastAnimatedPosition = -1
+            }
             adapter?.dataSet = songs
         }
+    }
+
+    override fun onDestroyView() {
+        recyclerView.removeOnScrollListener(songsScrollListener)
+        recyclerView.removeOnChildAttachStateChangeListener(songsChildAttachListener)
+        scrollToTopButton?.animate()?.cancel()
+        scrollToTopButton = null
+        scrollToTopShown = false
+        scrollingDown = false
+        super.onDestroyView()
     }
 
     override fun onShuffleClicked() {
