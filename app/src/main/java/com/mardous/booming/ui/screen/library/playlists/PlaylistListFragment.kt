@@ -67,17 +67,29 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var playlistsScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var playlistsFastScrolling = false
 
     private val playlistsScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 playlistsScrollingDown = dy > 0
+                val wasFastScrolling = playlistsFastScrolling
+                playlistsFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (playlistsFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetPlaylistsItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 playlistsScrollingDown = false
+                playlistsFastScrolling = false
             }
         }
     }
@@ -90,7 +102,8 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
                     resetPlaylistsItemAnimation(view)
                     return
                 }
-                if (playlistsScrollingDown && Preferences.songListAnimation) {
+                if (playlistsScrollingDown && !playlistsFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -135,6 +148,7 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         recyclerView.removeOnScrollListener(playlistsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(playlistsChildAttachListener)
         playlistsScrollingDown = false
+        playlistsFastScrolling = false
         super.onDestroyView()
     }
 

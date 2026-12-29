@@ -104,17 +104,29 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var playlistDetailScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var playlistDetailFastScrolling = false
 
     private val playlistDetailScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 playlistDetailScrollingDown = dy > 0
+                val wasFastScrolling = playlistDetailFastScrolling
+                playlistDetailFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (playlistDetailFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetPlaylistDetailItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 playlistDetailScrollingDown = false
+                playlistDetailFastScrolling = false
             }
         }
     }
@@ -127,7 +139,8 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
                     resetPlaylistDetailItemAnimation(view)
                     return
                 }
-                if (playlistDetailScrollingDown && Preferences.songListAnimation) {
+                if (playlistDetailScrollingDown && !playlistDetailFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -346,6 +359,7 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         binding.recyclerView.removeOnScrollListener(playlistDetailScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(playlistDetailChildAttachListener)
         playlistDetailScrollingDown = false
+        playlistDetailFastScrolling = false
         playlistSongAdapter?.unregisterAdapterDataObserver(adapterDataObserver)
 
         recyclerViewDragDropManager?.release()

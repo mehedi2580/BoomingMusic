@@ -58,17 +58,29 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     // from the bottom while scrolling down animates, every time;
     // scrolling back up never animates.
     private var scrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var fastScrolling = false
 
     private val songsScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 scrollingDown = dy > 0
+                val wasFastScrolling = fastScrolling
+                fastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (fastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 scrollingDown = false
+                fastScrolling = false
             }
         }
     }
@@ -81,7 +93,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                     resetItemAnimation(view)
                     return
                 }
-                if (scrollingDown) {
+                if (scrollingDown && !fastScrolling) {
                     if (Preferences.songListAnimation) {
                         view.animate().cancel()
                         view.alpha = 0f
@@ -131,6 +143,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         recyclerView.removeOnScrollListener(songsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(songsChildAttachListener)
         scrollingDown = false
+        fastScrolling = false
         super.onDestroyView()
     }
 

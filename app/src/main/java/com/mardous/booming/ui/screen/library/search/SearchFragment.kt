@@ -106,17 +106,29 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var searchScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var searchFastScrolling = false
 
     private val searchScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 searchScrollingDown = dy > 0
+                val wasFastScrolling = searchFastScrolling
+                searchFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (searchFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetSearchItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 searchScrollingDown = false
+                searchFastScrolling = false
             }
         }
     }
@@ -129,7 +141,8 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
                     resetSearchItemAnimation(view)
                     return
                 }
-                if (searchScrollingDown && Preferences.songListAnimation) {
+                if (searchScrollingDown && !searchFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -425,6 +438,7 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         binding.recyclerView.removeOnScrollListener(searchScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(searchChildAttachListener)
         searchScrollingDown = false
+        searchFastScrolling = false
         hideSoftKeyboard()
         super.onDestroyView()
         searchAdapter.unregisterAdapterDataObserver(adapterDataObserver)

@@ -78,17 +78,29 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var historyScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var historyFastScrolling = false
 
     private val historyScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 historyScrollingDown = dy > 0
+                val wasFastScrolling = historyFastScrolling
+                historyFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (historyFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetHistoryItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 historyScrollingDown = false
+                historyFastScrolling = false
             }
         }
     }
@@ -101,7 +113,8 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                     resetHistoryItemAnimation(view)
                     return
                 }
-                if (historyScrollingDown && Preferences.songListAnimation) {
+                if (historyScrollingDown && !historyFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -137,17 +150,29 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var rediscoverScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var rediscoverFastScrolling = false
 
     private val rediscoverScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 rediscoverScrollingDown = dy > 0
+                val wasFastScrolling = rediscoverFastScrolling
+                rediscoverFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (rediscoverFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetRediscoverItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 rediscoverScrollingDown = false
+                rediscoverFastScrolling = false
             }
         }
     }
@@ -160,7 +185,8 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                     resetRediscoverItemAnimation(view)
                     return
                 }
-                if (rediscoverScrollingDown && Preferences.songListAnimation) {
+                if (rediscoverScrollingDown && !rediscoverFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -197,17 +223,29 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var favoritesScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var favoritesFastScrolling = false
 
     private val favoritesScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 favoritesScrollingDown = dy > 0
+                val wasFastScrolling = favoritesFastScrolling
+                favoritesFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (favoritesFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetFavoritesItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 favoritesScrollingDown = false
+                favoritesFastScrolling = false
             }
         }
     }
@@ -220,7 +258,8 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                     resetFavoritesItemAnimation(view)
                     return
                 }
-                if (favoritesScrollingDown && Preferences.songListAnimation) {
+                if (favoritesScrollingDown && !favoritesFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -257,17 +296,29 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var topTracksScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var topTracksFastScrolling = false
 
     private val topTracksScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 topTracksScrollingDown = dy > 0
+                val wasFastScrolling = topTracksFastScrolling
+                topTracksFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (topTracksFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetTopTracksItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 topTracksScrollingDown = false
+                topTracksFastScrolling = false
             }
         }
     }
@@ -280,7 +331,8 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                     resetTopTracksItemAnimation(view)
                     return
                 }
-                if (topTracksScrollingDown && Preferences.songListAnimation) {
+                if (topTracksScrollingDown && !topTracksFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -534,15 +586,19 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         binding.recyclerView.removeOnScrollListener(topTracksScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(topTracksChildAttachListener)
         topTracksScrollingDown = false
+        topTracksFastScrolling = false
         binding.recyclerView.removeOnScrollListener(favoritesScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(favoritesChildAttachListener)
         favoritesScrollingDown = false
+        favoritesFastScrolling = false
         binding.recyclerView.removeOnScrollListener(historyScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
         historyScrollingDown = false
+        historyFastScrolling = false
         binding.recyclerView.removeOnScrollListener(rediscoverScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(rediscoverChildAttachListener)
         rediscoverScrollingDown = false
+        rediscoverFastScrolling = false
         super.onDestroyView()
         _binding = null
     }

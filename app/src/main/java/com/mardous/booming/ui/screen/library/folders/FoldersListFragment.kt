@@ -83,17 +83,29 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var filesScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var filesFastScrolling = false
 
     private val filesScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 filesScrollingDown = dy > 0
+                val wasFastScrolling = filesFastScrolling
+                filesFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (filesFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetFilesItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 filesScrollingDown = false
+                filesFastScrolling = false
             }
         }
     }
@@ -106,7 +118,8 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
                     resetFilesItemAnimation(view)
                     return
                 }
-                if (filesScrollingDown && Preferences.songListAnimation) {
+                if (filesScrollingDown && !filesFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -372,6 +385,7 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
         recyclerView.removeOnScrollListener(filesScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(filesChildAttachListener)
         filesScrollingDown = false
+        filesFastScrolling = false
         super.onDestroyView()
     }
 

@@ -130,17 +130,29 @@ class ArtistDetailFragment : AbsMainActivityFragment(R.layout.fragment_artist_de
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var artistDetailScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var artistDetailFastScrolling = false
 
     private val artistDetailScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 artistDetailScrollingDown = dy > 0
+                val wasFastScrolling = artistDetailFastScrolling
+                artistDetailFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (artistDetailFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetArtistDetailItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 artistDetailScrollingDown = false
+                artistDetailFastScrolling = false
             }
         }
     }
@@ -153,7 +165,8 @@ class ArtistDetailFragment : AbsMainActivityFragment(R.layout.fragment_artist_de
                     resetArtistDetailItemAnimation(view)
                     return
                 }
-                if (artistDetailScrollingDown && Preferences.songListAnimation) {
+                if (artistDetailScrollingDown && !artistDetailFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -549,6 +562,7 @@ class ArtistDetailFragment : AbsMainActivityFragment(R.layout.fragment_artist_de
         binding.recyclerView.removeOnScrollListener(artistDetailScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(artistDetailChildAttachListener)
         artistDetailScrollingDown = false
+        artistDetailFastScrolling = false
         binding.recyclerView.layoutManager = null
         binding.recyclerView.adapter = null
         super.onDestroyView()

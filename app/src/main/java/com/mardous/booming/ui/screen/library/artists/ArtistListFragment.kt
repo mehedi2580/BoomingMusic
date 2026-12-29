@@ -54,17 +54,29 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var artistsScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var artistsFastScrolling = false
 
     private val artistsScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 artistsScrollingDown = dy > 0
+                val wasFastScrolling = artistsFastScrolling
+                artistsFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (artistsFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetArtistsItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 artistsScrollingDown = false
+                artistsFastScrolling = false
             }
         }
     }
@@ -77,7 +89,8 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
                     resetArtistsItemAnimation(view)
                     return
                 }
-                if (artistsScrollingDown && Preferences.songListAnimation) {
+                if (artistsScrollingDown && !artistsFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -215,6 +228,7 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
         recyclerView.removeOnScrollListener(artistsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(artistsChildAttachListener)
         artistsScrollingDown = false
+        artistsFastScrolling = false
         super.onDestroyView()
     }
 

@@ -123,17 +123,29 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var albumDetailScrollingDown = false
+    // Fast fling: skip entrance animations so many rows
+    // animating at once cannot jank the scroll.
+    private var albumDetailFastScrolling = false
 
     private val albumDetailScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 albumDetailScrollingDown = dy > 0
+                val wasFastScrolling = albumDetailFastScrolling
+                albumDetailFastScrolling =
+                    dy > 20f * recyclerView.resources.displayMetrics.density
+                if (albumDetailFastScrolling && !wasFastScrolling) {
+                    for (i in 0 until recyclerView.childCount) {
+                        resetAlbumDetailItemAnimation(recyclerView.getChildAt(i))
+                    }
+                }
             }
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
             if (newState == RecyclerView.SCROLL_STATE_IDLE) {
                 albumDetailScrollingDown = false
+                albumDetailFastScrolling = false
             }
         }
     }
@@ -146,7 +158,8 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
                     resetAlbumDetailItemAnimation(view)
                     return
                 }
-                if (albumDetailScrollingDown && Preferences.songListAnimation) {
+                if (albumDetailScrollingDown && !albumDetailFastScrolling &&
+                        Preferences.songListAnimation) {
                     view.animate().cancel()
                     view.alpha = 0f
                     view.translationY = 24f * view.resources.displayMetrics.density
@@ -466,6 +479,7 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         binding.recyclerView.removeOnScrollListener(albumDetailScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(albumDetailChildAttachListener)
         albumDetailScrollingDown = false
+        albumDetailFastScrolling = false
         binding.recyclerView.layoutManager = null
         binding.recyclerView.adapter = null
         super.onDestroyView()
