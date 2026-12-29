@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   robin:
-    uses: antongulin/robin/.github/workflows/robin-review.yml@v0
+    uses: antongulin/robin/.github/workflows/review.yml@main
     secrets:
       LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
       LLM_MODEL: ${{ secrets.LLM_MODEL }}
