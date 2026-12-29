@@ -220,10 +220,25 @@ fun AboutScreen(
                     },
                     onDonateClick = {
                         val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(
-                            ClipData.newPlainText("Donation address", DONATION_ADDRESS)
-                        )
-                        context.showToast(R.string.donation_address_copied)
+                        if (clipboard == null) {
+                            context.showToast(R.string.donation_address_copy_failed)
+                        } else {
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText("Donation address", DONATION_ADDRESS)
+                            )
+                            val copiedText = clipboard.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                            context.showToast(
+                                if (copiedText == DONATION_ADDRESS) {
+                                    R.string.donation_address_copied
+                                } else {
+                                    R.string.donation_address_copy_failed
+                                }
+                            )
+                        }
                     }
                 )
             }
@@ -549,7 +564,7 @@ private enum class Contributor(
     // differs from the GitHub username, so it cannot be derived from it.
     val avatarAsset: String? = null
 ) {
-    Mardous(R.string.mardous, R.string.mardous_summary, "mardous", avatarAsset = "mardous"),
+    Mardous(R.string.mardous, R.string.mardous_credit_summary, "mardous", avatarAsset = "mardous"),
     Dawid(R.string.contributor_dawid, R.string.contributor_dawid_description, "hackzy01", avatarAsset = "dawid"),
     Lenard(R.string.contributor_lenard, R.string.contributor_lenard_description, "lenardflx", avatarAsset = "lenard"),
     TTop(R.string.contributor_ttop, R.string.contributor_ttop_description, "TheTerminatorOfProgramming", avatarAsset = "ttop"),
