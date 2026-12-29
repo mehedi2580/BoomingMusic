@@ -83,7 +83,13 @@ class MarqueeTextView : MaterialTextView {
             if (field == value) return
             field = value
             if (!initialized) return
-            if (!value) resetScroll()
+            if (!value) {
+                resetScroll()
+            } else {
+                // Turning scrolling back on starts moving right
+                // away instead of waiting out the cycle hold.
+                holdRemainingMs = 0f
+            }
             applyEllipsizeMode()
             updateMetrics()
             updateRunning()
