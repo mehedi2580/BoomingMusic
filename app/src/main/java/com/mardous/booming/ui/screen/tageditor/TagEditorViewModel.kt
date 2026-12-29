@@ -114,8 +114,11 @@ class TagEditorViewModel(
                         setOfNotNull(
                             target.artworkId.takeIf { it > -1L }
                         ),
-                    songVolumes = (oldCoverSongs +
-                        target.contents).groupBy(
+                    // target.contents carry no volumeName;
+                    // their volumes come from the snapshot.
+                    // Ids missing from the snapshot get no
+                    // entry, which matches any volume.
+                    songVolumes = oldCoverSongs.groupBy(
                         { it.id },
                         { it.volumeName.orEmpty() }
                     ).mapValues { it.value.toSet() },
@@ -130,15 +133,9 @@ class TagEditorViewModel(
                                 )
                             }
                         }
-                        if (target.artworkId > -1L) {
-                            put(
-                                target.artworkId,
-                                (get(target.artworkId).orEmpty() +
-                                    target.contents.map {
-                                        it.volumeName.orEmpty()
-                                    }).toSet()
-                            )
-                        }
+                        // No snapshot song for the target
+                        // album: leave it absent so any
+                        // volume matches.
                     }
                 )
         }
