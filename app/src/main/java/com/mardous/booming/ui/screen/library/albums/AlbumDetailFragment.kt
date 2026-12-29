@@ -23,6 +23,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.updatePadding
@@ -30,6 +31,7 @@ import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import coil3.request.crossfade
 import com.google.android.material.transition.MaterialArcMotion
 import com.google.android.material.transition.MaterialContainerTransform
@@ -116,9 +118,111 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         }
     }
 
+
+    // Album detail-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var albumDetailScrollingDown = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val albumDetailPendingEntranceViews = mutableListOf<View>()
+
+    private val albumDetailScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                albumDetailScrollingDown = dy > 0
+            }
+            flushAlbumDetailPendingEntrances()
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in albumDetailPendingEntranceViews.toList()) {
+                    resetAlbumDetailItemAnimation(view)
+                }
+                albumDetailPendingEntranceViews.clear()
+                albumDetailScrollingDown = false
+            }
+        }
+    }
+
+    private val albumDetailChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetAlbumDetailItemAnimation(view)
+                    return
+                }
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    if (view !in albumDetailPendingEntranceViews) {
+                        albumDetailPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (albumDetailPendingEntranceViews.remove(view)) {
+                            evaluateAlbumDetailEntrance(view)
+                        }
+                    }
+                } else {
+                    evaluateAlbumDetailEntrance(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                albumDetailPendingEntranceViews.remove(view)
+                resetAlbumDetailItemAnimation(view)
+            }
+        }
+
+    private fun evaluateAlbumDetailEntrance(view: View) {
+        if (albumDetailScrollingDown && Preferences.listAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 60f
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetAlbumDetailItemAnimation(view)
+        }
+    }
+
+    private fun flushAlbumDetailPendingEntrances() {
+        if (albumDetailPendingEntranceViews.isEmpty()) return
+        val pending = albumDetailPendingEntranceViews.toList()
+        albumDetailPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateAlbumDetailEntrance(view)
+        }
+    }
+
+    private fun resetAlbumDetailItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentAlbumDetailBinding.bind(view)
+        binding.recyclerView.addOnScrollListener(albumDetailScrollListener)
+        binding.recyclerView.addOnChildAttachStateChangeListener(albumDetailChildAttachListener)
         setSupportActionBar(binding.toolbar, "")
         materialSharedAxis(view, prepareTransition = false)
 
@@ -399,6 +503,13 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(albumDetailScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(albumDetailChildAttachListener)
+        albumDetailScrollingDown = false
+        for (view in albumDetailPendingEntranceViews) {
+            resetAlbumDetailItemAnimation(view)
+        }
+        albumDetailPendingEntranceViews.clear()
         binding.recyclerView.layoutManager = null
         binding.recyclerView.adapter = null
         super.onDestroyView()

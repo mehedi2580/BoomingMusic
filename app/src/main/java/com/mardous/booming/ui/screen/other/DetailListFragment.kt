@@ -22,12 +22,14 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.fragment.navArgs
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
 import com.mardous.booming.R
 import com.mardous.booming.data.mapper.lastAddedSearchFilter
@@ -72,6 +74,404 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
 
     private var songList: List<Song> = arrayListOf()
 
+    // History-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var historyScrollingDown = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val historyPendingEntranceViews = mutableListOf<View>()
+
+    private val historyScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                historyScrollingDown = dy > 0
+            }
+            flushHistoryPendingEntrances()
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in historyPendingEntranceViews.toList()) {
+                    resetHistoryItemAnimation(view)
+                }
+                historyPendingEntranceViews.clear()
+                historyScrollingDown = false
+            }
+        }
+    }
+
+    private val historyChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetHistoryItemAnimation(view)
+                    return
+                }
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    if (view !in historyPendingEntranceViews) {
+                        historyPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (historyPendingEntranceViews.remove(view)) {
+                            evaluateHistoryEntrance(view)
+                        }
+                    }
+                } else {
+                    evaluateHistoryEntrance(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                historyPendingEntranceViews.remove(view)
+                resetHistoryItemAnimation(view)
+            }
+        }
+
+    private fun evaluateHistoryEntrance(view: View) {
+        if (historyScrollingDown && Preferences.listAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 60f
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetHistoryItemAnimation(view)
+        }
+    }
+
+    private fun flushHistoryPendingEntrances() {
+        if (historyPendingEntranceViews.isEmpty()) return
+        val pending = historyPendingEntranceViews.toList()
+        historyPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateHistoryEntrance(view)
+        }
+    }
+
+    private fun resetHistoryItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
+    // Rediscover-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var rediscoverScrollingDown = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val rediscoverPendingEntranceViews = mutableListOf<View>()
+
+    private val rediscoverScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                rediscoverScrollingDown = dy > 0
+            }
+            flushRediscoverPendingEntrances()
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in rediscoverPendingEntranceViews.toList()) {
+                    resetRediscoverItemAnimation(view)
+                }
+                rediscoverPendingEntranceViews.clear()
+                rediscoverScrollingDown = false
+            }
+        }
+    }
+
+    private val rediscoverChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetRediscoverItemAnimation(view)
+                    return
+                }
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    if (view !in rediscoverPendingEntranceViews) {
+                        rediscoverPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (rediscoverPendingEntranceViews.remove(view)) {
+                            evaluateRediscoverEntrance(view)
+                        }
+                    }
+                } else {
+                    evaluateRediscoverEntrance(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                rediscoverPendingEntranceViews.remove(view)
+                resetRediscoverItemAnimation(view)
+            }
+        }
+
+    private fun evaluateRediscoverEntrance(view: View) {
+        if (rediscoverScrollingDown && Preferences.listAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 60f
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetRediscoverItemAnimation(view)
+        }
+    }
+
+    private fun flushRediscoverPendingEntrances() {
+        if (rediscoverPendingEntranceViews.isEmpty()) return
+        val pending = rediscoverPendingEntranceViews.toList()
+        rediscoverPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateRediscoverEntrance(view)
+        }
+    }
+
+    private fun resetRediscoverItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
+
+    // Favorites-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var favoritesScrollingDown = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val favoritesPendingEntranceViews = mutableListOf<View>()
+
+    private val favoritesScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                favoritesScrollingDown = dy > 0
+            }
+            flushFavoritesPendingEntrances()
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in favoritesPendingEntranceViews.toList()) {
+                    resetFavoritesItemAnimation(view)
+                }
+                favoritesPendingEntranceViews.clear()
+                favoritesScrollingDown = false
+            }
+        }
+    }
+
+    private val favoritesChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetFavoritesItemAnimation(view)
+                    return
+                }
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    if (view !in favoritesPendingEntranceViews) {
+                        favoritesPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (favoritesPendingEntranceViews.remove(view)) {
+                            evaluateFavoritesEntrance(view)
+                        }
+                    }
+                } else {
+                    evaluateFavoritesEntrance(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                favoritesPendingEntranceViews.remove(view)
+                resetFavoritesItemAnimation(view)
+            }
+        }
+
+    private fun evaluateFavoritesEntrance(view: View) {
+        if (favoritesScrollingDown && Preferences.listAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 60f
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetFavoritesItemAnimation(view)
+        }
+    }
+
+    private fun flushFavoritesPendingEntrances() {
+        if (favoritesPendingEntranceViews.isEmpty()) return
+        val pending = favoritesPendingEntranceViews.toList()
+        favoritesPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateFavoritesEntrance(view)
+        }
+    }
+
+    private fun resetFavoritesItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
+
+    // Top Tracks-only downward entrance animation. Every item that
+    // enters from the bottom while scrolling down animates, every
+    // time; scrolling back up never animates.
+    private var topTracksScrollingDown = false
+    // Rows attach before onScrolled reports the current
+    // scroll direction, so hold them until it is known.
+    private val topTracksPendingEntranceViews = mutableListOf<View>()
+
+    private val topTracksScrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0) {
+                topTracksScrollingDown = dy > 0
+            }
+            flushTopTracksPendingEntrances()
+        }
+
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                for (view in topTracksPendingEntranceViews.toList()) {
+                    resetTopTracksItemAnimation(view)
+                }
+                topTracksPendingEntranceViews.clear()
+                topTracksScrollingDown = false
+            }
+        }
+    }
+
+    private val topTracksChildAttachListener =
+        object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {
+                val position = binding.recyclerView.getChildAdapterPosition(view)
+                if (position == RecyclerView.NO_POSITION) {
+                    resetTopTracksItemAnimation(view)
+                    return
+                }
+                val scrollState =
+                    (view.parent as? RecyclerView)?.scrollState
+                if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ||
+                        scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
+                    // Hide until onScrolled confirms the current
+                    // direction; it runs before this row is drawn.
+                    view.animate().cancel()
+                    view.alpha = 0f
+                    if (view !in topTracksPendingEntranceViews) {
+                        topTracksPendingEntranceViews.add(view)
+                    }
+                    view.post {
+                        if (topTracksPendingEntranceViews.remove(view)) {
+                            evaluateTopTracksEntrance(view)
+                        }
+                    }
+                } else {
+                    evaluateTopTracksEntrance(view)
+                }
+            }
+
+            override fun onChildViewDetachedFromWindow(view: View) {
+                topTracksPendingEntranceViews.remove(view)
+                resetTopTracksItemAnimation(view)
+            }
+        }
+
+    private fun evaluateTopTracksEntrance(view: View) {
+        if (topTracksScrollingDown && Preferences.listAnimation) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.translationY = 60f
+            view.scaleX = 0.96f
+            view.scaleY = 0.96f
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            resetTopTracksItemAnimation(view)
+        }
+    }
+
+    private fun flushTopTracksPendingEntrances() {
+        if (topTracksPendingEntranceViews.isEmpty()) return
+        val pending = topTracksPendingEntranceViews.toList()
+        topTracksPendingEntranceViews.clear()
+        for (view in pending) {
+            evaluateTopTracksEntrance(view)
+        }
+    }
+
+    private fun resetTopTracksItemAnimation(view: View) {
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         contentType = args.type
@@ -82,6 +482,23 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         mainActivity.setSupportActionBar(binding.toolbar)
         binding.progressIndicator.hide()
 
+        if (contentType == ContentType.History) {
+            binding.recyclerView.addOnScrollListener(historyScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(historyChildAttachListener)
+        }
+        if (contentType == ContentType.NotRecentlyPlayed) {
+            binding.recyclerView.addOnScrollListener(rediscoverScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(rediscoverChildAttachListener)
+        }
+
+        if (contentType == ContentType.Favorites) {
+            binding.recyclerView.addOnScrollListener(favoritesScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(favoritesChildAttachListener)
+        }
+        if (contentType == ContentType.TopTracks) {
+            binding.recyclerView.addOnScrollListener(topTracksScrollListener)
+            binding.recyclerView.addOnChildAttachStateChangeListener(topTracksChildAttachListener)
+        }
         setupButtons()
         loadContent()
         binding.toolbar.setTitle(contentType.titleRes)
@@ -274,6 +691,34 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     }
 
     override fun onDestroyView() {
+        binding.recyclerView.removeOnScrollListener(topTracksScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(topTracksChildAttachListener)
+        topTracksScrollingDown = false
+        for (view in topTracksPendingEntranceViews) {
+            resetTopTracksItemAnimation(view)
+        }
+        topTracksPendingEntranceViews.clear()
+        binding.recyclerView.removeOnScrollListener(favoritesScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(favoritesChildAttachListener)
+        favoritesScrollingDown = false
+        for (view in favoritesPendingEntranceViews) {
+            resetFavoritesItemAnimation(view)
+        }
+        favoritesPendingEntranceViews.clear()
+        binding.recyclerView.removeOnScrollListener(rediscoverScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(rediscoverChildAttachListener)
+        rediscoverScrollingDown = false
+        for (view in rediscoverPendingEntranceViews) {
+            resetRediscoverItemAnimation(view)
+        }
+        rediscoverPendingEntranceViews.clear()
+        binding.recyclerView.removeOnScrollListener(historyScrollListener)
+        binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
+        historyScrollingDown = false
+        for (view in historyPendingEntranceViews) {
+            resetHistoryItemAnimation(view)
+        }
+        historyPendingEntranceViews.clear()
         super.onDestroyView()
         _binding = null
     }
