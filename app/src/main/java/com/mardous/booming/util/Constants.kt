@@ -42,6 +42,6 @@ object Constants {
     const val DOWNLOAD_URL = BuildConfig.DOWNLOAD_URL
     const val DONATION_ADDRESS = "0x4b2b70CB3B3E8e109A5A551a11ED8E07D253D19F"
 
-    const val USER_AGENT = "BoomingMusic/${BuildConfig.VERSION_NAME} (https://www.github.com/mardous/BoomingMusic)"
-    const val SIMPLE_USER_AGENT = "BoomingMusic/${BuildConfig.VERSION_NAME}"
+    const val USER_AGENT = "Music/${BuildConfig.VERSION_NAME} (https://github.com/mehedi2580/Music)"
+    const val SIMPLE_USER_AGENT = "Music/${BuildConfig.VERSION_NAME}"
 }
