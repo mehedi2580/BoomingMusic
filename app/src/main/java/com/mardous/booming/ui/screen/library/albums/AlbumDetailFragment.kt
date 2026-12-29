@@ -123,9 +123,6 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var albumDetailScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var albumDetailFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val albumDetailPendingEntranceViews = mutableListOf<View>()
@@ -134,14 +131,6 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 albumDetailScrollingDown = dy > 0
-                val wasFastScrolling = albumDetailFastScrolling
-                albumDetailFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (albumDetailFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetAlbumDetailItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushAlbumDetailPendingEntrances()
         }
@@ -153,7 +142,6 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
                 }
                 albumDetailPendingEntranceViews.clear()
                 albumDetailScrollingDown = false
-                albumDetailFastScrolling = false
             }
         }
     }
@@ -194,7 +182,7 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         }
 
     private fun evaluateAlbumDetailEntrance(view: View) {
-        if (albumDetailScrollingDown && !albumDetailFastScrolling && Preferences.listAnimation) {
+        if (albumDetailScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -518,7 +506,6 @@ class AlbumDetailFragment : AbsMainActivityFragment(R.layout.fragment_album_deta
         binding.recyclerView.removeOnScrollListener(albumDetailScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(albumDetailChildAttachListener)
         albumDetailScrollingDown = false
-        albumDetailFastScrolling = false
         for (view in albumDetailPendingEntranceViews) {
             resetAlbumDetailItemAnimation(view)
         }

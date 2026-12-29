@@ -67,9 +67,6 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var playlistsScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var playlistsFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val playlistsPendingEntranceViews = mutableListOf<View>()
@@ -78,14 +75,6 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 playlistsScrollingDown = dy > 0
-                val wasFastScrolling = playlistsFastScrolling
-                playlistsFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (playlistsFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetPlaylistsItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushPlaylistsPendingEntrances()
         }
@@ -97,7 +86,6 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
                 }
                 playlistsPendingEntranceViews.clear()
                 playlistsScrollingDown = false
-                playlistsFastScrolling = false
             }
         }
     }
@@ -138,7 +126,7 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         }
 
     private fun evaluatePlaylistsEntrance(view: View) {
-        if (playlistsScrollingDown && !playlistsFastScrolling && Preferences.listAnimation) {
+        if (playlistsScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -187,7 +175,6 @@ class PlaylistListFragment : AbsRecyclerViewCustomGridSizeFragment<PlaylistAdapt
         recyclerView.removeOnScrollListener(playlistsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(playlistsChildAttachListener)
         playlistsScrollingDown = false
-        playlistsFastScrolling = false
         for (view in playlistsPendingEntranceViews) {
             resetPlaylistsItemAnimation(view)
         }

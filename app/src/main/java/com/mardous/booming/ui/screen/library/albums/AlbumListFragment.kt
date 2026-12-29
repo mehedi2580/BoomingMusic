@@ -54,9 +54,6 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var albumsScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var albumsFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val albumsPendingEntranceViews = mutableListOf<View>()
@@ -65,14 +62,6 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 albumsScrollingDown = dy > 0
-                val wasFastScrolling = albumsFastScrolling
-                albumsFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (albumsFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetAlbumsItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushAlbumsPendingEntrances()
         }
@@ -84,7 +73,6 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
                 }
                 albumsPendingEntranceViews.clear()
                 albumsScrollingDown = false
-                albumsFastScrolling = false
             }
         }
     }
@@ -125,7 +113,7 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
         }
 
     private fun evaluateAlbumsEntrance(view: View) {
-        if (albumsScrollingDown && !albumsFastScrolling && Preferences.listAnimation) {
+        if (albumsScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -263,7 +251,6 @@ class AlbumListFragment : AbsRecyclerViewCustomGridSizeFragment<AlbumAdapter, Gr
         recyclerView.removeOnScrollListener(albumsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(albumsChildAttachListener)
         albumsScrollingDown = false
-        albumsFastScrolling = false
         for (view in albumsPendingEntranceViews) {
             resetAlbumsItemAnimation(view)
         }

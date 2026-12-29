@@ -83,9 +83,6 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var filesScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var filesFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val filesPendingEntranceViews = mutableListOf<View>()
@@ -94,14 +91,6 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 filesScrollingDown = dy > 0
-                val wasFastScrolling = filesFastScrolling
-                filesFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (filesFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetFilesItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushFilesPendingEntrances()
         }
@@ -113,7 +102,6 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
                 }
                 filesPendingEntranceViews.clear()
                 filesScrollingDown = false
-                filesFastScrolling = false
             }
         }
     }
@@ -154,7 +142,7 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
         }
 
     private fun evaluateFilesEntrance(view: View) {
-        if (filesScrollingDown && !filesFastScrolling && Preferences.listAnimation) {
+        if (filesScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -424,7 +412,6 @@ class FoldersListFragment : AbsRecyclerViewCustomGridSizeFragment<FileAdapter, G
         recyclerView.removeOnScrollListener(filesScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(filesChildAttachListener)
         filesScrollingDown = false
-        filesFastScrolling = false
         for (view in filesPendingEntranceViews) {
             resetFilesItemAnimation(view)
         }

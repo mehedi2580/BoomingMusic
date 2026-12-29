@@ -104,9 +104,6 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var playlistDetailScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var playlistDetailFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val playlistDetailPendingEntranceViews = mutableListOf<View>()
@@ -115,14 +112,6 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 playlistDetailScrollingDown = dy > 0
-                val wasFastScrolling = playlistDetailFastScrolling
-                playlistDetailFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (playlistDetailFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetPlaylistDetailItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushPlaylistDetailPendingEntrances()
         }
@@ -134,7 +123,6 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
                 }
                 playlistDetailPendingEntranceViews.clear()
                 playlistDetailScrollingDown = false
-                playlistDetailFastScrolling = false
             }
         }
     }
@@ -175,7 +163,7 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         }
 
     private fun evaluatePlaylistDetailEntrance(view: View) {
-        if (playlistDetailScrollingDown && !playlistDetailFastScrolling && Preferences.listAnimation) {
+        if (playlistDetailScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -398,7 +386,6 @@ class PlaylistDetailFragment : AbsMainActivityFragment(R.layout.fragment_playlis
         binding.recyclerView.removeOnScrollListener(playlistDetailScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(playlistDetailChildAttachListener)
         playlistDetailScrollingDown = false
-        playlistDetailFastScrolling = false
         for (view in playlistDetailPendingEntranceViews) {
             resetPlaylistDetailItemAnimation(view)
         }

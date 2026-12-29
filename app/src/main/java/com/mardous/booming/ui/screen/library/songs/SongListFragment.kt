@@ -58,9 +58,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
     // from the bottom while scrolling down animates, every time;
     // scrolling back up never animates.
     private var scrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var fastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val songsPendingEntranceViews = mutableListOf<View>()
@@ -69,14 +66,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 scrollingDown = dy > 0
-                val wasFastScrolling = fastScrolling
-                fastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (fastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushSongsPendingEntrances()
         }
@@ -88,7 +77,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
                 }
                 songsPendingEntranceViews.clear()
                 scrollingDown = false
-                fastScrolling = false
             }
         }
     }
@@ -129,7 +117,7 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         }
 
     private fun evaluateSongsEntrance(view: View) {
-        if (scrollingDown && !fastScrolling && Preferences.listAnimation) {
+        if (scrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -179,7 +167,6 @@ class SongListFragment : AbsRecyclerViewCustomGridSizeFragment<SongAdapter, Grid
         recyclerView.removeOnScrollListener(songsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(songsChildAttachListener)
         scrollingDown = false
-        fastScrolling = false
         for (view in songsPendingEntranceViews) {
             resetItemAnimation(view)
         }

@@ -106,9 +106,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var searchScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var searchFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val searchPendingEntranceViews = mutableListOf<View>()
@@ -117,14 +114,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 searchScrollingDown = dy > 0
-                val wasFastScrolling = searchFastScrolling
-                searchFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (searchFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetSearchItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushSearchPendingEntrances()
         }
@@ -136,7 +125,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
                 }
                 searchPendingEntranceViews.clear()
                 searchScrollingDown = false
-                searchFastScrolling = false
             }
         }
     }
@@ -177,7 +165,7 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         }
 
     private fun evaluateSearchEntrance(view: View) {
-        if (searchScrollingDown && !searchFastScrolling && Preferences.listAnimation) {
+        if (searchScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -477,7 +465,6 @@ class SearchFragment : AbsMainActivityFragment(R.layout.fragment_search),
         binding.recyclerView.removeOnScrollListener(searchScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(searchChildAttachListener)
         searchScrollingDown = false
-        searchFastScrolling = false
         for (view in searchPendingEntranceViews) {
             resetSearchItemAnimation(view)
         }

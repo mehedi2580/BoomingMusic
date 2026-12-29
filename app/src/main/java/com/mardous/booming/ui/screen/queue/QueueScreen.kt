@@ -420,10 +420,6 @@ fun QueueScreen(
     // from the first visible row position and cleared when
     // scrolling stops, so the first paint never animates.
     var queueScrollingDown by remember { mutableStateOf(false) }
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    var queueFastScrolling by remember { mutableStateOf(false) }
-    val queueFastThresholdPx = with(LocalDensity.current) { 20.dp.toPx() }
     LaunchedEffect(listState) {
         var lastIndex = listState.firstVisibleItemIndex
         var lastOffset = listState.firstVisibleItemScrollOffset
@@ -436,13 +432,9 @@ fun QueueScreen(
         }.collect { (index, offset, scrolling) ->
             if (!scrolling) {
                 queueScrollingDown = false
-                queueFastScrolling = false
             } else if (index != lastIndex || offset != lastOffset) {
                 queueScrollingDown =
                     index > lastIndex || (index == lastIndex && offset > lastOffset)
-                queueFastScrolling = index - lastIndex > 1 ||
-                    (index == lastIndex &&
-                        offset - lastOffset > queueFastThresholdPx)
             }
             lastIndex = index
             lastOffset = offset
@@ -1316,7 +1308,7 @@ fun QueueScreen(
                     ) { index, song ->
                         ReorderableItem(reorderableListState, key = song.key) {
                             val queueAnimateEntrance = remember(song.key) {
-                                queueScrollingDown && !queueFastScrolling &&
+                                queueScrollingDown &&
                                     Preferences.listAnimation
                             }
                             val queueEntrance = remember(song.key) {

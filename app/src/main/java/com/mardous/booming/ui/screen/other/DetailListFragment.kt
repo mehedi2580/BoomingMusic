@@ -78,9 +78,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var historyScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var historyFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val historyPendingEntranceViews = mutableListOf<View>()
@@ -89,14 +86,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 historyScrollingDown = dy > 0
-                val wasFastScrolling = historyFastScrolling
-                historyFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (historyFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetHistoryItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushHistoryPendingEntrances()
         }
@@ -108,7 +97,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                 }
                 historyPendingEntranceViews.clear()
                 historyScrollingDown = false
-                historyFastScrolling = false
             }
         }
     }
@@ -149,7 +137,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateHistoryEntrance(view: View) {
-        if (historyScrollingDown && !historyFastScrolling && Preferences.listAnimation) {
+        if (historyScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -189,9 +177,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var rediscoverScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var rediscoverFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val rediscoverPendingEntranceViews = mutableListOf<View>()
@@ -200,14 +185,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 rediscoverScrollingDown = dy > 0
-                val wasFastScrolling = rediscoverFastScrolling
-                rediscoverFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (rediscoverFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetRediscoverItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushRediscoverPendingEntrances()
         }
@@ -219,7 +196,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                 }
                 rediscoverPendingEntranceViews.clear()
                 rediscoverScrollingDown = false
-                rediscoverFastScrolling = false
             }
         }
     }
@@ -260,7 +236,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateRediscoverEntrance(view: View) {
-        if (rediscoverScrollingDown && !rediscoverFastScrolling && Preferences.listAnimation) {
+        if (rediscoverScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -301,9 +277,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var favoritesScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var favoritesFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val favoritesPendingEntranceViews = mutableListOf<View>()
@@ -312,14 +285,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 favoritesScrollingDown = dy > 0
-                val wasFastScrolling = favoritesFastScrolling
-                favoritesFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (favoritesFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetFavoritesItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushFavoritesPendingEntrances()
         }
@@ -331,7 +296,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                 }
                 favoritesPendingEntranceViews.clear()
                 favoritesScrollingDown = false
-                favoritesFastScrolling = false
             }
         }
     }
@@ -372,7 +336,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateFavoritesEntrance(view: View) {
-        if (favoritesScrollingDown && !favoritesFastScrolling && Preferences.listAnimation) {
+        if (favoritesScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -413,9 +377,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var topTracksScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var topTracksFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val topTracksPendingEntranceViews = mutableListOf<View>()
@@ -424,14 +385,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 topTracksScrollingDown = dy > 0
-                val wasFastScrolling = topTracksFastScrolling
-                topTracksFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (topTracksFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetTopTracksItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushTopTracksPendingEntrances()
         }
@@ -443,7 +396,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
                 }
                 topTracksPendingEntranceViews.clear()
                 topTracksScrollingDown = false
-                topTracksFastScrolling = false
             }
         }
     }
@@ -484,7 +436,7 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         }
 
     private fun evaluateTopTracksEntrance(view: View) {
-        if (topTracksScrollingDown && !topTracksFastScrolling && Preferences.listAnimation) {
+        if (topTracksScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -742,7 +694,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         binding.recyclerView.removeOnScrollListener(topTracksScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(topTracksChildAttachListener)
         topTracksScrollingDown = false
-        topTracksFastScrolling = false
         for (view in topTracksPendingEntranceViews) {
             resetTopTracksItemAnimation(view)
         }
@@ -750,7 +701,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         binding.recyclerView.removeOnScrollListener(favoritesScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(favoritesChildAttachListener)
         favoritesScrollingDown = false
-        favoritesFastScrolling = false
         for (view in favoritesPendingEntranceViews) {
             resetFavoritesItemAnimation(view)
         }
@@ -758,7 +708,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         binding.recyclerView.removeOnScrollListener(rediscoverScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(rediscoverChildAttachListener)
         rediscoverScrollingDown = false
-        rediscoverFastScrolling = false
         for (view in rediscoverPendingEntranceViews) {
             resetRediscoverItemAnimation(view)
         }
@@ -766,7 +715,6 @@ class DetailListFragment : AbsMainActivityFragment(R.layout.fragment_detail_list
         binding.recyclerView.removeOnScrollListener(historyScrollListener)
         binding.recyclerView.removeOnChildAttachStateChangeListener(historyChildAttachListener)
         historyScrollingDown = false
-        historyFastScrolling = false
         for (view in historyPendingEntranceViews) {
             resetHistoryItemAnimation(view)
         }

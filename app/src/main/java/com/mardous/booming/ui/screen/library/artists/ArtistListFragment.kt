@@ -54,9 +54,6 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
     // enters from the bottom while scrolling down animates, every
     // time; scrolling back up never animates.
     private var artistsScrollingDown = false
-    // Fast fling: skip entrance animations so many rows
-    // animating at once cannot jank the scroll.
-    private var artistsFastScrolling = false
     // Rows attach before onScrolled reports the current
     // scroll direction, so hold them until it is known.
     private val artistsPendingEntranceViews = mutableListOf<View>()
@@ -65,14 +62,6 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
             if (dy != 0) {
                 artistsScrollingDown = dy > 0
-                val wasFastScrolling = artistsFastScrolling
-                artistsFastScrolling =
-                    dy > 20f * recyclerView.resources.displayMetrics.density
-                if (artistsFastScrolling && !wasFastScrolling) {
-                    for (i in 0 until recyclerView.childCount) {
-                        resetArtistsItemAnimation(recyclerView.getChildAt(i))
-                    }
-                }
             }
             flushArtistsPendingEntrances()
         }
@@ -84,7 +73,6 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
                 }
                 artistsPendingEntranceViews.clear()
                 artistsScrollingDown = false
-                artistsFastScrolling = false
             }
         }
     }
@@ -125,7 +113,7 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
         }
 
     private fun evaluateArtistsEntrance(view: View) {
-        if (artistsScrollingDown && !artistsFastScrolling && Preferences.listAnimation) {
+        if (artistsScrollingDown && Preferences.listAnimation) {
             view.animate().cancel()
             view.alpha = 0f
             view.translationY = 60f
@@ -267,7 +255,6 @@ class ArtistListFragment : AbsRecyclerViewCustomGridSizeFragment<ArtistAdapter, 
         recyclerView.removeOnScrollListener(artistsScrollListener)
         recyclerView.removeOnChildAttachStateChangeListener(artistsChildAttachListener)
         artistsScrollingDown = false
-        artistsFastScrolling = false
         for (view in artistsPendingEntranceViews) {
             resetArtistsItemAnimation(view)
         }
