@@ -26,7 +26,6 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.content.res.AppCompatResources
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.isGone
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
@@ -73,6 +72,7 @@ import coil3.toBitmap
 import com.mardous.booming.core.model.PaletteColor
 import com.mardous.booming.core.palette.PaletteProcessor
 import com.mardous.booming.extensions.isNightMode
+import com.mardous.booming.extensions.systemContrast
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
@@ -181,6 +181,186 @@ class FileAdapter(
             highlightColorCache.remove(eldest)
         }
     }
+
+    // Files own persisted last-song title color: restored
+    // before first paint on reopen for the same file
+    // identity, cover version (dateModified + album),
+    // color mode, style, background, night mode and
+    // system contrast. Any mismatch or cover edit
+    // deletes it, so no stale/default flash.
+    private fun filesPersistedField(value: String): String =
+        android.util.Base64.encodeToString(
+            value.toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        )
+
+    private fun filesPersistedUnfield(value: String): String =
+        String(
+            android.util.Base64.decode(
+                value, android.util.Base64.NO_WRAP
+            ),
+            Charsets.UTF_8
+        )
+
+    private fun savePersistedFilesTitleColor(
+        song: Song,
+        cacheKey: HighlightCacheKey,
+        color: Int,
+        epoch: Long = Preferences.coverColorEpoch
+    ) {
+        if (!filesIsThemeColorMode(cacheKey.mode) ||
+            color == 0 ||
+            android.graphics.Color.alpha(color) == 0
+        ) {
+            return
+        }
+        val record = listOf(
+            "2",
+            song.id.toString(),
+            filesPersistedField(song.data),
+            filesPersistedField(song.volumeName.orEmpty()),
+            song.albumId.toString(),
+            song.rawDateModified.toString(),
+            cacheKey.mode.name,
+            Preferences.nowPlayingScreen.name,
+            cacheKey.background.toString(),
+            cacheKey.isNightMode.toString(),
+            activity.systemContrast.toString(),
+            color.toString()
+        ).joinToString("|")
+        Preferences.putPersistedColorRecord(
+            FILES_PERSISTED_COLOR_KEY, record, epoch
+        )
+    }
+
+    private fun restorePersistedFilesTitleColor(
+        song: Song,
+        cacheKey: HighlightCacheKey
+    ) {
+        if (cacheKey in highlightColorCache) return
+        val record = Preferences.persistedColorRecord(
+            FILES_PERSISTED_COLOR_KEY
+        )
+        if (record == null) {
+            restorePersistedFilesTitleColorFromMini(song, cacheKey)
+            return
+        }
+        val parts = record.split("|")
+        val valid = try {
+            parts.size == 12 && parts[0] == "2" &&
+                parts[1].toLong() == song.id &&
+                filesPersistedUnfield(parts[2]) == song.data &&
+                filesPersistedUnfield(parts[3]) ==
+                song.volumeName.orEmpty() &&
+                parts[4].toLong() == song.albumId &&
+                parts[5].toLong() == song.rawDateModified &&
+                parts[6] == cacheKey.mode.name &&
+                parts[7] ==
+                Preferences.nowPlayingScreen.name &&
+                parts[8].toInt() == cacheKey.background &&
+                parts[9].toBooleanStrict() ==
+                cacheKey.isNightMode &&
+                parts[10].toFloat() == activity.systemContrast
+        } catch (t: Throwable) {
+            false
+        }
+        if (!valid) {
+            Preferences.removePersistedColorRecord(FILES_PERSISTED_COLOR_KEY)
+            restorePersistedFilesTitleColorFromMini(song, cacheKey)
+            return
+        }
+        try {
+            val color = parts[11].toInt()
+            if (color == 0 ||
+                android.graphics.Color.alpha(color) == 0
+            ) {
+                Preferences.removePersistedColorRecord(FILES_PERSISTED_COLOR_KEY)
+                return
+            }
+            storeFilesHighlightColor(
+                cacheKey, color, filesIdentityOf(song)
+            )
+        } catch (t: Throwable) {
+            Preferences.removePersistedColorRecord(FILES_PERSISTED_COLOR_KEY)
+        }
+    }
+
+
+    // Fallback when this list was not open last session:
+    // derive this list's own title color from the Mini
+    // Player's saved scheme colors for the same song,
+    // with this list's own exact color.
+    private fun restorePersistedFilesTitleColorFromMini(
+        song: Song,
+        cacheKey: HighlightCacheKey
+    ) {
+        val record = Preferences.persistedColorRecord(
+            "mini_player_last_song_colors"
+        ) ?: return
+        val parts = record.split("|")
+        val valid = try {
+            parts.size == 19 && parts[0] == "2" &&
+                parts[1].toLong() == song.id &&
+                filesPersistedUnfield(parts[2]) == song.data &&
+                filesPersistedUnfield(parts[3]) ==
+                song.volumeName.orEmpty() &&
+                parts[4].toLong() == song.albumId &&
+                parts[5].toLong() == song.rawDateModified &&
+                parts[6] == cacheKey.mode.name &&
+                parts[7] ==
+                Preferences.nowPlayingScreen.name &&
+                parts[9].toBooleanStrict() ==
+                cacheKey.isNightMode &&
+                parts[10].toFloat() == activity.systemContrast
+        } catch (t: Throwable) {
+            false
+        }
+        if (!valid) return
+        try {
+            val raw = when (cacheKey.mode) {
+                PlayerColorScheme.Mode.MaterialYou,
+                PlayerColorScheme.Mode.MaterialYouEnhanced ->
+                    parts[16].toInt()
+                PlayerColorScheme.Mode.VibrantColor,
+                PlayerColorScheme.Mode.VibrantColorEnhanced ->
+                    parts[17].toInt()
+                else -> return
+            }
+            if (raw == 0 ||
+                android.graphics.Color.alpha(raw) == 0
+            ) {
+                return
+            }
+            val color = exactFilesHighlightColor(raw)
+            storeFilesHighlightColor(
+                cacheKey, color, filesIdentityOf(song)
+            )
+            savePersistedFilesTitleColor(song, cacheKey, color)
+        } catch (t: Throwable) {
+            // Best-effort restore; precompute still applies.
+        }
+    }
+
+    private fun clearPersistedFilesTitleColorForCoverEdit(
+        songIds: Set<Long>,
+        albumIds: Set<Long>
+    ) {
+        val record = Preferences.persistedColorRecord(
+            FILES_PERSISTED_COLOR_KEY
+        ) ?: return
+        val parts = record.split("|")
+        val affected = try {
+            parts.size == 12 &&
+                (parts[1].toLong() in songIds ||
+                    parts[4].toLong() in albumIds)
+        } catch (t: Throwable) {
+            true
+        }
+        if (affected) {
+            Preferences.removePersistedColorRecord(FILES_PERSISTED_COLOR_KEY)
+        }
+    }
+
     // Scope of the playing-state collector, reused to precompute
     // highlight colors for visible rows (see below).
     private var indicatorScope: kotlinx.coroutines.CoroutineScope? = null
@@ -211,11 +391,12 @@ class FileAdapter(
 
     private data class FilesPlayingIdentity(
         val id: Long,
-        val data: String
+        val data: String,
+        val volumeName: String?
     )
 
     private fun filesIdentityOf(song: Song): FilesPlayingIdentity? =
-        if (song.id == -1L) null else FilesPlayingIdentity(song.id, song.data)
+        if (song.id == -1L) null else FilesPlayingIdentity(song.id, song.data, song.volumeName)
 
     // Id must match; data must match when both sides carry
     // one (an empty data means that side does not know the
@@ -227,7 +408,8 @@ class FileAdapter(
         identity != null && song.id != -1L &&
             identity.id == song.id &&
             (identity.data.isEmpty() || song.data.isEmpty() ||
-                identity.data == song.data)
+                identity.data == song.data) &&
+            identity.volumeName == song.volumeName
 
     private fun filesIdentityMatchesKey(
         identity: FilesPlayingIdentity?,
@@ -235,7 +417,8 @@ class FileAdapter(
     ): Boolean =
         identity != null && identity.id == key.songId &&
             (identity.data.isEmpty() || key.data.isEmpty() ||
-                identity.data == key.data)
+                identity.data == key.data) &&
+            identity.volumeName == key.volumeName
 
     private fun filesIsThemeColorMode(
         mode: PlayerColorScheme.Mode
@@ -258,7 +441,10 @@ class FileAdapter(
         val mode: PlayerColorScheme.Mode,
         val background: Int,
         val rawDateModified: Long,
-        val isNightMode: Boolean
+        val isNightMode: Boolean,
+        val volumeName: String?,
+        val systemContrast: Float,
+        val albumId: Long
     )
 
     private data class PrecomputeTarget(
@@ -343,7 +529,8 @@ class FileAdapter(
         val background = highlightBackground()
         val cacheKey = HighlightCacheKey(
             song.id, song.data, preferredMode, background,
-            song.rawDateModified, activity.isNightMode
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
         )
         // New mode not ready yet: cached/precomputed color for
         // that mode, or null (pending default) — never the
@@ -354,13 +541,14 @@ class FileAdapter(
         // repaint its old-art color in a theme mode; the
         // pending default / newly precomputed color stands
         // until a fresh scheme arrives. Blue is unchanged.
+        restorePersistedFilesTitleColor(song, cacheKey)
         val resolvedColor = if (scheme === filesStaleColorScheme &&
             filesIsThemeColorMode(preferredMode)
         ) {
             null
         } else {
             resolveHighlightColor(
-                scheme, song.id, preferredMode, background
+                scheme, song, preferredMode, background
             )
         }
         val newColor = resolvedColor
@@ -546,7 +734,8 @@ class FileAdapter(
         val background = highlightBackground()
         val cacheKey = HighlightCacheKey(
             song.id, song.data, preferredMode, background,
-            song.rawDateModified, activity.isNightMode
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
         )
         // Stale-scheme guard (cover edited in place): the
         // exact scheme object from before the edit carries
@@ -554,21 +743,35 @@ class FileAdapter(
         // pending (cached/precomputed new color or default)
         // and is never re-stored. Blue modes are unchanged:
         // blue does not come from the scheme.
+        restorePersistedFilesTitleColor(song, cacheKey)
         val resolvedColor = if (scheme === filesStaleColorScheme &&
             filesIsThemeColorMode(preferredMode)
         ) {
             null
         } else {
             resolveHighlightColor(
-                scheme, song.id, preferredMode, background
+                scheme, song, preferredMode, background
             )
         }
         val identity = filesIdentityOf(song)
         if (resolvedColor != null &&
-            scheme.mode == preferredMode && scheme.songId == song.id
+            scheme.mode == preferredMode &&
+            scheme.songId == song.id &&
+            scheme.songDataPath == song.data &&
+            scheme.songVolumeName == song.volumeName
         ) {
             storeFilesHighlightColor(
                 cacheKey, resolvedColor, identity
+            )
+        }
+        if (resolvedColor != null &&
+            scheme.mode == preferredMode &&
+            scheme.songId == song.id &&
+            scheme.songDataPath == song.data &&
+            scheme.songVolumeName == song.volumeName
+        ) {
+            savePersistedFilesTitleColor(
+                song, cacheKey, resolvedColor
             )
         }
         // Pending scheme: cached/precomputed real
@@ -638,11 +841,20 @@ class FileAdapter(
                 }
             }
         }
-        if (affectedIds.isEmpty()) return
+        clearPersistedFilesTitleColorForCoverEdit(
+            affectedIds, editedAlbumIds
+        )
+        if (affectedIds.isEmpty() &&
+            editedAlbumIds.isEmpty()
+        ) return
         highlightColorCache.keys.removeAll {
-            it.songId in affectedIds
+            it.songId in affectedIds ||
+                (it.albumId != -1L && it.albumId in editedAlbumIds)
         }
-        cancelStalePrecomputeJobs { it.songId in affectedIds }
+        cancelStalePrecomputeJobs {
+            it.songId in affectedIds ||
+                (it.albumId != -1L && it.albumId in editedAlbumIds)
+        }
         val currentIdentity = filesPlayingIdentity
         if (currentIdentity != null &&
             currentIdentity.id in affectedIds
@@ -835,6 +1047,9 @@ class FileAdapter(
         }
         attachedRecyclerViews.remove(recyclerView)
         if (attachedRecyclerViews.isEmpty()) {
+            mediaEventBus.clearVisibleSongsForMiniPlayer(
+                MediaEventBus.VisibleSongsScreen.Files
+            )
             stopPlayingIndicator()
         } else {
             scheduleHighlightPrecompute()
@@ -1044,7 +1259,7 @@ class FileAdapter(
      */
     private fun resolveHighlightColor(
         scheme: PlayerColorScheme,
-        songId: Long,
+        song: Song,
         preferredMode: PlayerColorScheme.Mode,
         background: Int
     ): Int? {
@@ -1055,10 +1270,14 @@ class FileAdapter(
             PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
             else -> return FALLBACK_BLUE
         }
-        if (scheme.mode != preferredMode || scheme.songId != songId) return null
+        if (scheme.mode != preferredMode ||
+            scheme.songId != song.id ||
+            scheme.songDataPath != song.data ||
+            scheme.songVolumeName != song.volumeName
+        ) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
-        return adjustHighlightContrast(raw, background)
+        return exactFilesHighlightColor(raw)
     }
 
     /**
@@ -1167,10 +1386,19 @@ class FileAdapter(
         // (scrolled away, dataset changed) instead of
         // letting them run to completion ahead of this
         // batch in the semaphore queue.
+        // Same visible batch for the Mini Player: it
+        // precomputes its own exact colors for these songs
+        // in its own cache, so a tap paints the real music
+        // color instantly instead of pending white.
+        mediaEventBus.postVisibleSongsForMiniPlayer(
+            MediaEventBus.VisibleSongsScreen.Files,
+            orderedSongs
+        )
         val desiredKeys = orderedSongs.map { song ->
             HighlightCacheKey(
                 song.id, song.data, mode, background,
-                song.rawDateModified, activity.isNightMode
+                song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
             )
         }.toSet()
         cancelStalePrecomputeJobs { it !in desiredKeys }
@@ -1192,10 +1420,12 @@ class FileAdapter(
         background: Int,
         priority: Boolean = false
     ) {
+        val coverEpoch = Preferences.coverColorEpoch
         if (song.id == -1L) return
         val cacheKey = HighlightCacheKey(
             song.id, song.data, mode, background,
-            song.rawDateModified, activity.isNightMode
+            song.rawDateModified, activity.isNightMode, song.volumeName, activity.systemContrast,
+            song.albumId
         )
         if (cacheKey in highlightColorCache) {
             precomputeBacklog.remove(cacheKey)
@@ -1254,7 +1484,12 @@ class FileAdapter(
                 // Cancelled while palette work was blocking
                 // (stale row/mode): do not cache or repaint
                 // from a superseded job.
-                if (!currentCoroutineContext().isActive) {
+                if (!currentCoroutineContext().isActive ||
+                    Preferences.wasCoverEditedSince(
+                        coverEpoch, song.id, song.albumId,
+                        song.volumeName
+                    )
+                ) {
                     return@launch
                 }
                 if (color != null) {
@@ -1271,6 +1506,14 @@ class FileAdapter(
                     storeFilesHighlightColor(
                         cacheKey, color, filesPlayingIdentity
                     )
+                    if (filesIdentityMatches(
+                            filesPlayingIdentity, song
+                        )
+                    ) {
+                        savePersistedFilesTitleColor(
+                            song, cacheKey, color, coverEpoch
+                        )
+                    }
                     // The song became current before its color was
                     // ready and the row is showing the default
                     // color (pending): repaint with the real
@@ -1365,58 +1608,24 @@ class FileAdapter(
         // the precomputed color is identical to the scheme color
         // that replaces it (no subtle shift on scheme arrival).
         val scheme = PlayerColorScheme.autoColorScheme(activity, palette, mode)
-            .copy(songId = song.id)
-        return resolveHighlightColor(scheme, song.id, mode, background)
+            .copy(
+                songId = song.id,
+                songDataPath = song.data,
+                songVolumeName = song.volumeName
+            )
+        return resolveHighlightColor(scheme, song, mode, background)
     }
 
-    // Background the highlight is contrast-checked against:
-    // surfaceContainerLow, the elevated-card color. It is the
-    // harder case than the plain list surface in both themes
-    // (darker in light, lighter in dark), so a title readable
-    // against it stays readable on surface rows too.
+    // Background kept in the cache key so colors are
+    // not reused across surface/theme changes.
     private fun highlightBackground(): Int = activity.resolveColor(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun adjustHighlightContrast(raw: Int, background: Int): Int {
-        // Title text is normal-size, so 3.0 (large text / graphics)
-        // still read weak: adjust to 4.5 against the actual row
-        // background. Already-readable colors return untouched, so
-        // the player title color itself is kept whenever it reads
-        // well here. A translucent scheme color would blend into
-        // the background and lose contrast, so it is made opaque
-        // first (scheme colors are opaque in practice).
-        val opaque = ColorUtils.setAlphaComponent(raw, 255)
-        if (ColorUtils.calculateContrast(opaque, background) >= 4.5) {
-            return opaque
-        }
-        // Move lightness in whichever direction has more headroom
-        // against this background (the old luminance > 0.5 split
-        // picked the weaker direction on mid-tone backgrounds and
-        // could never reach the target there). Black or white
-        // always reaches at least ~4.58 against any background,
-        // so 4.5 is always reachable. Hue and saturation are
-        // kept, so the color stays recognizably the cover color,
-        // only darker on light backgrounds / lighter on dark ones.
-        val darken = ColorUtils.calculateContrast(android.graphics.Color.BLACK, background) >=
-            ColorUtils.calculateContrast(android.graphics.Color.WHITE, background)
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(opaque, hsl)
-        var adjusted = opaque
-        var steps = 0
-        while (ColorUtils.calculateContrast(adjusted, background) < 4.5 &&
-            steps < 50
-        ) {
-            hsl[2] = if (darken) {
-                (hsl[2] - 0.02f).coerceAtLeast(0f)
-            } else {
-                (hsl[2] + 0.02f).coerceAtMost(1f)
-            }
-            adjusted = ColorUtils.HSLToColor(hsl)
-            steps++
-            if (hsl[2] == 0f || hsl[2] == 1f) break
-        }
-        return adjusted
+    private fun exactFilesHighlightColor(raw: Int): Int {
+        // Files own code: exact scheme color,
+        // no contrast adjustment.
+        return raw
     }
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
@@ -1650,6 +1859,7 @@ class FileAdapter(
         private const val FALLBACK_BLUE = 0xFF55B7FE.toInt()
         private const val PAYLOAD_PLAYING_STATE = "playing_state"
         private const val HIGHLIGHT_CACHE_MAX = 128
+        const val FILES_PERSISTED_COLOR_KEY = "files_last_song_title_color"
         private const val PRECOMPUTE_DELAY_MS = 150L
         private const val PRECOMPUTE_MAX_JOBS = 48
         private const val PRECOMPUTE_COVER_SIZE = 256

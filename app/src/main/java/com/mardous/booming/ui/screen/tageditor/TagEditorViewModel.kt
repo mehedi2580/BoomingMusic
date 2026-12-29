@@ -23,6 +23,7 @@ import com.mardous.booming.data.remote.musicbrainz.artworkUrl
 import com.mardous.booming.data.remote.musicbrainz.model.MusicBrainzRecording
 import com.mardous.booming.data.repository.Repository
 import com.mardous.booming.extensions.utilities.capitalize
+import com.mardous.booming.util.Preferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +96,49 @@ class TagEditorViewModel(
         } else {
             emptyList()
         }
+        var removedColorRecords: Map<String, String> =
+            emptyMap()
+        if (pictureWillWrite) {
+            // Invalidate saved last-song colors before the
+            // cover write commits: if the process ends
+            // during the write, reopening must not restore
+            // the old cover's color. Only records for the
+            // edited songs/albums are removed; unrelated
+            // saved colors keep their instant paint.
+            removedColorRecords =
+                Preferences.removePersistedColorRecordsForCoverEdit(
+                    songIds = oldCoverSongs.map { it.id }.toSet() +
+                        target.contents.map { it.id },
+                    albumIds = oldCoverSongs.map { it.albumId }
+                        .filter { it > -1L }.toSet() +
+                        setOfNotNull(
+                            target.artworkId.takeIf { it > -1L }
+                        ),
+                    // target.contents carry no volumeName;
+                    // their volumes come from the snapshot.
+                    // Ids missing from the snapshot get no
+                    // entry, which matches any volume.
+                    songVolumes = oldCoverSongs.groupBy(
+                        { it.id },
+                        { it.volumeName.orEmpty() }
+                    ).mapValues { it.value.toSet() },
+                    albumVolumes = buildMap {
+                        for (song in oldCoverSongs) {
+                            if (song.albumId > -1L) {
+                                put(
+                                    song.albumId,
+                                    (get(song.albumId).orEmpty() +
+                                        song.volumeName.orEmpty())
+                                        .toSet()
+                                )
+                            }
+                        }
+                        // No snapshot song for the target
+                        // album: leave it absent so any
+                        // volume matches.
+                    }
+                )
+        }
         val result = runCatching {
             metadataWriter.propertyMap(propertyMap)
             metadataWriter.write(context, target)
@@ -140,6 +184,11 @@ class TagEditorViewModel(
                     albumIds = editedAlbumIds
                 )
             }
+            if (pictureWillWrite && coverChangedIds.isEmpty()) {
+                Preferences.restorePersistedColorRecords(
+                    removedColorRecords
+                )
+            }
             if (writeResult.successIds.isNotEmpty() ||
                 coverChangedIds.isNotEmpty()
             ) {
@@ -155,6 +204,11 @@ class TagEditorViewModel(
                 )
             )
         } else {
+            // The cover never changed: give back the saved
+            // colors removed before the write.
+            Preferences.restorePersistedColorRecords(
+                removedColorRecords
+            )
             emit(SaveTagsResult(isLoading = false, isSuccess = false))
         }
 
