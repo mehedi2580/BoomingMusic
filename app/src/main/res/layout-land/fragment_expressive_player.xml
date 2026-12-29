@@ -48,7 +48,7 @@
             app:layout_constraintStart_toEndOf="@+id/playerAlbumCoverFragment"
             app:layout_constraintEnd_toEndOf="parent">
 
-            <com.google.android.material.textview.MaterialTextView
+            <com.mardous.booming.ui.component.views.MarqueeTextView
                 android:id="@+id/title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -59,7 +59,7 @@
                 android:textStyle="bold"
                 tools:text="@tools:sample/lorem" />
 
-            <com.google.android.material.textview.MaterialTextView
+            <com.mardous.booming.ui.component.views.MarqueeTextView
                 android:id="@+id/text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -70,7 +70,7 @@
                 android:textColor="?colorOnSurfaceVariant"
                 tools:text="@tools:sample/lorem" />
 
-            <com.google.android.material.textview.MaterialTextView
+            <com.mardous.booming.ui.component.views.MarqueeTextView
                 android:id="@+id/songInfo"
                 android:layout_height="wrap_content"
                 android:layout_width="wrap_content"
