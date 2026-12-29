@@ -20,6 +20,7 @@ package com.mardous.booming.ui.component.views
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -54,9 +55,11 @@ import kotlin.math.roundToInt
  * synchronously, so no intermediate ellipsized frame is drawn and
  * the previous song's scroll offset is never carried over.
  *
- * In RTL the platform marquee is used instead (the custom scroll
- * assumes start == left); the relayout restart can still occur
- * there.
+ * In RTL the same custom scroll runs mirrored: the text rests
+ * at its start (right) position and scrolls rightwards, with
+ * the ghost copy one cycle to the left, so title/artist/info
+ * stay in sync there too instead of falling back to the
+ * platform marquee.
  */
 class MarqueeTextView : MaterialTextView {
 
@@ -135,7 +138,7 @@ class MarqueeTextView : MaterialTextView {
     /** True while the frame callback is scheduled. */
     private var running: Boolean = false
 
-    /** True when the text is wider than the view (LTR only). */
+    /** True when the text is wider than the view. */
     private var needsMarquee: Boolean = false
 
     /** Scroll distance of one full loop: text width + ghost gap. */
@@ -185,6 +188,14 @@ class MarqueeTextView : MaterialTextView {
      * [syncHoldMs] for how the hold is worked out.
      */
     private var syncGroup: List<WeakReference<MarqueeTextView>> = emptyList()
+
+    /**
+     * When this view's text last changed, used to tell a late
+     * isolated change (the extra song info, which loads after
+     * the title/artist) from a batch change (title and artist
+     * set together on a song change). See [alignHoldToSyncGroup].
+     */
+    private var lastTextChangeUptimeMs: Long = 0L
 
     /** Links this view's scroll cycle to [others]; see [syncGroup]. */
     fun syncMarqueeWith(vararg others: MarqueeTextView) {
@@ -258,9 +269,13 @@ class MarqueeTextView : MaterialTextView {
             baseline.toFloat(),
             paint
         )
+        // The ghost sits one cycle in the scroll direction:
+        // to the right in LTR, to the left in RTL, where the
+        // text scrolls rightwards from its start position.
+        val ghostOffsetPx = if (isRtl()) -cycleDistancePx else cycleDistancePx
         canvas.drawText(
             currentText.toString(),
-            compoundPaddingLeft + cycleDistancePx,
+            compoundPaddingLeft + ghostOffsetPx,
             baseline.toFloat(),
             paint
         )
@@ -274,9 +289,57 @@ class MarqueeTextView : MaterialTextView {
     ) {
         super.onTextChanged(text, start, lengthBefore, lengthAfter)
         if (!initialized) return
+        val changedAtMs = SystemClock.uptimeMillis()
+        lastTextChangeUptimeMs = changedAtMs
         resetScroll()
         updateMetrics()
         updateRunning()
+        // Align on the next frame, once any batch change (title
+        // and artist set together) has landed, so a late text
+        // such as the extra song info can join the group's
+        // restart instead of scrolling out of sync.
+        post { alignHoldToSyncGroup(changedAtMs) }
+    }
+
+    /**
+     * A text that changes on its own, after its sync group has
+     * already started (the extra song info loads ~500ms after
+     * the title/artist), waits at its resting position until
+     * the group's next restart and then scrolls together with
+     * it, instead of starting its own cycle out of sync. The
+     * other texts are not touched, so nothing jumps. A batch
+     * change (another group member changed at the same time,
+     * as title and artist do on a song change) keeps the
+     * normal start hold for the whole group.
+     */
+    private fun alignHoldToSyncGroup(changedAtMs: Long) {
+        if (!initialized || lastTextChangeUptimeMs != changedAtMs) return
+        if (!marqueeEnabled) return
+        updateMetrics()
+        if (!needsMarquee || cycleDistancePx <= 0f) return
+        var holdMs = -1f
+        for (ref in syncGroup) {
+            val other = ref.get() ?: continue
+            if (kotlin.math.abs(other.lastTextChangeUptimeMs - changedAtMs) <=
+                BATCH_CHANGE_WINDOW_MS
+            ) {
+                // Part of the same batch change; the group
+                // already starts together with the normal hold.
+                return
+            }
+            if (!other.marqueeEnabled || !other.needsMarquee ||
+                other.cycleDistancePx <= 0f || !other.running
+            ) {
+                continue
+            }
+            holdMs = maxOf(holdMs, other.timeUntilNextScrollStartMs())
+        }
+        if (holdMs < 0f) return
+        offsetPx = baseOffsetPx
+        holdRemainingMs = holdMs
+        scrollTo(offsetPx.roundToInt(), 0)
+        updateRunning()
+        invalidate()
     }
 
     override fun setSelected(selected: Boolean) {
@@ -366,21 +429,16 @@ class MarqueeTextView : MaterialTextView {
         // Horizontal scrolling would defeat the end ellipsis
         // shown while the marquee is disabled.
         setHorizontallyScrolling(marqueeEnabled)
-        val target = when {
-            !marqueeEnabled -> TextUtils.TruncateAt.END
-            layoutDirection == View.LAYOUT_DIRECTION_RTL ->
-                TextUtils.TruncateAt.MARQUEE
-            else -> null
-        }
+        // The custom scroll handles both directions, so the
+        // platform marquee never runs alongside it.
+        val target = if (!marqueeEnabled) TextUtils.TruncateAt.END else null
         if (ellipsize != target) ellipsize = target
     }
 
     private fun updateMetrics() {
         val availableWidth = width - compoundPaddingLeft - compoundPaddingRight
         val currentText = text?.toString().orEmpty()
-        if (layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            availableWidth <= 0 || currentText.isEmpty()
-        ) {
+        if (availableWidth <= 0 || currentText.isEmpty()) {
             needsMarquee = false
             cycleDistancePx = 0f
             baseOffsetPx = 0f
@@ -424,10 +482,21 @@ class MarqueeTextView : MaterialTextView {
             cycleDistancePx > 0f -> {
                 // Keep the phase of the cycle when the resting
                 // position moves (resize, toggle back on), so
-                // the text stays where it was.
-                val phasePx = offsetPx - oldBaseOffsetPx
-                baseOffsetPx + ((phasePx % cycleDistancePx) +
+                // the text stays where it was. The phase runs
+                // forward from the resting position in LTR and
+                // backward from it in RTL.
+                val phasePx = if (isRtl()) {
+                    oldBaseOffsetPx - offsetPx
+                } else {
+                    offsetPx - oldBaseOffsetPx
+                }
+                val keptPhasePx = ((phasePx % cycleDistancePx) +
                     cycleDistancePx) % cycleDistancePx
+                if (isRtl()) {
+                    baseOffsetPx - keptPhasePx
+                } else {
+                    baseOffsetPx + keptPhasePx
+                }
             }
             else -> baseOffsetPx
         }
@@ -455,14 +524,24 @@ class MarqueeTextView : MaterialTextView {
      */
     private fun restingOffsetPx(textWidth: Float, availableWidth: Float): Float {
         val overflowPx = (textWidth - availableWidth).coerceAtLeast(0f)
-        val horizontal = originalHorizontalGravity and
-            Gravity.HORIZONTAL_GRAVITY_MASK
+        // Absolute gravity, so start-aligned text rests at the
+        // left edge in LTR and at the right edge in RTL: the
+        // offset is how far the text is shifted left from the
+        // start padding, which is the full overflow when it
+        // rests against the right edge.
+        val horizontal = Gravity.getAbsoluteGravity(
+            originalHorizontalGravity,
+            layoutDirection
+        ) and Gravity.HORIZONTAL_GRAVITY_MASK
         return when (horizontal) {
             Gravity.CENTER_HORIZONTAL -> overflowPx / 2f
             Gravity.RIGHT -> overflowPx
             else -> 0f
         }
     }
+
+    private fun isRtl(): Boolean =
+        layoutDirection == View.LAYOUT_DIRECTION_RTL
 
     /**
      * While scrolling, the line itself must be laid out from
@@ -544,10 +623,12 @@ class MarqueeTextView : MaterialTextView {
                     holdRemainingMs -= consumed
                     dtMs -= consumed
                 } else {
-                    val remainingPx = baseOffsetPx + cycleDistancePx - offsetPx
+                    val remainingPx = remainingCyclePx()
                     val advancePx = speedPxPerMs * dtMs
                     if (advancePx < remainingPx) {
-                        offsetPx += advancePx
+                        // LTR scrolls left (offset grows), RTL
+                        // scrolls right (offset shrinks).
+                        offsetPx += if (isRtl()) -advancePx else advancePx
                         dtMs = 0f
                     } else {
                         // Wrap: the ghost copy is now exactly at
@@ -606,9 +687,17 @@ class MarqueeTextView : MaterialTextView {
         if (holdRemainingMs > 0f) return holdRemainingMs
         val speedPxPerMs = scrollSpeedPxPerSecond() / 1000f
         if (speedPxPerMs <= 0f) return INITIAL_DELAY_MS
-        val remainingPx = (baseOffsetPx + cycleDistancePx - offsetPx)
-            .coerceAtLeast(0f)
-        return remainingPx / speedPxPerMs + INITIAL_DELAY_MS
+        return remainingCyclePx() / speedPxPerMs + INITIAL_DELAY_MS
+    }
+
+    /** Scroll distance left in this cycle, in either direction. */
+    private fun remainingCyclePx(): Float {
+        val remainingPx = if (isRtl()) {
+            offsetPx - (baseOffsetPx - cycleDistancePx)
+        } else {
+            baseOffsetPx + cycleDistancePx - offsetPx
+        }
+        return remainingPx.coerceAtLeast(0f)
     }
 
     private fun scrollSpeedPxPerSecond(): Float {
@@ -634,5 +723,12 @@ class MarqueeTextView : MaterialTextView {
         const val SPEED_DP_PER_SECOND = 30f
 
         const val MAX_FRAME_DT_MS = 50f
+
+        /**
+         * Text changes this close together count as one batch
+         * (title and artist on a song change); a later isolated
+         * change (extra song info) aligns to the sync group.
+         */
+        const val BATCH_CHANGE_WINDOW_MS = 150L
     }
 }
