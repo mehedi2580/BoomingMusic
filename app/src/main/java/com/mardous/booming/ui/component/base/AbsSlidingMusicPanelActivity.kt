@@ -362,7 +362,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                         bottomSheetBehavior.peekHeight == 0 ||
                         estimatedSlideOffset() < 0f
                     ) {
-                        hideBottomSheet(queue.isEmpty())
+                        hideBottomSheet(queue.isEmpty(), queue = queue)
                     }
                 }
             }
@@ -661,6 +661,13 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
 
     private fun hideBottomSheet(
         hide: Boolean,
+        // The queue this decision is based on. The collector
+        // passes the queue it was just emitted: after a dismiss
+        // cleared the queue, the first song tap emits the new
+        // queue before playerViewModel.queue catches up, and
+        // reading the stale empty queue here skipped showing
+        // the sheet until the next song tap.
+        queue: List<*> = playerViewModel.queue,
         animate: Boolean = false,
         isBottomNavVisible: Boolean = navigationView.isVisible && navigationView is BottomNavigationView
     ) {
@@ -710,7 +717,7 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                 )
             )
         } else {
-            if (playerViewModel.queue.isNotEmpty()) {
+            if (queue.isNotEmpty()) {
                 // Swipe-down dismiss leaves the sheet STATE_HIDDEN
                 // and clears the queue, but the empty-queue emission
                 // that normally moves it to STATE_COLLAPSED is
