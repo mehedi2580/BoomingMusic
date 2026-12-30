@@ -395,6 +395,33 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             }
         }
 
+        // The play request itself, for the one tap no state
+        // flow reports: swipe the mini player down and
+        // immediately re-tap the song that was playing. The
+        // rebuilt queue and position equal the old ones, the
+        // debounced empty-queue update is superseded, so the
+        // queue collector never runs and isPlaying may never
+        // toggle; the sheet stayed hidden while the song
+        // played. Still settling into the dismiss, mark it so
+        // landing hidden bounces back instead of clearing;
+        // already hidden, show the mini player again. A plain
+        // dismiss sends no request, and a visible sheet
+        // (collapsed/expanded) is left exactly as it is.
+        launchAndRepeatWithViewLifecycle {
+            playerViewModel.playbackRequestFlow.collect {
+                if (!isHiddenByDestination) {
+                    if (panelState == STATE_HIDDEN) {
+                        hideBottomSheet(hide = false)
+                    } else if ((panelState == STATE_DRAGGING ||
+                            panelState == STATE_SETTLING) &&
+                        estimatedSlideOffset() < 0f
+                    ) {
+                        playbackStartedDuringDismiss = true
+                    }
+                }
+            }
+        }
+
         launchAndRepeatWithViewLifecycle {
             playerViewModel.currentSongFlow.collect { currentSong ->
                 lyricsViewModel.updateSong(currentSong)
