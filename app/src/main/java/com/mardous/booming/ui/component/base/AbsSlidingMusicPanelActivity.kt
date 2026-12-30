@@ -236,13 +236,16 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      */
     private var isHiddenByDestination = false
 
-    // The playing position changed while the sheet was already
-    // below its collapsed height, dragging or settling into a
+    // New playback started while the sheet was already below
+    // its collapsed height, dragging or settling into a
     // swipe-down dismiss. Landing hidden then must not clear
     // that new playback; the sheet bounces back to the mini
-    // player instead. Only a position change sets this, and
-    // only below collapsed, so a plain dismiss (no new song)
-    // and expand/collapse settles never trip it.
+    // player instead. A queue change, a position change, or
+    // playback starting sets this, and only below collapsed,
+    // so a plain dismiss (no new song) and expand/collapse
+    // settles never trip it. The queue change matters when
+    // the tapped song sits at the same position as the old
+    // one: the position does not change, but the queue does.
     private var playbackStartedDuringDismiss = false
 
     private val onBackPressedCallback = object : OnBackPressedCallback(true) {
@@ -350,7 +353,8 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                     schemeMode = null
                 }
                 if (!isHiddenByDestination) {
-                    if (queue.isNotEmpty() && positionChanged &&
+                    if (queue.isNotEmpty() &&
+                        (queueChanged || positionChanged) &&
                         (panelState == STATE_DRAGGING ||
                             panelState == STATE_SETTLING) &&
                         estimatedSlideOffset() < 0f
@@ -364,6 +368,29 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                     ) {
                         hideBottomSheet(queue.isEmpty(), queue = queue)
                     }
+                }
+            }
+        }
+
+        // Playback starting during the dismiss settle is new
+        // playback even when neither the queue nor the position
+        // changed, e.g. tapping the same song again while it was
+        // paused. Without this the sheet landed hidden and
+        // cleared that playback. Tracked outside the collector
+        // so a lifecycle repeat re-collecting the playing state
+        // is not read as a fresh start.
+        var wasPlaying: Boolean? = null
+        launchAndRepeatWithViewLifecycle {
+            playerViewModel.isPlayingFlow.collect { isPlaying ->
+                val playbackStarted = wasPlaying == false && isPlaying
+                wasPlaying = isPlaying
+                if (playbackStarted && !isHiddenByDestination &&
+                    playerViewModel.queue.isNotEmpty() &&
+                    (panelState == STATE_DRAGGING ||
+                        panelState == STATE_SETTLING) &&
+                    estimatedSlideOffset() < 0f
+                ) {
+                    playbackStartedDuringDismiss = true
                 }
             }
         }
