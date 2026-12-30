@@ -236,6 +236,12 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      */
     private var isHiddenByDestination = false
 
+    // A new song or queue started while the sheet was dragging or
+    // settling into a swipe-down dismiss. Landing hidden then
+    // must not clear that new playback; the sheet bounces back
+    // to the mini player instead.
+    private var playbackStartedDuringDismiss = false
+
     private val onBackPressedCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             if (handleBackPress()) {
@@ -308,8 +314,16 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             }
         }
 
+        var lastQueueWasEmpty: Boolean? = null
         launchAndRepeatWithViewLifecycle {
-            playerViewModel.queueFlow.collect { queue ->
+            // Queue and position together, not the queue alone:
+            // tapping another song in the same list keeps the
+            // queue list equal, so a queue-only flow emits
+            // nothing and a sheet hidden by a swipe-down dismiss
+            // was never told to show the mini player again while
+            // the new song played.
+            playerViewModel.queueStateFlow.collect { state ->
+                val queue = state.queue
                 if (queue.isEmpty()) {
                     // No queue, no palette: a pending reveal flip
                     // for the removed song must not fire later, and
@@ -319,7 +333,22 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                     schemeMode = null
                 }
                 if (!isHiddenByDestination) {
-                    hideBottomSheet(queue.isEmpty())
+                    if (queue.isNotEmpty() &&
+                        (panelState == STATE_DRAGGING ||
+                            panelState == STATE_SETTLING)
+                    ) {
+                        playbackStartedDuringDismiss = true
+                    }
+                    val emptinessChanged =
+                        lastQueueWasEmpty != queue.isEmpty()
+                    lastQueueWasEmpty = queue.isEmpty()
+                    // Position-only changes matter only while the
+                    // sheet is hidden; calling this on every song
+                    // change would redo margins and peek height
+                    // under an already visible mini player.
+                    if (emptinessChanged || panelState == STATE_HIDDEN) {
+                        hideBottomSheet(queue.isEmpty())
+                    }
                 }
             }
         }
@@ -1864,11 +1893,34 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             }
             panelStateCurrent = newState
             when (newState) {
-                STATE_EXPANDED -> onPanelExpanded()
-                STATE_COLLAPSED -> onPanelCollapsed()
+                STATE_EXPANDED -> {
+                    playbackStartedDuringDismiss = false
+                    onPanelExpanded()
+                }
+                STATE_COLLAPSED -> {
+                    playbackStartedDuringDismiss = false
+                    onPanelCollapsed()
+                }
                 STATE_HIDDEN -> {
-                    onPanelHidden()
-                    playerViewModel.clearQueue(QueueClearingBehavior.RemoveAllSongs)
+                    if (playbackStartedDuringDismiss &&
+                        !isHiddenByDestination &&
+                        playerViewModel.queue.isNotEmpty()
+                    ) {
+                        // A new song started during the dismiss
+                        // settle: clearing here would kill that
+                        // playback, and leaving the sheet hidden
+                        // kept the mini player gone while it
+                        // played. Bounce back to the mini player.
+                        playbackStartedDuringDismiss = false
+                        panelState = STATE_COLLAPSED
+                        hideBottomSheet(hide = false)
+                    } else {
+                        playbackStartedDuringDismiss = false
+                        onPanelHidden()
+                        playerViewModel.clearQueue(
+                            QueueClearingBehavior.RemoveAllSongs
+                        )
+                    }
                 }
             }
         }
