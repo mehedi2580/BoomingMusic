@@ -52,8 +52,10 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -119,6 +121,16 @@ class PlayerViewModel(
         initialValue = Song.emptySong
     )
     val nextSong get() = nextSongFlow.value
+
+    // A play request was applied to the player. Queue/position
+    // state cannot carry this on its own: re-tapping the song
+    // that is already playing rebuilds an equal queue at the
+    // same position, so the state flow emits nothing, and
+    // isPlaying may never toggle. The sheet needs the request
+    // itself to come back after a swipe-down dismiss.
+    private val _playbackRequestFlow =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val playbackRequestFlow = _playbackRequestFlow.asSharedFlow()
 
     private val _isPlayingFlow = MutableStateFlow(false)
     val isPlayingFlow = _isPlayingFlow.asStateFlow()
@@ -938,6 +950,9 @@ class PlayerViewModel(
                 )
                 controller.playWhenReady = startPlaying
                 controller.prepare()
+                if (startPlaying) {
+                    _playbackRequestFlow.tryEmit(Unit)
+                }
             }
         }.also { openQueueJob = it }
     }
