@@ -236,10 +236,13 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
      */
     private var isHiddenByDestination = false
 
-    // A new song or queue started while the sheet was dragging or
-    // settling into a swipe-down dismiss. Landing hidden then
-    // must not clear that new playback; the sheet bounces back
-    // to the mini player instead.
+    // The playing position changed while the sheet was already
+    // below its collapsed height, dragging or settling into a
+    // swipe-down dismiss. Landing hidden then must not clear
+    // that new playback; the sheet bounces back to the mini
+    // player instead. Only a position change sets this, and
+    // only below collapsed, so a plain dismiss (no new song)
+    // and expand/collapse settles never trip it.
     private var playbackStartedDuringDismiss = false
 
     private val onBackPressedCallback = object : OnBackPressedCallback(true) {
@@ -314,16 +317,30 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             }
         }
 
-        var lastQueueWasEmpty: Boolean? = null
+        // Tracked outside the collector so a lifecycle repeat
+        // re-collecting the same state is not read as a change.
+        var lastQueue: List<*>? = null
+        var lastCurrentIndex: Int? = null
         launchAndRepeatWithViewLifecycle {
             // Queue and position together, not the queue alone:
-            // tapping another song in the same list keeps the
-            // queue list equal, so a queue-only flow emits
-            // nothing and a sheet hidden by a swipe-down dismiss
-            // was never told to show the mini player again while
-            // the new song played.
+            // tapping another song in the same list right after
+            // a swipe-down dismiss keeps the queue list equal,
+            // so a queue-only flow emits nothing and the hidden
+            // sheet was never told to show the mini player
+            // again while the new song played. Every queue
+            // change still re-asserts the sheet exactly as
+            // before; a position-only change re-asserts it
+            // whenever the sheet is hidden, has no peek height,
+            // or sits below its collapsed height, so a show
+            // that did not land is recovered on the next song
+            // instead of staying gone.
             playerViewModel.queueStateFlow.collect { state ->
                 val queue = state.queue
+                val queueChanged = lastQueue != queue
+                val positionChanged =
+                    lastCurrentIndex != state.position.current
+                lastQueue = queue
+                lastCurrentIndex = state.position.current
                 if (queue.isEmpty()) {
                     // No queue, no palette: a pending reveal flip
                     // for the removed song must not fire later, and
@@ -333,20 +350,18 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
                     schemeMode = null
                 }
                 if (!isHiddenByDestination) {
-                    if (queue.isNotEmpty() &&
+                    if (queue.isNotEmpty() && positionChanged &&
                         (panelState == STATE_DRAGGING ||
-                            panelState == STATE_SETTLING)
+                            panelState == STATE_SETTLING) &&
+                        estimatedSlideOffset() < 0f
                     ) {
                         playbackStartedDuringDismiss = true
                     }
-                    val emptinessChanged =
-                        lastQueueWasEmpty != queue.isEmpty()
-                    lastQueueWasEmpty = queue.isEmpty()
-                    // Position-only changes matter only while the
-                    // sheet is hidden; calling this on every song
-                    // change would redo margins and peek height
-                    // under an already visible mini player.
-                    if (emptinessChanged || panelState == STATE_HIDDEN) {
+                    if (queueChanged ||
+                        panelState == STATE_HIDDEN ||
+                        bottomSheetBehavior.peekHeight == 0 ||
+                        estimatedSlideOffset() < 0f
+                    ) {
                         hideBottomSheet(queue.isEmpty())
                     }
                 }
