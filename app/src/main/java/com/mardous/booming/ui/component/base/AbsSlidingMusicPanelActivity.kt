@@ -667,6 +667,18 @@ abstract class AbsSlidingMusicPanelActivity : AbsBaseActivity(),
             )
         } else {
             if (playerViewModel.queue.isNotEmpty()) {
+                // Swipe-down dismiss leaves the sheet STATE_HIDDEN
+                // and clears the queue, but the empty-queue emission
+                // that normally moves it to STATE_COLLAPSED is
+                // debounced: playing a new song inside that window
+                // supersedes it, so only the non-empty queue is
+                // ever emitted. Restoring the peek height alone
+                // then leaves the sheet hidden (and the mini
+                // player gone) while the new song plays. Showing
+                // the sheet must also un-hide it.
+                if (panelState == STATE_HIDDEN) {
+                    panelState = STATE_COLLAPSED
+                }
                 slidingPanel.elevation = 0f
                 navigationView.elevation = 5f
                 if (isBottomNavVisible) {
