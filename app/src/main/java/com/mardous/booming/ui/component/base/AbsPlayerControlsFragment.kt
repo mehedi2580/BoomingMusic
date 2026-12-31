@@ -150,8 +150,7 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
             // mid-tint-animation the repaint could be swallowed.
             // Only paint a scheme tagged for the current song (or
             // an untagged one); combine re-emits when the song
-            // catches up to the scheme, and a new scheme instance
-            // forces the repaint past the tint-animation guard.
+            // catches up to the scheme.
             combine(playerViewModel.colorSchemeFlow, playerViewModel.currentSongFlow)
             { scheme, song -> Pair(scheme, song) }.collect { (scheme, song) ->
                 // Unspecified carries transparent colours; accepting
@@ -166,15 +165,26 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
                 ) {
                     return@collect
                 }
-                val schemeChanged = scheme !== lastPaintedScheme
                 lastPaintedScheme = scheme
                 lastPlaybackControlsColor = scheme.onSurfaceColor
                 lastDisabledPlaybackControlsColor = scheme.onSurfaceVariantColor
                 // Saved repeat/shuffle state can emit before the
                 // scheme is ready, painting with the initial 0
-                // colour. Repaint now that real colours exist.
-                paintRepeatMode(playerViewModel.repeatMode, force = schemeChanged)
-                paintShuffleMode(playerViewModel.shuffleModeEnabled, force = schemeChanged)
+                // colour. Repaint now that real colours exist --
+                // but only once the player fragment has applied
+                // this scheme. Painting the final colour here
+                // first made the icons snap to the scheme colour
+                // (or look already applied, so no crossfade ran)
+                // instead of animating from the theme colour on
+                // the first song like the bottom bar icons. If
+                // the scheme is not applied yet, its tint animator
+                // owns the icons; if it was applied and no
+                // animator is running, this repaint is the rescue
+                // for a deduped or instantly applied scheme.
+                if (playerFragment?.hasAppliedScheme(scheme) == true) {
+                    paintRepeatMode(playerViewModel.repeatMode)
+                    paintShuffleMode(playerViewModel.shuffleModeEnabled)
+                }
             }
         }
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
@@ -346,10 +356,10 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
     protected abstract fun onUpdatePlayPause(isPlaying: Boolean)
 
     open fun onUpdateRepeatMode(repeatMode: Int) {
-        paintRepeatMode(repeatMode, force = false)
+        paintRepeatMode(repeatMode)
     }
 
-    private fun paintRepeatMode(repeatMode: Int, force: Boolean) {
+    private fun paintRepeatMode(repeatMode: Int) {
         val iconResource = when (repeatMode) {
             Player.REPEAT_MODE_ONE -> R.drawable.ic_repeat_one_24dp
             else -> R.drawable.ic_repeat_24dp
@@ -360,11 +370,9 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
             // retargets to the new toggle state every frame.
             // Applying the final color here would snap the icon
             // and then be overwritten by the animator, which used
-            // to land on the pre-toggle color. A new scheme
-            // instance forces the paint anyway: the animator may
-            // be heading for the previous scheme's colours, and
-            // skipping would leave the icon stale.
-            if (force || playerFragment?.isTintAnimationRunningFor(it) != true) {
+            // to land on the pre-toggle color. A new scheme gets
+            // its own animator, so never paint over a running one.
+            if (playerFragment?.isTintAnimationRunningFor(it) != true) {
                 val color = getPlaybackControlsColor(repeatMode != Player.REPEAT_MODE_OFF)
                 // 0 means no scheme yet; painting it would blank
                 // the icon. The scheme collector repaints on arrival.
@@ -376,12 +384,12 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layoutRes: Int) : Fragment(l
     }
 
     open fun onUpdateShuffleMode(shuffleModeEnabled: Boolean) {
-        paintShuffleMode(shuffleModeEnabled, force = false)
+        paintShuffleMode(shuffleModeEnabled)
     }
 
-    private fun paintShuffleMode(shuffleModeEnabled: Boolean, force: Boolean) {
+    private fun paintShuffleMode(shuffleModeEnabled: Boolean) {
         shuffleButton?.let {
-            if (force || playerFragment?.isTintAnimationRunningFor(it) != true) {
+            if (playerFragment?.isTintAnimationRunningFor(it) != true) {
                 val color = getPlaybackControlsColor(shuffleModeEnabled)
                 if (color != 0) {
                     it.applyColor(color, isIconButton = true)

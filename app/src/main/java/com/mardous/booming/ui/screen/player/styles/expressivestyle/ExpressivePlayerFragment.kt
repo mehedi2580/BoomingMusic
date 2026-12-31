@@ -69,6 +69,16 @@ class ExpressivePlayerFragment : AbsPlayerFragment(R.layout.fragment_expressive_
                         else -> R.drawable.ic_repeat_24dp
                     }
                     setIconResource(iconResource)
+                    // Before the first real scheme the scheme
+                    // colours are transparent; painting them would
+                    // blank the tonal background. Keep the theme
+                    // colour so the first scheme crossfades from
+                    // it to the exact scheme colour.
+                    if (playerViewModel.colorScheme ==
+                        PlayerColorScheme.Unspecified
+                    ) {
+                        return@apply
+                    }
                     applyColor(
                         color = if (repeatMode != Player.REPEAT_MODE_OFF) {
                             playerViewModel.colorScheme.primaryColor
@@ -82,6 +92,11 @@ class ExpressivePlayerFragment : AbsPlayerFragment(R.layout.fragment_expressive_
         viewLifecycleOwner.launchAndRepeatWithViewLifecycle {
             playerViewModel.shuffleModeFlow.collect { shuffleModeEnabled ->
                 binding.shuffleButton.apply {
+                    if (playerViewModel.colorScheme ==
+                        PlayerColorScheme.Unspecified
+                    ) {
+                        return@apply
+                    }
                     applyColor(
                         color = if (shuffleModeEnabled) {
                             playerViewModel.colorScheme.primaryColor

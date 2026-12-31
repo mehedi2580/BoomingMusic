@@ -191,7 +191,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // (rapid skip cancels the running set) starts its crossfade from
     // this displayed colour, not from the previous scheme's final
     // colour, so the icon does not jump backwards first.
-    private var displayedFavoriteColor: Int? = null
+    protected var displayedFavoriteColor: Int? = null
     // When the running reveal ends (uptime, the animator clock) and how long it
     // runs in total, so a duplicate scheme emission mid-reveal can
     // report how much of it has already elapsed and the system-bar
@@ -692,6 +692,10 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     /** True while [view] has a tint animator running. */
     internal fun isTintAnimationRunningFor(view: View): Boolean =
         view in activeTintViews
+
+    /** True once [scheme] has been accepted and applied here. */
+    internal fun hasAppliedScheme(scheme: PlayerColorScheme): Boolean =
+        lastAppliedScheme === scheme
 
     protected abstract fun getTintTargets(scheme: PlayerColorScheme): List<PlayerTintTarget>
 
@@ -1364,6 +1368,41 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                 view,
                 com.google.android.material.R.attr.colorOnSurface
             )
+            // Same first-song trap for the love, repeat and
+            // shuffle buttons: before the first real scheme they
+            // show the theme colour (or a transparent paint from
+            // a state collector that ran with the Unspecified
+            // scheme), so animate from the theme colour their
+            // state would show to the exact scheme colour,
+            // instead of treating the scheme as already applied.
+            view is MaterialButton &&
+                (view.id == R.id.shuffleButton ||
+                    view.id == R.id.repeatButton ||
+                    view.id == R.id.favorite ||
+                    view.id == R.id.favoriteButton) -> {
+                val enabled = when (view.id) {
+                    R.id.shuffleButton ->
+                        playerViewModel.shuffleModeEnabled
+                    R.id.repeatButton ->
+                        playerViewModel.repeatMode != Player.REPEAT_MODE_OFF
+                    else -> true
+                }
+                MaterialColors.getColor(
+                    view,
+                    when {
+                        target.isIcon && enabled ->
+                            com.google.android.material.R.attr.colorOnSurface
+                        target.isIcon ->
+                            com.google.android.material.R.attr
+                                .colorOnSurfaceVariant
+                        enabled && view.id != R.id.favoriteButton ->
+                            com.google.android.material.R.attr.colorPrimary
+                        else ->
+                            com.google.android.material.R.attr
+                                .colorSecondaryContainer
+                    }
+                )
+            }
             else -> lastAppliedScheme?.onSurfaceColor ?: target.newColor
         }
     }
@@ -2214,7 +2253,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // drawable (possibly a running toggle animation) stays; only
     // its colour changes. Falls back to setting the icon when the
     // menu item has none yet.
-    private fun retintFavoriteIcon(isFavorite: Boolean, color: Int) {
+    protected open fun retintFavoriteIcon(isFavorite: Boolean, color: Int) {
         val item = playerToolbar?.menu?.findItem(R.id.action_favorite)
             ?: return
         val existing = item.icon
