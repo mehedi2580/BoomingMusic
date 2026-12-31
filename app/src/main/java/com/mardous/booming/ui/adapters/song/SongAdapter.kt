@@ -266,7 +266,7 @@ open class SongAdapter(
             return
         }
         try {
-            val color = parts[11].toInt()
+            val color = exactSongsHighlightColor(parts[11].toInt(), cacheKey.background)
             if (color == 0 ||
                 android.graphics.Color.alpha(color) == 0
             ) {
@@ -327,7 +327,7 @@ open class SongAdapter(
             ) {
                 return
             }
-            val color = exactSongsHighlightColor(raw)
+            val color = exactSongsHighlightColor(raw, cacheKey.background)
             storeSongsHighlightColor(
                 cacheKey, color, songsIdentityOf(song)
             )
@@ -1254,7 +1254,8 @@ open class SongAdapter(
      * (and Enhanced) uses the Material You primary color, Vibrant
      * (and Enhanced) uses the player title color (palette primary
      * text color), every other mode uses blue. Exact scheme
-     * color, with no contrast adjustment.
+     * color while readable; lightness-only adjustment
+     * below 4.5:1 against the list background.
      *
      * Null means "scheme for this song not ready yet": the caller
      * shows the cached color or the default color until it arrives,
@@ -1286,7 +1287,7 @@ open class SongAdapter(
         // Exact fallback blue, matching the other blue paths;
         // real scheme colors stay exact.
         if (!usable) return FALLBACK_BLUE
-        return exactSongsHighlightColor(raw)
+        return exactSongsHighlightColor(raw, background)
     }
 
     private companion object {
@@ -1666,10 +1667,50 @@ open class SongAdapter(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun exactSongsHighlightColor(raw: Int): Int {
-        // Songs own code: exact scheme color,
-        // no contrast adjustment.
-        return raw
+    private fun exactSongsHighlightColor(raw: Int, background: Int): Int {
+        // Songs own code: exact scheme color while it stays
+        // readable on this background. Below 4.5:1 (WCAG AA
+        // for normal-size title text) only lightness moves,
+        // hue and saturation stay, so the song colour is
+        // still recognisable in Dark/White/Pitch Black.
+        val opaqueRaw =
+            androidx.core.graphics.ColorUtils.setAlphaComponent(raw, 255)
+        val opaqueBackground =
+            androidx.core.graphics.ColorUtils.setAlphaComponent(background, 255)
+        if (androidx.core.graphics.ColorUtils.calculateContrast(
+                opaqueRaw, opaqueBackground
+            ) >= 4.5
+        ) {
+            return raw
+        }
+        val lighten = androidx.core.graphics.ColorUtils.calculateContrast(
+            android.graphics.Color.WHITE, opaqueBackground
+        ) >= androidx.core.graphics.ColorUtils.calculateContrast(
+            android.graphics.Color.BLACK, opaqueBackground
+        )
+        val hsl = FloatArray(3)
+        androidx.core.graphics.ColorUtils.colorToHSL(opaqueRaw, hsl)
+        repeat(40) {
+            hsl[2] = if (lighten) {
+                (hsl[2] + 0.025f).coerceAtMost(1f)
+            } else {
+                (hsl[2] - 0.025f).coerceAtLeast(0f)
+            }
+            val candidate =
+                androidx.core.graphics.ColorUtils.HSLToColor(hsl)
+            if (androidx.core.graphics.ColorUtils.calculateContrast(
+                    candidate, opaqueBackground
+                ) >= 4.5
+            ) {
+                return androidx.core.graphics.ColorUtils
+                    .setAlphaComponent(candidate, android.graphics.Color.alpha(raw))
+            }
+        }
+        return androidx.core.graphics.ColorUtils.setAlphaComponent(
+            if (lighten) android.graphics.Color.WHITE
+            else android.graphics.Color.BLACK,
+            android.graphics.Color.alpha(raw)
+        )
     }
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {

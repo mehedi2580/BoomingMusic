@@ -295,10 +295,20 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             return
         }
         try {
-            val titleColor = parts[11].toInt()
+            val titleColor = readableMiniColor(
+                parts[11].toInt(), cacheKey.background, 4.5
+            )
             val controlColors = MiniControlColors(
-                parts[12].toInt(), parts[13].toInt(),
-                parts[14].toInt(), parts[15].toInt()
+                readableMiniColor(
+                    parts[12].toInt(), cacheKey.background, 3.0
+                ),
+                readableMiniColor(
+                    parts[13].toInt(), cacheKey.background, 3.0
+                ),
+                readableMiniColor(
+                    parts[14].toInt(), cacheKey.background, 3.0
+                ),
+                parts[15].toInt()
             )
             val schemeColors = MiniSchemeColors(
                 parts[16].toInt(), parts[17].toInt(),
@@ -1163,8 +1173,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
      * Gradient/FullCover (Vibrant only) paint everything
      * on-surface. Emphasis is Material You primary or
      * Vibrant on-surface, Enhanced following its base
-     * scheme. Colors stay exact, with no contrast
-     * adjustment. Null means the scheme
+     * scheme. Colors stay exact while readable.
+     * Null means the scheme
      * for this song/mode is not ready yet.
      */
     private fun resolveControlColors(
@@ -1240,9 +1250,20 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             colors.ringColor, colors.ringTrackColor
         ).all { color -> color != 0 && Color.alpha(color) != 0 }
         if (!usable) return null
-        // Mini Player own code: exact scheme colors,
-        // no contrast adjustment.
-        return colors
+        // Mini Player own code: exact scheme colors while
+        // readable; large control icons only move lightness
+        // below 3:1 (WCAG non-text), track stays faint.
+        return colors.copy(
+            skipColor = readableMiniColor(
+                colors.skipColor, background, 3.0
+            ),
+            playPauseColor = readableMiniColor(
+                colors.playPauseColor, background, 3.0
+            ),
+            ringColor = readableMiniColor(
+                colors.ringColor, background, 3.0
+            )
+        )
     }
 
     private fun controlColorsFromCache(
@@ -1350,7 +1371,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             else -> return null
         }
         if (raw == 0 || Color.alpha(raw) == 0) return null
-        return raw
+        return readableMiniColor(raw, background, 4.5)
     }
 
     private fun paintControlColors(colors: MiniControlColors) {
@@ -1432,7 +1453,57 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // Exact fallback blue, matching the other blue paths;
         // real scheme colors stay exact.
         if (!usable) return FALLBACK_BLUE
-        return raw
+        return readableMiniColor(raw, background, 4.5)
+    }
+
+    // Mini Player own code: exact scheme color while it
+    // stays readable on this background. Below the given
+    // contrast (4.5:1 title text, 3:1 large controls) only
+    // lightness moves, hue and saturation stay, so the
+    // song colour is still recognisable in
+    // Dark/White/Pitch Black.
+    private fun readableMiniColor(
+        raw: Int,
+        background: Int,
+        minContrast: Double
+    ): Int {
+        val opaqueRaw =
+            ColorUtils.setAlphaComponent(raw, 255)
+        val opaqueBackground =
+            ColorUtils.setAlphaComponent(background, 255)
+        if (ColorUtils.calculateContrast(
+                opaqueRaw, opaqueBackground
+            ) >= minContrast
+        ) {
+            return raw
+        }
+        val lighten = ColorUtils.calculateContrast(
+            Color.WHITE, opaqueBackground
+        ) >= ColorUtils.calculateContrast(
+            Color.BLACK, opaqueBackground
+        )
+        val hsl = FloatArray(3)
+        ColorUtils.colorToHSL(opaqueRaw, hsl)
+        repeat(40) {
+            hsl[2] = if (lighten) {
+                (hsl[2] + 0.025f).coerceAtMost(1f)
+            } else {
+                (hsl[2] - 0.025f).coerceAtLeast(0f)
+            }
+            val candidate = ColorUtils.HSLToColor(hsl)
+            if (ColorUtils.calculateContrast(
+                    candidate, opaqueBackground
+                ) >= minContrast
+            ) {
+                return ColorUtils.setAlphaComponent(
+                    candidate, Color.alpha(raw)
+                )
+            }
+        }
+        return ColorUtils.setAlphaComponent(
+            if (lighten) Color.WHITE else Color.BLACK,
+            Color.alpha(raw)
+        )
     }
 
     // Background kept in the cache key so colors are

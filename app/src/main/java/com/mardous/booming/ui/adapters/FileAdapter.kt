@@ -270,7 +270,7 @@ class FileAdapter(
             return
         }
         try {
-            val color = parts[11].toInt()
+            val color = exactFilesHighlightColor(parts[11].toInt(), cacheKey.background)
             if (color == 0 ||
                 android.graphics.Color.alpha(color) == 0
             ) {
@@ -331,7 +331,7 @@ class FileAdapter(
             ) {
                 return
             }
-            val color = exactFilesHighlightColor(raw)
+            val color = exactFilesHighlightColor(raw, cacheKey.background)
             storeFilesHighlightColor(
                 cacheKey, color, filesIdentityOf(song)
             )
@@ -1281,7 +1281,7 @@ class FileAdapter(
         ) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
-        return exactFilesHighlightColor(raw)
+        return exactFilesHighlightColor(raw, background)
     }
 
     /**
@@ -1626,10 +1626,50 @@ class FileAdapter(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun exactFilesHighlightColor(raw: Int): Int {
-        // Files own code: exact scheme color,
-        // no contrast adjustment.
-        return raw
+    private fun exactFilesHighlightColor(raw: Int, background: Int): Int {
+        // Files own code: exact scheme color while it stays
+        // readable on this background. Below 4.5:1 (WCAG AA
+        // for normal-size title text) only lightness moves,
+        // hue and saturation stay, so the song colour is
+        // still recognisable in Dark/White/Pitch Black.
+        val opaqueRaw =
+            androidx.core.graphics.ColorUtils.setAlphaComponent(raw, 255)
+        val opaqueBackground =
+            androidx.core.graphics.ColorUtils.setAlphaComponent(background, 255)
+        if (androidx.core.graphics.ColorUtils.calculateContrast(
+                opaqueRaw, opaqueBackground
+            ) >= 4.5
+        ) {
+            return raw
+        }
+        val lighten = androidx.core.graphics.ColorUtils.calculateContrast(
+            android.graphics.Color.WHITE, opaqueBackground
+        ) >= androidx.core.graphics.ColorUtils.calculateContrast(
+            android.graphics.Color.BLACK, opaqueBackground
+        )
+        val hsl = FloatArray(3)
+        androidx.core.graphics.ColorUtils.colorToHSL(opaqueRaw, hsl)
+        repeat(40) {
+            hsl[2] = if (lighten) {
+                (hsl[2] + 0.025f).coerceAtMost(1f)
+            } else {
+                (hsl[2] - 0.025f).coerceAtLeast(0f)
+            }
+            val candidate =
+                androidx.core.graphics.ColorUtils.HSLToColor(hsl)
+            if (androidx.core.graphics.ColorUtils.calculateContrast(
+                    candidate, opaqueBackground
+                ) >= 4.5
+            ) {
+                return androidx.core.graphics.ColorUtils
+                    .setAlphaComponent(candidate, android.graphics.Color.alpha(raw))
+            }
+        }
+        return androidx.core.graphics.ColorUtils.setAlphaComponent(
+            if (lighten) android.graphics.Color.WHITE
+            else android.graphics.Color.BLACK,
+            android.graphics.Color.alpha(raw)
+        )
     }
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {

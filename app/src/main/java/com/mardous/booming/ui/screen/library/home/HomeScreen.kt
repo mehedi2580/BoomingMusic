@@ -192,7 +192,7 @@ fun HomeScreen(
     }
     // Backgrounds kept in cache keys so colors are not
     // reused across surface/theme changes. Title colors
-    // themselves stay exact, with no contrast adjustment.
+    // themselves stay exact while readable (4.5:1).
     val cardBackground = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
     val albumBackground = 0xFF666666.toInt()
     // Retained outside the composition (see the store at
@@ -1434,8 +1434,8 @@ private fun restorePersistedHomeTitleColors(
         return
     }
     try {
-        val songColor = parts[12].toInt()
-        val albumColor = parts[13].toInt()
+        val songColor = exactHomeHighlightColor(parts[12].toInt(), cardBackground)
+        val albumColor = exactHomeHighlightColor(parts[13].toInt(), albumBackground)
         if (songColor == 0 || albumColor == 0 ||
             Color.alpha(songColor) == 0 ||
             Color.alpha(albumColor) == 0
@@ -1505,8 +1505,8 @@ private fun restorePersistedHomeTitleColorsFromMini(
             else -> return
         }
         if (raw == 0 || Color.alpha(raw) == 0) return
-        val songColor = exactHomeHighlightColor(raw)
-        val albumColor = exactHomeHighlightColor(raw)
+        val songColor = exactHomeHighlightColor(raw, cardBackground)
+        val albumColor = exactHomeHighlightColor(raw, albumBackground)
         val protectedKeys = setOf(songCacheKey, albumCacheKey)
         storeHomeHighlightColor(
             cache, songCacheKey, songColor, protectedKeys
@@ -1567,13 +1567,53 @@ private fun resolveHomeHighlightColor(
     // Exact fallback blue, matching the other blue paths;
     // real scheme colors stay exact.
     if (!usable) return HOME_FALLBACK_BLUE
-    return exactHomeHighlightColor(raw)
+    return exactHomeHighlightColor(raw, background)
 }
 
-private fun exactHomeHighlightColor(raw: Int): Int {
-    // Home own code: exact scheme color,
-    // no contrast adjustment.
-    return raw
+private fun exactHomeHighlightColor(raw: Int, background: Int): Int {
+    // Home own code: exact scheme color while it stays
+    // readable on this background. Below 4.5:1 (WCAG AA
+    // for normal-size title text) only lightness moves,
+    // hue and saturation stay, so the song colour is
+    // still recognisable in Dark/White/Pitch Black.
+    val opaqueRaw =
+        androidx.core.graphics.ColorUtils.setAlphaComponent(raw, 255)
+    val opaqueBackground =
+        androidx.core.graphics.ColorUtils.setAlphaComponent(background, 255)
+    if (androidx.core.graphics.ColorUtils.calculateContrast(
+            opaqueRaw, opaqueBackground
+        ) >= 4.5
+    ) {
+        return raw
+    }
+    val lighten = androidx.core.graphics.ColorUtils.calculateContrast(
+        android.graphics.Color.WHITE, opaqueBackground
+    ) >= androidx.core.graphics.ColorUtils.calculateContrast(
+        android.graphics.Color.BLACK, opaqueBackground
+    )
+    val hsl = FloatArray(3)
+    androidx.core.graphics.ColorUtils.colorToHSL(opaqueRaw, hsl)
+    repeat(40) {
+        hsl[2] = if (lighten) {
+            (hsl[2] + 0.025f).coerceAtMost(1f)
+        } else {
+            (hsl[2] - 0.025f).coerceAtLeast(0f)
+        }
+        val candidate =
+            androidx.core.graphics.ColorUtils.HSLToColor(hsl)
+        if (androidx.core.graphics.ColorUtils.calculateContrast(
+                candidate, opaqueBackground
+            ) >= 4.5
+        ) {
+            return androidx.core.graphics.ColorUtils
+                .setAlphaComponent(candidate, android.graphics.Color.alpha(raw))
+        }
+    }
+    return androidx.core.graphics.ColorUtils.setAlphaComponent(
+        if (lighten) android.graphics.Color.WHITE
+        else android.graphics.Color.BLACK,
+        android.graphics.Color.alpha(raw)
+    )
 }
 
 /**
