@@ -388,17 +388,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                 val suppressReveal = backgroundSuppressArmed && !isLiveScheme &&
                     (isAppliedReplay || matchesRestartState ||
                         !backgroundChangedWhileAway || !liveTransitionSinceRestart)
+                // The favourite love icon is re-tinted inside
+                // applyColorScheme, only once a scheme is accepted:
+                // a held-back stale-mode scheme must not tint it
+                // with the previous mode's colour.
                 applyColorScheme(scheme, suppressReveal)?.start()
-                // The favourite check can finish before the first real
-                // scheme, tinting the love icon transparent. Re-tint it
-                // with this scheme so it shows on the first song too.
-                if (scheme != PlayerColorScheme.Unspecified) {
-                    lastIsFavorite?.let { isFavorite ->
-                        playerToolbar?.menu?.setIsFavorite(
-                            isFavorite, false, scheme.onSurfaceColor
-                        )
-                    }
-                }
                 if (backgroundSuppressArmed && !isAppliedReplay &&
                     (isLiveScheme || (suppressReveal && matchesRestartState))
                 ) {
@@ -1039,6 +1033,12 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             pendingSurfaceAnimatorScale = animatorScale
         }
         val isFirstRealScheme = !hasAppliedRealScheme
+        // Colour the favourite love icon is showing now, so its
+        // re-tint below can crossfade from there. Before the first
+        // real scheme it shows the theme fallback colour.
+        val previousOnSurfaceColor = lastAppliedScheme?.onSurfaceColor
+            ?: view?.context?.onSurfaceColor()
+            ?: scheme.onSurfaceColor
         hasAppliedRealScheme = true
         lastAppliedScheme = scheme
         lastRevealNonce = scheme.revealNonce
@@ -1113,6 +1113,59 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             }
             tintAnimators.add(animator)
             tintViews.add(target.target)
+        }
+        // Re-tint the favourite love icon with this accepted
+        // scheme. The favourite check can finish before the first
+        // real scheme, leaving the icon on the theme fallback
+        // colour; this lands it on the exact scheme colour. It
+        // runs as part of the tint set, with the toolbar's own
+        // timing: during an Enhanced reveal the toolbar tint is
+        // delayed until the circle reaches it, and the love icon
+        // must not jump to the final colour ahead of it.
+        if (lastIsFavorite != null) {
+            val favoriteAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = scheme.mode.preferredAnimDuration
+                if (revealActive) {
+                    interpolator = DecelerateInterpolator(1.5f)
+                    val toolbar = playerToolbar
+                    val delayMs = if (toolbar != null) {
+                        (scheme.mode.preferredAnimDuration *
+                            tintDelayFraction(toolbar)).toLong()
+                    } else {
+                        0L
+                    }
+                    startDelay = delayMs
+                    duration = (scheme.mode.preferredAnimDuration - delayMs)
+                        .coerceAtLeast(1L)
+                }
+                addUpdateListener { animation ->
+                    val isFavorite = lastIsFavorite ?: return@addUpdateListener
+                    if (context == null) return@addUpdateListener
+                    val fraction = animation.animatedValue as Float
+                    playerToolbar?.menu?.setIsFavorite(
+                        isFavorite, false,
+                        ColorUtils.blendARGB(
+                            previousOnSurfaceColor,
+                            scheme.onSurfaceColor,
+                            fraction
+                        )
+                    )
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        // A newer scheme superseded this one (rapid
+                        // skip cancels the set): its own animator
+                        // owns the icon colour now.
+                        if (lastAppliedScheme !== scheme) return
+                        val isFavorite = lastIsFavorite ?: return
+                        if (context == null) return
+                        playerToolbar?.menu?.setIsFavorite(
+                            isFavorite, false, scheme.onSurfaceColor
+                        )
+                    }
+                })
+            }
+            tintAnimators.add(favoriteAnimator)
         }
         blurView?.let {
             if (scheme.blurToken.isBlur) {
