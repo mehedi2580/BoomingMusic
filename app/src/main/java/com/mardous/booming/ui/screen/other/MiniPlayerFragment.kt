@@ -226,7 +226,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             return
         }
         val record = listOf(
-            "3",
+            "4",
             song.id.toString(),
             miniPersistedField(song.data),
             miniPersistedField(song.volumeName.orEmpty()),
@@ -244,7 +244,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             controlColors.ringTrackColor.toString(),
             schemeColors.primaryColor.toString(),
             schemeColors.onSurfaceColor.toString(),
-            schemeColors.onSurfaceVariantColor.toString()
+            schemeColors.onSurfaceVariantColor.toString(),
+            schemeColors.highlightColor.toString()
         ).joinToString("|")
         Preferences.putPersistedColorRecord(
             MINI_PERSISTED_COLOR_KEY, record, epoch
@@ -268,7 +269,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "3" &&
+            parts.size == 20 && parts[0] == "4" &&
                 parts[1].toLong() == song.id &&
                 miniPersistedUnfield(parts[2]) == song.data &&
                 miniPersistedUnfield(parts[3]) ==
@@ -309,7 +310,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             )
             val schemeColors = MiniSchemeColors(
                 parts[16].toInt(), parts[17].toInt(),
-                parts[18].toInt()
+                parts[18].toInt(), parts[19].toInt()
             )
             val colors = listOf(
                 titleColor, controlColors.skipColor,
@@ -318,7 +319,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 controlColors.ringTrackColor,
                 schemeColors.primaryColor,
                 schemeColors.onSurfaceColor,
-                schemeColors.onSurfaceVariantColor
+                schemeColors.onSurfaceVariantColor,
+                schemeColors.highlightColor
             )
             if (colors.any {
                     it == 0 || Color.alpha(it) == 0
@@ -351,7 +353,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         ) ?: return
         val parts = record.split("|")
         val affected = try {
-            parts.size == 19 &&
+            parts.size == 20 &&
                 (parts[1].toLong() in songIds ||
                     parts[4].toLong() in albumIds)
         } catch (t: Throwable) {
@@ -582,7 +584,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     private data class MiniSchemeColors(
         val primaryColor: Int,
         val onSurfaceColor: Int,
-        val onSurfaceVariantColor: Int
+        val onSurfaceVariantColor: Int,
+        val highlightColor: Int = primaryColor
     )
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1196,7 +1199,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             MiniSchemeColors(
                 scheme.primaryColor,
                 scheme.onSurfaceColor,
-                scheme.onSurfaceVariantColor
+                scheme.onSurfaceVariantColor,
+                scheme.highlightColor
             ),
             preferredMode, style, background
         )
@@ -1208,19 +1212,24 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         style: NowPlayingScreen,
         background: Int
     ): MiniControlColors? {
-        // Vibrant: Mini controls follow the cover's dominant
-        // colour (scheme primary = player background colour),
-        // not the foreground text colour used on the main
-        // player surface. Other modes keep their mapping.
-        val emphasis = source.primaryColor
-        val contentColor = if (preferredMode.isVibrant) {
+        // Vibrant: Mini controls follow the cover's vibrant
+        // seed colour (scheme highlight), not the player
+        // background colour or the foreground text colour
+        // used on the main player surface. Other modes keep
+        // their mapping.
+        val emphasis = if (preferredMode.isVibrant) {
+            source.highlightColor
+        } else {
             source.primaryColor
+        }
+        val contentColor = if (preferredMode.isVibrant) {
+            source.highlightColor
         } else {
             source.onSurfaceColor
         }
         val trackColor = if (preferredMode.isVibrant) {
             ColorUtils.setAlphaComponent(
-                source.primaryColor, (0.6f * 255).toInt()
+                source.highlightColor, (0.6f * 255).toInt()
             )
         } else {
             source.onSurfaceVariantColor
@@ -1241,9 +1250,9 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 ringTrackColor = trackColor
             )
             NowPlayingScreen.Expressive -> MiniControlColors(
-                skipColor = source.primaryColor,
-                playPauseColor = source.primaryColor,
-                ringColor = source.primaryColor,
+                skipColor = emphasis,
+                playPauseColor = emphasis,
+                ringColor = emphasis,
                 ringTrackColor = trackColor
             )
             NowPlayingScreen.Gradient,
@@ -1321,7 +1330,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             MiniSchemeColors(
                 scheme.primaryColor,
                 scheme.onSurfaceColor,
-                scheme.onSurfaceVariantColor
+                scheme.onSurfaceVariantColor,
+                scheme.highlightColor
             ),
             protectedSongId
         )
@@ -1334,7 +1344,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     ) {
         val usable = listOf(
             colors.primaryColor, colors.onSurfaceColor,
-            colors.onSurfaceVariantColor
+            colors.onSurfaceVariantColor, colors.highlightColor
         ).all { color -> color != 0 && Color.alpha(color) != 0 }
         if (!usable) return
         miniEntryForStore(cacheKey, protectedSongId)
@@ -1376,7 +1386,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 source.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
             PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                source.primaryColor
+                source.highlightColor
             else -> return null
         }
         if (raw == 0 || Color.alpha(raw) == 0) return null
@@ -1450,7 +1460,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
-            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.primaryColor
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
             else -> return FALLBACK_BLUE
         }
         if (scheme.mode != preferredMode ||
@@ -2122,7 +2132,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             MiniSchemeColors(
                 scheme.primaryColor,
                 scheme.onSurfaceColor,
-                scheme.onSurfaceVariantColor
+                scheme.onSurfaceVariantColor,
+                scheme.highlightColor
             )
         )
     }

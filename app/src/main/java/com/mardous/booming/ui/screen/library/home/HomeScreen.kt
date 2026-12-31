@@ -153,7 +153,7 @@ fun HomeScreen(
     // purpose, so a change here cannot break their indicator
     // and vice versa). Same rule as the lists: Material You
     // (and Enhanced) uses the Material You primary color,
-    // Vibrant (and Enhanced) uses the cover's dominant colour,
+    // Vibrant (and Enhanced) uses the cover's vibrant seed colour,
     // every other mode uses blue. It paints the current
     // song's title in the Home song rows (Rediscover, and
     // For you in landscape) and the current album's name in
@@ -1307,7 +1307,7 @@ private fun storeHomeHighlightColor(
 /**
  * Highlight color follows the player color mode: Material
  * You (and Enhanced) uses the Material You primary color,
- * Vibrant (and Enhanced) uses the cover's dominant colour, every
+ * Vibrant (and Enhanced) uses the cover's vibrant seed colour, every
  * other mode uses blue. Null means this song's scheme is
  * not ready yet: the caller shows the cached color or
  * the default color until it arrives, never the previous song's
@@ -1362,7 +1362,7 @@ private fun savePersistedHomeTitleColors(
         return
     }
     val record = listOf(
-        "3",
+        "4",
         song.id.toString(),
         homePersistedField(song.data),
         homePersistedField(song.volumeName.orEmpty()),
@@ -1407,7 +1407,7 @@ private fun restorePersistedHomeTitleColors(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 14 && parts[0] == "3" &&
+        parts.size == 14 && parts[0] == "4" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1479,7 +1479,7 @@ private fun restorePersistedHomeTitleColorsFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 19 && parts[0] == "3" &&
+        parts.size == 20 && parts[0] == "4" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1501,7 +1501,7 @@ private fun restorePersistedHomeTitleColorsFromMini(
                 parts[16].toInt()
             PlayerColorScheme.Mode.VibrantColor,
             PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                parts[16].toInt()
+                parts[19].toInt()
             else -> return
         }
         if (raw == 0 || Color.alpha(raw) == 0) return
@@ -1555,7 +1555,7 @@ private fun resolveHomeHighlightColor(
         PlayerColorScheme.Mode.MaterialYou,
         PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
         PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.primaryColor
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
         else -> return HOME_FALLBACK_BLUE
     }
     if (scheme.mode != preferredMode ||

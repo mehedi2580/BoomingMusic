@@ -210,7 +210,7 @@ class SearchAdapter(
             return
         }
         val record = listOf(
-            "3",
+            "4",
             song.id.toString(),
             searchPersistedField(song.data),
             searchPersistedField(song.volumeName.orEmpty()),
@@ -242,7 +242,7 @@ class SearchAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "3" &&
+            parts.size == 12 && parts[0] == "4" &&
                 parts[1].toLong() == song.id &&
                 searchPersistedUnfield(parts[2]) == song.data &&
                 searchPersistedUnfield(parts[3]) ==
@@ -294,7 +294,7 @@ class SearchAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "3" &&
+            parts.size == 20 && parts[0] == "4" &&
                 parts[1].toLong() == song.id &&
                 searchPersistedUnfield(parts[2]) == song.data &&
                 searchPersistedUnfield(parts[3]) ==
@@ -318,7 +318,7 @@ class SearchAdapter(
                     parts[16].toInt()
                 PlayerColorScheme.Mode.VibrantColor,
                 PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                    parts[16].toInt()
+                    parts[19].toInt()
                 else -> return
             }
             if (raw == 0 ||
@@ -1252,7 +1252,7 @@ class SearchAdapter(
     /**
      * Highlight color follows the player color mode: Material
      * You (and Enhanced) uses the Material You primary color,
-     * Vibrant (and Enhanced) uses the cover's dominant colour, every
+     * Vibrant (and Enhanced) uses the cover's vibrant seed colour, every
      * other mode uses blue. Null means this song's scheme is
      * not ready yet; never returns the previous song's color.
      */
@@ -1266,7 +1266,7 @@ class SearchAdapter(
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
-            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.primaryColor
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
             else -> return FALLBACK_BLUE
         }
         if (scheme.mode != preferredMode ||
