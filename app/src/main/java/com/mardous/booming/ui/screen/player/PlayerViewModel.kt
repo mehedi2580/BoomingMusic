@@ -634,36 +634,25 @@ class PlayerViewModel(
     ) {
         // Previous-restart: seekToPrevious past the restart
         // threshold restarts the same entry without a media item
-        // transition, so nothing else would run the reveal. Treat
-        // it like a repeat restart. A manual scrub/seek-back to
-        // the start arrives identically, but seekTo/seekBack armed
-        // the marker above: that is positioning within the same
-        // song, not a song change, so it must not reveal. A seek
-        // within the first seconds, or to a different entry (that
-        // arrives as a SEEK transition), does not count either.
+        // transition. That is positioning within the same song,
+        // not a song change, so it must not run the reveal --
+        // same as a manual scrub/seek-back to the start, which
+        // arrives identically. Previous to a different entry
+        // arrives as a SEEK transition and reveals as before.
+        // Only clear the manual-seek marker here.
         if (reason == Player.DISCONTINUITY_REASON_SEEK &&
             oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
             oldPosition.positionMs > RESTART_SEEK_FROM_MS &&
             newPosition.positionMs < RESTART_SEEK_TO_MS
         ) {
-            val isManualSeekToStart =
-                SystemClock.uptimeMillis() < manualSeekRestartSuppressUntilMs &&
-                    (manualSeekRestartMediaItemIndex == -1 ||
-                        newPosition.mediaItemIndex ==
-                        manualSeekRestartMediaItemIndex)
             manualSeekRestartSuppressUntilMs = 0L
             manualSeekRestartMediaItemIndex = -1
-            if (!isManualSeekToStart) {
-                genuineTransitionCount++
-                playlistChangeTransitionCount = genuineTransitionCount
-                bumpRevealNonce(publishOnCurrentScheme = true)
-            }
         }
     }
 
     /**
-     * Bumps the reveal nonce for a same-entry restart (repeat,
-     * previous-restart) or a queue replacement.
+     * Bumps the reveal nonce for a same-entry repeat restart
+     * or a queue replacement.
      *
      * With [publishOnCurrentScheme], the bump is published on the
      * current scheme so the player reveals (enhanced) or just
