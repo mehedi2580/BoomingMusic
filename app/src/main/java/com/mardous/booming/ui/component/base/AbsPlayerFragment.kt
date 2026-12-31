@@ -1378,6 +1378,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             view is MaterialButton &&
                 (view.id == R.id.shuffleButton ||
                     view.id == R.id.repeatButton ||
+                    view.id == R.id.favorite ||
                     view.id == R.id.favoriteButton) -> {
                 val enabled = when (view.id) {
                     R.id.shuffleButton ->
