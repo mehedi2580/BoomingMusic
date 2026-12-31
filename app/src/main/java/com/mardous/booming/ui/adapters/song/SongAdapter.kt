@@ -211,7 +211,7 @@ open class SongAdapter(
             return
         }
         val record = listOf(
-            "2",
+            "3",
             song.id.toString(),
             songsPersistedField(song.data),
             songsPersistedField(song.volumeName.orEmpty()),
@@ -243,7 +243,7 @@ open class SongAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "2" &&
+            parts.size == 12 && parts[0] == "3" &&
                 parts[1].toLong() == song.id &&
                 songsPersistedUnfield(parts[2]) == song.data &&
                 songsPersistedUnfield(parts[3]) ==
@@ -295,7 +295,7 @@ open class SongAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "2" &&
+            parts.size == 19 && parts[0] == "3" &&
                 parts[1].toLong() == song.id &&
                 songsPersistedUnfield(parts[2]) == song.data &&
                 songsPersistedUnfield(parts[3]) ==
@@ -319,7 +319,7 @@ open class SongAdapter(
                     parts[16].toInt()
                 PlayerColorScheme.Mode.VibrantColor,
                 PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                    parts[17].toInt()
+                    parts[16].toInt()
                 else -> return
             }
             if (raw == 0 ||
@@ -1252,8 +1252,8 @@ open class SongAdapter(
     /**
      * Highlight color follows the player color mode: Material You
      * (and Enhanced) uses the Material You primary color, Vibrant
-     * (and Enhanced) uses the player title color (palette primary
-     * text color), every other mode uses blue. Exact scheme
+     * (and Enhanced) uses the cover's dominant colour
+     * (scheme primary, the player background colour), every other mode uses blue. Exact scheme
      * color while readable; lightness-only adjustment
      * below 4.5:1 against the list background.
      *
@@ -1272,7 +1272,7 @@ open class SongAdapter(
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
-            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.primaryColor
             else -> return FALLBACK_BLUE
         }
         // Scheme generated for a previous song/mode (or not

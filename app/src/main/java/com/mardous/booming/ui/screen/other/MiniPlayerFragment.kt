@@ -105,16 +105,13 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
     // a change here cannot break their indicator and vice versa).
     // Same rule as the lists: Material You (and Enhanced) uses
     // the Material You primary color, Vibrant (and Enhanced) uses
-    // the player title color, every other mode uses blue.
+    // the cover's dominant colour, every other mode uses blue.
     private var defaultTitleColor: Int? = null
     // Mini control colors (this fragment's own code): in
     // Material You / Vibrant Color and their Enhanced
     // variants, previous/next/play-pause icons and the
-    // circular progress ring take the exact colors the main
-    // player uses for those elements in the current
-    // now-playing style (they are not all the emphasis
-    // color: e.g. Default/Plain/M3 skip buttons are
-    // on-surface). Every other mode restores the layout
+    // circular progress ring follow the title colour rule:
+    // Material You primary, Vibrant cover dominant colour. Every other mode restores the layout
     // defaults captured here, so Blur / Simple Color /
     // App Theme look exactly as before.
     // Each button's own layout tint, captured and
@@ -229,7 +226,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             return
         }
         val record = listOf(
-            "2",
+            "3",
             song.id.toString(),
             miniPersistedField(song.data),
             miniPersistedField(song.volumeName.orEmpty()),
@@ -271,7 +268,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "2" &&
+            parts.size == 19 && parts[0] == "3" &&
                 parts[1].toLong() == song.id &&
                 miniPersistedUnfield(parts[2]) == song.data &&
                 miniPersistedUnfield(parts[3]) ==
@@ -1211,38 +1208,50 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         style: NowPlayingScreen,
         background: Int
     ): MiniControlColors? {
-        val emphasis = if (preferredMode.isVibrant) {
-            source.onSurfaceColor
-        } else {
+        // Vibrant: Mini controls follow the cover's dominant
+        // colour (scheme primary = player background colour),
+        // not the foreground text colour used on the main
+        // player surface. Other modes keep their mapping.
+        val emphasis = source.primaryColor
+        val contentColor = if (preferredMode.isVibrant) {
             source.primaryColor
+        } else {
+            source.onSurfaceColor
+        }
+        val trackColor = if (preferredMode.isVibrant) {
+            ColorUtils.setAlphaComponent(
+                source.primaryColor, (0.6f * 255).toInt()
+            )
+        } else {
+            source.onSurfaceVariantColor
         }
         val colors = when (style) {
             NowPlayingScreen.Default,
             NowPlayingScreen.Plain,
             NowPlayingScreen.M3 -> MiniControlColors(
-                skipColor = source.onSurfaceColor,
+                skipColor = contentColor,
                 playPauseColor = emphasis,
                 ringColor = emphasis,
-                ringTrackColor = source.onSurfaceVariantColor
+                ringTrackColor = trackColor
             )
             NowPlayingScreen.Peek -> MiniControlColors(
-                skipColor = source.onSurfaceColor,
-                playPauseColor = source.onSurfaceColor,
+                skipColor = contentColor,
+                playPauseColor = contentColor,
                 ringColor = emphasis,
-                ringTrackColor = source.onSurfaceVariantColor
+                ringTrackColor = trackColor
             )
             NowPlayingScreen.Expressive -> MiniControlColors(
                 skipColor = source.primaryColor,
                 playPauseColor = source.primaryColor,
                 ringColor = source.primaryColor,
-                ringTrackColor = source.onSurfaceVariantColor
+                ringTrackColor = trackColor
             )
             NowPlayingScreen.Gradient,
             NowPlayingScreen.FullCover -> MiniControlColors(
-                skipColor = source.onSurfaceColor,
-                playPauseColor = source.onSurfaceColor,
-                ringColor = source.onSurfaceColor,
-                ringTrackColor = source.onSurfaceVariantColor
+                skipColor = contentColor,
+                playPauseColor = contentColor,
+                ringColor = contentColor,
+                ringTrackColor = trackColor
             )
         }
         val usable = listOf(
@@ -1367,7 +1376,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
                 source.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
             PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                source.onSurfaceColor
+                source.primaryColor
             else -> return null
         }
         if (raw == 0 || Color.alpha(raw) == 0) return null
@@ -1441,7 +1450,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
-            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.primaryColor
             else -> return FALLBACK_BLUE
         }
         if (scheme.mode != preferredMode ||
