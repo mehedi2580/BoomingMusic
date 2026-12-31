@@ -64,6 +64,7 @@ import coil3.size.Scale
 import com.commit451.coiltransformations.BlurTransformation
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
 import com.mardous.booming.MainActivity
 import com.mardous.booming.R
 import com.mardous.booming.core.MediaEventBus
@@ -1270,6 +1271,19 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         return when {
             displayed != null && Color.alpha(displayed) != 0 -> displayed
             Color.alpha(target.oldColor) != 0 -> target.oldColor
+            // A toolbar's icon color lives in drawable color
+            // filters, so there is no readable tint and the
+            // provider's old color starts at 0. Falling back to
+            // the new scheme color here made the first scheme
+            // look already applied, so the bottom bar icons
+            // (volume, lyrics, overflow) stayed on the theme
+            // color until the next song. They are actually
+            // showing the theme on-surface color, so animate
+            // from that to the exact scheme color.
+            view is Toolbar -> MaterialColors.getColor(
+                view,
+                com.google.android.material.R.attr.colorOnSurface
+            )
             else -> lastAppliedScheme?.onSurfaceColor ?: target.newColor
         }
     }
