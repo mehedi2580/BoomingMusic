@@ -42,7 +42,7 @@
             app:key="allow_online_album_covers"/>
 
         <ListPreference
-            app:icon="@drawable/ic_settings_image_size_24dp"
+            app:icon="@drawable/ic_image_24dp"
             app:title="@string/preferred_image_size_title"
             app:entries="@array/pref_image_size_entries"
             app:entryValues="@array/pref_image_size_values"
@@ -67,7 +67,7 @@
             app:key="lastfm_login"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_cloud_upload_24dp"
+            app:icon="@drawable/ic_history_24dp"
             app:title="@string/lastfm_scrobbling_title"
             app:summary="@string/lastfm_scrobbling_summary"
             app:defaultValue="false"
@@ -77,7 +77,7 @@
             app:key="lastfm_scrobbling_enabled"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_broadcast_24dp"
+            app:icon="@drawable/ic_play_circle_24dp"
             app:title="@string/lastfm_now_playing_title"
             app:summary="@string/lastfm_now_playing_summary"
             app:defaultValue="false"
@@ -87,7 +87,7 @@
             app:key="lastfm_now_playing_enabled"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_bio_24dp"
+            app:icon="@drawable/ic_person_24dp"
             app:title="@string/lastfm_biography_title"
             app:summary="@string/lastfm_biography_summary"
             app:defaultValue="true"
@@ -110,7 +110,7 @@
             app:key="listenbrainz_login"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_cloud_upload_24dp"
+            app:icon="@drawable/ic_history_24dp"
             app:title="@string/listenbrainz_scrobbling_title"
             app:summary="@string/listenbrainz_scrobbling_summary"
             app:defaultValue="false"
@@ -120,7 +120,7 @@
             app:key="listenbrainz_scrobbling_enabled"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_broadcast_24dp"
+            app:icon="@drawable/ic_play_circle_24dp"
             app:title="@string/listenbrainz_now_playing_title"
             app:summary="@string/listenbrainz_now_playing_summary"
             app:defaultValue="false"
@@ -137,7 +137,7 @@
         app:dependency="network_features">
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_lyrics_doc_24dp"
+            app:icon="@drawable/ic_lyrics_24dp"
             app:title="@string/use_lrclib_provider_title"
             app:summary="@string/use_lrclib_provider_summary"
             app:defaultValue="true"
@@ -146,7 +146,7 @@
             app:key="lrclib_enabled"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_lyrics_doc_24dp"
+            app:icon="@drawable/ic_lyrics_24dp"
             app:title="@string/use_betterlyrics_provider_title"
             app:summary="@string/use_betterlyrics_provider_summary"
             app:defaultValue="false"
@@ -155,7 +155,7 @@
             app:key="betterlyrics_enabled"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_lyrics_doc_24dp"
+            app:icon="@drawable/ic_lyrics_24dp"
             app:title="@string/use_lyrically_provider_title"
             app:summary="@string/use_lyrically_provider_summary"
             app:defaultValue="false"
@@ -179,7 +179,7 @@
         app:isPreferenceVisible="@bool/enable_builtin_updater">
 
         <ListPreference
-            app:icon="@drawable/ic_settings_update_clock_24dp"
+            app:icon="@drawable/ic_update_24dp"
             app:layout="@layout/list_item_view"
             app:title="@string/auto_update_title"
             app:entries="@array/pref_update_mode_titles"
@@ -190,7 +190,7 @@
             app:key="update_search_mode"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_experimental_24dp"
+            app:icon="@drawable/ic_construction_24dp"
             app:title="@string/receive_experimental_updates_title"
             app:summary="@string/receive_experimental_updates_summary"
             app:defaultValue="false"
@@ -200,7 +200,7 @@
             app:key="experimental_updates"/>
 
         <com.mardous.booming.ui.component.preferences.ProgressIndicatorPreference
-            app:icon="@drawable/ic_settings_search_update_24dp"
+            app:icon="@drawable/ic_search_24dp"
             app:title="@string/search_for_update_title"
             app:persistent="false"
             app:layout="@layout/list_item_view"

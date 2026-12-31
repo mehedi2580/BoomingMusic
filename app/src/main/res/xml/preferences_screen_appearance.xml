@@ -20,7 +20,7 @@
         app:key="material_you"/>
 
     <SwitchPreferenceCompat
-        app:icon="@drawable/ic_settings_pure_black_24dp"
+        app:icon="@drawable/ic_dark_mode_24dp"
         app:title="@string/pure_black_theme_title"
         app:defaultValue="false"
         app:layout="@layout/list_item_view"
@@ -36,7 +36,7 @@
         app:key="use_custom_font"/>
 
     <ListPreference
-        app:icon="@drawable/ic_settings_header_24dp"
+        app:icon="@drawable/ic_tab_24dp"
         app:title="@string/appbar_mode_title"
         app:entries="@array/pref_appbar_mode_entries"
         app:entryValues="@array/pref_appbar_mode_values"
@@ -58,7 +58,7 @@
             app:key="library_categories"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_remember_page_24dp"
+            app:icon="@drawable/ic_history_24dp"
             app:title="@string/remember_last_page_title"
             app:summary="@string/remember_last_page_summary"
             app:defaultValue="true"
@@ -67,7 +67,7 @@
             app:key="remember_last_page"/>
 
         <ListPreference
-            app:icon="@drawable/ic_settings_tab_titles_24dp"
+            app:icon="@drawable/ic_text_fields_24dp"
             app:title="@string/tab_mode_title"
             app:entries="@array/pref_tab_titles_mode_entries"
             app:entryValues="@array/pref_tab_titles_mode_values"
@@ -77,7 +77,7 @@
             app:key="tab_titles_mode"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_hold_search_24dp"
+            app:icon="@drawable/ic_search_24dp"
             app:title="@string/hold_tab_to_search_title"
             app:summary="@string/hold_tab_to_search_summary"
             app:defaultValue="true"
@@ -110,7 +110,7 @@
             app:key="show_shuffle_button"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_settings_list_music_24dp"
+            app:icon="@drawable/ic_speed_24dp"
             app:title="@string/list_animation_title"
             app:summary="@string/list_animation_summary"
             app:defaultValue="true"
