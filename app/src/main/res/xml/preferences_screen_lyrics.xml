@@ -22,7 +22,7 @@
         app:key="lyrics_show_translation" />
 
     <SwitchPreferenceCompat
-        app:icon="@drawable/ic_language_24dp"
+        app:icon="@drawable/ic_settings_transliteration_24dp"
         app:title="@string/lyrics_show_transliteration_title"
         app:summary="@string/lyrics_show_transliteration_summary"
         app:defaultValue="false"
@@ -169,7 +169,7 @@
         app:layout="@layout/preference_category_title">
 
         <ListPreference
-            app:icon="@drawable/ic_gradient_24dp"
+            app:icon="@drawable/ic_settings_bg_effect_24dp"
             app:title="@string/lyrics_background_effect_title"
             app:entries="@array/pref_lyrics_background_effect_entries"
             app:entryValues="@array/pref_lyrics_background_effect_values"
@@ -179,7 +179,7 @@
             app:key="lyrics_background_effect"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_mic_24dp"
+            app:icon="@drawable/ic_settings_karaoke_24dp"
             app:title="@string/lyrics_karaoke_style_title"
             app:summary="@string/lyrics_karaoke_style_summary"
             app:defaultValue="false"
@@ -208,7 +208,7 @@
             app:key="lyrics_text_blur" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_opacity_24dp"
+            app:icon="@drawable/ic_settings_shadow_24dp"
             app:title="@string/lyrics_shadow_effect_title"
             app:summary="@string/lyrics_shadow_effect_summary"
             app:defaultValue="false"
@@ -229,7 +229,7 @@
         app:layout="@layout/preference_category_title">
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_music_note_24dp"
+            app:icon="@drawable/ic_settings_music_search_24dp"
             app:title="@string/detect_instrumental_tracks_title"
             app:summary="@string/detect_instrumental_tracks_summary"
             app:layout="@layout/list_item_view"
@@ -238,7 +238,7 @@
             app:key="mark_instrumental_tracks_by_title"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_description_24dp"
+            app:icon="@drawable/ic_settings_blank_lines_24dp"
             app:title="@string/ignore_blank_lines_title"
             app:summary="@string/ignore_blank_lines_summary"
             app:defaultValue="false"
@@ -247,7 +247,7 @@
             app:key="ignore_blank_lines_in_lyrics" />
 
         <ListPreference
-            app:icon="@drawable/ic_description_24dp"
+            app:icon="@drawable/ic_settings_doc_star_24dp"
             app:title="@string/preferred_lyrics_file_format_title"
             app:summary="@string/preferred_lyrics_file_format_summary"
             app:entries="@array/pref_lyrics_file_format_entries"
@@ -258,7 +258,7 @@
             app:key="preferred_lyrics_file_format"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_text_fields_24dp"
+            app:icon="@drawable/ic_settings_doc_code_24dp"
             app:title="@string/treat_all_lyrics_files_as_utf8_title"
             app:summary="@string/treat_all_lyrics_files_as_utf8_summary"
             app:layout="@layout/list_item_view"

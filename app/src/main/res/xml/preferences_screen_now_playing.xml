@@ -22,7 +22,7 @@
             app:key="carousel_effect" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_image_24dp"
+            app:icon="@drawable/ic_settings_small_image_24dp"
             app:title="@string/small_image_title"
             app:summary="@string/small_image_summary"
             app:defaultValue="false"
@@ -49,37 +49,37 @@
         app:layout="@layout/preference_category_title">
 
         <com.mardous.booming.ui.component.preferences.CustomDialogPreference
-            app:icon="@drawable/ic_touch_app_24dp"
+            app:icon="@drawable/ic_settings_tap_24dp"
             app:title="@string/single_tap_on_album_cover_title"
             app:layout="@layout/list_item_view"
             app:key="cover_single_tap_action" />
 
         <com.mardous.booming.ui.component.preferences.CustomDialogPreference
-            app:icon="@drawable/ic_touch_app_24dp"
+            app:icon="@drawable/ic_settings_double_tap_24dp"
             app:title="@string/double_tap_on_album_cover_title"
             app:layout="@layout/list_item_view"
             app:key="cover_double_tap_action" />
 
         <com.mardous.booming.ui.component.preferences.CustomDialogPreference
-            app:icon="@drawable/ic_previous_24dp"
+            app:icon="@drawable/ic_settings_seek_back_24dp"
             app:title="@string/double_tap_on_left_album_cover_title"
             app:layout="@layout/list_item_view"
             app:key="cover_left_double_tap_action" />
 
         <com.mardous.booming.ui.component.preferences.CustomDialogPreference
-            app:icon="@drawable/ic_next_24dp"
+            app:icon="@drawable/ic_settings_seek_fwd_24dp"
             app:title="@string/double_tap_on_right_album_cover_title"
             app:layout="@layout/list_item_view"
             app:key="cover_right_double_tap_action" />
 
         <com.mardous.booming.ui.component.preferences.CustomDialogPreference
-            app:icon="@drawable/ic_touch_app_24dp"
+            app:icon="@drawable/ic_settings_tap_24dp"
             app:title="@string/long_press_on_album_cover_title"
             app:layout="@layout/list_item_view"
             app:key="cover_long_press_action" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_drag_vertical_24dp"
+            app:icon="@drawable/ic_settings_swipe_cover_24dp"
             app:title="@string/swipe_album_cover_title"
             app:summary="@string/swipe_album_cover_summary"
             app:defaultValue="true"
@@ -88,7 +88,7 @@
             app:key="swipe_on_cover" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_open_in_full_24dp"
+            app:icon="@drawable/ic_settings_swipe_any_24dp"
             app:title="@string/swipe_anywhere_title"
             app:summary="@string/swipe_anywhere_summary"
             app:defaultValue="false"
@@ -97,7 +97,7 @@
             app:key="swipe_anywhere" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_next_24dp"
+            app:icon="@drawable/ic_settings_mini_swipe_24dp"
             app:title="@string/mini_player_swipe_to_skip_title"
             app:summary="@string/mini_player_swipe_to_skip_summary"
             app:defaultValue="true"
@@ -106,7 +106,7 @@
             app:key="mini_player_swipe_to_skip" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_keyboard_arrow_up_24dp"
+            app:icon="@drawable/ic_settings_queue_up_24dp"
             app:title="@string/swipe_up_queue_title"
             app:summary="@string/swipe_up_queue_summary"
             app:defaultValue="false"
@@ -115,7 +115,7 @@
             app:key="swipe_up_queue" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_keyboard_arrow_down_24dp"
+            app:icon="@drawable/ic_settings_mini_down_24dp"
             app:title="@string/swipe_to_dismiss_title"
             app:summary="@string/swipe_to_dismiss_summary"
             app:defaultValue="true"
@@ -138,7 +138,7 @@
             app:key="circle_play_button" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_tune_24dp"
+            app:icon="@drawable/ic_settings_adaptive_24dp"
             app:title="@string/adaptive_controls_title"
             app:summary="@string/adaptive_controls_summary"
             app:defaultValue="false"
@@ -147,7 +147,7 @@
             app:key="adaptive_controls" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_speed_24dp"
+            app:icon="@drawable/ic_settings_animate_24dp"
             app:title="@string/animate_controls_title"
             app:summary="@string/animate_controls_summary"
             app:defaultValue="true"
@@ -181,7 +181,7 @@
             app:key="progress_bar_style" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_text_fields_24dp"
+            app:icon="@drawable/ic_settings_scroll_text_24dp"
             app:title="@string/scrolling_text_title"
             app:summary="@string/scrolling_text_summary"
             app:defaultValue="false"
@@ -190,7 +190,7 @@
             app:key="enable_scrolling_text" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_text_fields_24dp"
+            app:icon="@drawable/ic_settings_mini_scroll_24dp"
             app:title="@string/mini_player_scrolling_text_title"
             app:summary="@string/mini_player_scrolling_text_summary"
             app:defaultValue="true"
@@ -199,7 +199,7 @@
             app:key="mini_player_scrolling_text" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_timer_24dp"
+            app:icon="@drawable/ic_settings_stopwatch_24dp"
             app:title="@string/prefer_remaining_time_title"
             app:summary="@string/prefer_remaining_time_summary"
             app:defaultValue="false"
@@ -208,7 +208,7 @@
             app:key="prefer_remaining_time" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_artist_24dp"
+            app:icon="@drawable/ic_settings_album_artist_24dp"
             app:title="@string/prefer_album_artist_name_title"
             app:summary="@string/prefer_album_artist_name_summary"
             app:defaultValue="false"
@@ -217,7 +217,7 @@
             app:key="prefer_album_artist_name_on_np" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_album_24dp"
+            app:icon="@drawable/ic_settings_album_disc_24dp"
             app:title="@string/display_album_name_title"
             app:defaultValue="true"
             app:layout="@layout/list_item_view"
@@ -225,7 +225,7 @@
             app:key="display_album_title" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_queue_play_next_24dp"
+            app:icon="@drawable/ic_settings_next_song_24dp"
             app:title="@string/display_next_song_title"
             app:summary="@string/display_next_song_summary"
             app:defaultValue="true"
@@ -234,7 +234,7 @@
             app:key="display_next_song" />
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_info_24dp"
+            app:icon="@drawable/ic_settings_info_24dp"
             app:title="@string/display_extra_info_title"
             app:summary="@string/display_extra_info_summary"
             app:defaultValue="false"
@@ -243,7 +243,7 @@
             app:key="display_extra_info" />
 
         <com.mardous.booming.ui.component.preferences.CustomDialogPreference
-            app:icon="@drawable/ic_tune_24dp"
+            app:icon="@drawable/ic_settings_extra_info_24dp"
             app:title="@string/select_extra_info_title"
             app:summary="@string/select_extra_info_summary"
             app:persistent="false"

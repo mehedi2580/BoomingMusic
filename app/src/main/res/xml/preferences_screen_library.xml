@@ -13,7 +13,7 @@
         app:key="trash_music_files"/>
 
     <SwitchPreferenceCompat
-        app:icon="@drawable/ic_sort_24dp"
+        app:icon="@drawable/ic_settings_sort_down_24dp"
         app:title="@string/ignore_articles_when_sorting_title"
         app:summary="@string/ignore_articles_when_sorting_summary"
         app:defaultValue="false"
@@ -35,7 +35,7 @@
             app:key="enable_history_playlist"/>
 
         <ListPreference
-            app:icon="@drawable/ic_timer_24dp"
+            app:icon="@drawable/ic_settings_calendar_24dp"
             app:title="@string/history_interval_title"
             app:entries="@array/pref_playlists_cutoff_entries"
             app:entryValues="@array/pref_playlists_cutoff_values"
@@ -46,7 +46,7 @@
             app:key="history_interval"/>
 
         <ListPreference
-            app:icon="@drawable/ic_event_24dp"
+            app:icon="@drawable/ic_settings_calendar_plus_24dp"
             app:title="@string/last_added_interval_title"
             app:entries="@array/pref_playlists_cutoff_entries"
             app:entryValues="@array/pref_playlists_cutoff_values"
@@ -95,7 +95,7 @@
             app:key="blacklist_enabled"/>
 
         <SeekBarPreference
-            app:icon="@drawable/ic_timer_24dp"
+            app:icon="@drawable/ic_settings_timer_music_24dp"
             app:title="@string/min_song_duration_title"
             app:summary="@string/min_song_duration_summary"
             android:max="120"
@@ -119,7 +119,7 @@
             app:key="artist_minimum_songs"/>
 
         <SeekBarPreference
-            app:icon="@drawable/ic_album_24dp"
+            app:icon="@drawable/ic_settings_album_note_24dp"
             app:title="@string/album_min_songs_title"
             app:summary="@string/album_min_songs_summary"
             android:max="8"
@@ -146,7 +146,7 @@
             app:key="ignore_media_store"/>
 
         <SwitchPreferenceCompat
-            app:icon="@drawable/ic_folder_24dp"
+            app:icon="@drawable/ic_settings_folder_image_24dp"
             app:title="@string/use_folder_album_cover_title"
             app:summary="@string/use_folder_album_cover_summary"
             app:defaultValue="false"

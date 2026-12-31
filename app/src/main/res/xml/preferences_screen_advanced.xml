@@ -13,7 +13,7 @@
         app:key="language_name"/>
 
     <Preference
-        app:icon="@drawable/ic_settings_backup_restore_24dp"
+        app:icon="@drawable/ic_settings_backup_24dp"
         app:title="@string/backup_restore_title"
         app:summary="@string/backup_restore_summary"
         app:persistent="false"
@@ -21,7 +21,7 @@
         app:key="backup_and_restore" />
 
     <SwitchPreferenceCompat
-        app:icon="@drawable/ic_lock_24dp"
+        app:icon="@drawable/ic_settings_rotation_24dp"
         app:title="@string/rotation_lock_title"
         app:summary="@string/rotation_lock_summary"
         app:defaultValue="false"
