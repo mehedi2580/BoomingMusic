@@ -4,7 +4,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <ListPreference
-        app:iconSpaceReserved="true"
+        app:icon="@drawable/ic_play_24dp"
         app:title="@string/play_on_startup_title"
         app:useSimpleSummaryProvider="true"
         app:entries="@array/pref_play_on_startup_entries"
@@ -71,7 +71,7 @@
             app:key="play_all_songs_when_searching"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_clear_all_24dp"
             app:title="@string/clear_queue_on_completion_title"
             app:summary="@string/clear_queue_on_completion_summary"
             app:defaultValue="false"
@@ -121,7 +121,7 @@
         app:layout="@layout/preference_category_title">
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_fast_rewind_24dp"
             app:title="@string/rewind_with_back_title"
             app:summary="@string/rewind_with_back_summary"
             app:defaultValue="true"
@@ -157,7 +157,7 @@
             app:key="resume_on_connect"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_pause_24dp"
             app:title="@string/pause_on_disconnect_title"
             app:summary="@string/pause_on_disconnect_summary"
             app:defaultValue="true"
@@ -181,7 +181,7 @@
             app:key="resume_on_bluetooth_connect"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_bluetooth_connected_24dp"
             app:title="@string/pause_on_bluetooth_disconnect_title"
             app:summary="@string/pause_on_bluetooth_disconnect_summary"
             app:defaultValue="true"
@@ -220,7 +220,7 @@
             app:key="pause_on_zero_volume"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_audio_file_24dp"
             app:title="@string/mp3_index_seeking_title"
             app:summary="@string/mp3_index_seeking_summary"
             app:defaultValue="false"
@@ -229,6 +229,7 @@
             app:key="mp3_index_seeking"/>
 
         <SwitchPreferenceCompat
+            app:icon="@drawable/ic_stop_circle_24dp"
             app:title="@string/stop_when_closed_from_recents_title"
             app:summary="@string/stop_when_closed_from_recents_summary"
             app:defaultValue="false"
