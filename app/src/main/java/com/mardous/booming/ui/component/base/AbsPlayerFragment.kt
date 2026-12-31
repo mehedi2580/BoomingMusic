@@ -1396,7 +1396,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                             com.google.android.material.R.attr
                                 .colorOnSurfaceVariant
                         enabled && view.id != R.id.favoriteButton ->
-                            com.google.android.material.R.attr.colorPrimary
+                            androidx.appcompat.R.attr.colorPrimary
                         else ->
                             com.google.android.material.R.attr
                                 .colorSecondaryContainer
