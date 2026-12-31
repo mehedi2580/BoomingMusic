@@ -1051,6 +1051,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             ?: lastAppliedScheme?.onSurfaceColor
             ?: view?.context?.onSurfaceColor()
             ?: scheme.onSurfaceColor
+        // The icon is showing this colour until the animator below
+        // moves it, even if the favourite state is not known yet:
+        // a favourite check landing mid-reveal must tint with it,
+        // not with the incoming scheme colour.
+        displayedFavoriteColor = previousOnSurfaceColor
         hasAppliedRealScheme = true
         lastAppliedScheme = scheme
         lastRevealNonce = scheme.revealNonce
@@ -1135,7 +1140,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // delayed until the circle reaches it, and the love icon
         // must not jump to the final colour ahead of it.
         val favoriteAtStart = lastIsFavorite
-        if (favoriteAtStart != null) {
+        run {
             val favoriteAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = scheme.mode.preferredAnimDuration
                 if (revealActive) {
@@ -1160,8 +1165,14 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                     // favourite state here would fight a toggle made
                     // mid-crossfade. The toggle path owns the icon
                     // and title; this animator owns only its colour.
+                    // State may only arrive mid-reveal (favourite
+                    // check slower than the scheme): pick it up
+                    // here so the icon still crossfades with the
+                    // reveal instead of snapping when it lands.
+                    val favoriteNow = lastIsFavorite ?: favoriteAtStart
+                        ?: return@addUpdateListener
                     retintFavoriteIcon(
-                        favoriteAtStart,
+                        favoriteNow,
                         ColorUtils.blendARGB(
                             previousOnSurfaceColor,
                             scheme.onSurfaceColor,
@@ -1176,9 +1187,17 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                         // owns the icon colour now.
                         if (lastAppliedScheme !== scheme) return
                         if (context == null) return
-                        retintFavoriteIcon(
-                            favoriteAtStart, scheme.onSurfaceColor
-                        )
+                        val favoriteNow = lastIsFavorite ?: favoriteAtStart
+                        if (favoriteNow != null) {
+                            retintFavoriteIcon(
+                                favoriteNow, scheme.onSurfaceColor
+                            )
+                        } else {
+                            // No state yet: record the settled
+                            // colour so a late favourite check
+                            // tints with it, not a stale colour.
+                            displayedFavoriteColor = scheme.onSurfaceColor
+                        }
                     }
                 })
             }
@@ -2320,7 +2339,15 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     protected fun Menu.setIsFavorite(
         isFavorite: Boolean,
         withAnimation: Boolean,
-        tintColor: Int = playerViewModel.colorScheme.onSurfaceColor
+        // Default to the colour the icon is actually showing, not
+        // the view model's scheme: on a song change the scheme may
+        // already hold the next song's colour while its reveal is
+        // still running, and tinting with it here snapped the love
+        // icon to the next colour ahead of the animation. The
+        // scheme animator crossfades it from the displayed colour
+        // with the toolbar's timing, like volume/lyrics/overflow.
+        tintColor: Int = displayedFavoriteColor
+            ?: playerViewModel.colorScheme.onSurfaceColor
     ) {
         val iconRes = if (withAnimation) {
             if (isFavorite) R.drawable.avd_favorite else R.drawable.avd_unfavorite
