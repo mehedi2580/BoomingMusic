@@ -90,6 +90,7 @@ import com.mardous.booming.extensions.resources.animateTintColor
 import com.mardous.booming.extensions.resources.applyColor
 import com.mardous.booming.extensions.resources.backgroundColor
 import com.mardous.booming.extensions.resources.inflateMenu
+import com.mardous.booming.extensions.resources.onSurfaceColor
 import com.mardous.booming.extensions.resources.setMarquee
 import com.mardous.booming.ui.component.views.MarqueeTextView
 import com.mardous.booming.extensions.utilities.buildInfoString
@@ -180,6 +181,10 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // of restarting the tint animations from scratch.
     private var lastAppliedScheme: PlayerColorScheme? = null
     private var hasAppliedRealScheme: Boolean = false
+    // Last known favourite state, so the toolbar love icon can be
+    // re-tinted when a real colour scheme arrives after the
+    // favourite check already ran with the Unspecified scheme.
+    private var lastIsFavorite: Boolean? = null
     // When the running reveal ends (uptime, the animator clock) and how long it
     // runs in total, so a duplicate scheme emission mid-reveal can
     // report how much of it has already elapsed and the system-bar
@@ -384,6 +389,16 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                     (isAppliedReplay || matchesRestartState ||
                         !backgroundChangedWhileAway || !liveTransitionSinceRestart)
                 applyColorScheme(scheme, suppressReveal)?.start()
+                // The favourite check can finish before the first real
+                // scheme, tinting the love icon transparent. Re-tint it
+                // with this scheme so it shows on the first song too.
+                if (scheme != PlayerColorScheme.Unspecified) {
+                    lastIsFavorite?.let { isFavorite ->
+                        playerToolbar?.menu?.setIsFavorite(
+                            isFavorite, false, scheme.onSurfaceColor
+                        )
+                    }
+                }
                 if (backgroundSuppressArmed && !isAppliedReplay &&
                     (isLiveScheme || (suppressReveal && matchesRestartState))
                 ) {
@@ -2101,7 +2116,14 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         drawableRes: Int,
         color: Int = playerViewModel.colorScheme.onSurfaceColor
     ) = AppCompatResources.getDrawable(requireContext(), drawableRes).also {
-        it?.setTint(color)
+        // Before the first real scheme the tint is transparent,
+        // which would hide the icon; fall back to the theme colour.
+        val tint = if (Color.alpha(color) == 0) {
+            requireContext().onSurfaceColor()
+        } else {
+            color
+        }
+        it?.setTint(tint)
     }
 
     protected open fun onIsFavoriteChanged(isFavorite: Boolean, withAnimation: Boolean) {
@@ -2110,6 +2132,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
 
     private fun updateIsFavorite(song: Song = playerViewModel.currentSong, withAnim: Boolean = false) {
         libraryViewModel.isSongFavorite(song).observe(viewLifecycleOwner) { isFavorite ->
+            lastIsFavorite = isFavorite
             onIsFavoriteChanged(isFavorite, withAnim)
         }
     }
@@ -2155,7 +2178,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         }
     }
 
-    protected fun Menu.setIsFavorite(isFavorite: Boolean, withAnimation: Boolean) {
+    protected fun Menu.setIsFavorite(
+        isFavorite: Boolean,
+        withAnimation: Boolean,
+        tintColor: Int = playerViewModel.colorScheme.onSurfaceColor
+    ) {
         val iconRes = if (withAnimation) {
             if (isFavorite) R.drawable.avd_favorite else R.drawable.avd_unfavorite
         } else {
@@ -2165,7 +2192,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
 
         findItem(R.id.action_favorite)?.apply {
             setTitle(titleRes)
-            icon = getTintedDrawable(iconRes).also {
+            icon = getTintedDrawable(iconRes, tintColor).also {
                 if (it is AnimatedVectorDrawable) {
                     it.start()
                 }
