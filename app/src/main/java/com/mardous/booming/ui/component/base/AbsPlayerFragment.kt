@@ -185,6 +185,12 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // re-tinted when a real colour scheme arrives after the
     // favourite check already ran with the Unspecified scheme.
     private var lastIsFavorite: Boolean? = null
+    // Colour the favourite love icon is actually showing right now,
+    // updated on every re-tint frame. A scheme arriving mid-crossfade
+    // (rapid skip cancels the running set) starts its crossfade from
+    // this displayed colour, not from the previous scheme's final
+    // colour, so the icon does not jump backwards first.
+    private var displayedFavoriteColor: Int? = null
     // When the running reveal ends (uptime, the animator clock) and how long it
     // runs in total, so a duplicate scheme emission mid-reveal can
     // report how much of it has already elapsed and the system-bar
@@ -1036,7 +1042,8 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // Colour the favourite love icon is showing now, so its
         // re-tint below can crossfade from there. Before the first
         // real scheme it shows the theme fallback colour.
-        val previousOnSurfaceColor = lastAppliedScheme?.onSurfaceColor
+        val previousOnSurfaceColor = displayedFavoriteColor
+            ?: lastAppliedScheme?.onSurfaceColor
             ?: view?.context?.onSurfaceColor()
             ?: scheme.onSurfaceColor
         hasAppliedRealScheme = true
@@ -1122,7 +1129,8 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // timing: during an Enhanced reveal the toolbar tint is
         // delayed until the circle reaches it, and the love icon
         // must not jump to the final colour ahead of it.
-        if (lastIsFavorite != null) {
+        val favoriteAtStart = lastIsFavorite
+        if (favoriteAtStart != null) {
             val favoriteAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = scheme.mode.preferredAnimDuration
                 if (revealActive) {
@@ -1139,11 +1147,16 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                         .coerceAtLeast(1L)
                 }
                 addUpdateListener { animation ->
-                    val isFavorite = lastIsFavorite ?: return@addUpdateListener
                     if (context == null) return@addUpdateListener
                     val fraction = animation.animatedValue as Float
-                    playerToolbar?.menu?.setIsFavorite(
-                        isFavorite, false,
+                    // Tint the existing drawable only, never replace
+                    // it: replacing would cut a favourite toggle's
+                    // animated vector short, and re-reading the
+                    // favourite state here would fight a toggle made
+                    // mid-crossfade. The toggle path owns the icon
+                    // and title; this animator owns only its colour.
+                    retintFavoriteIcon(
+                        favoriteAtStart,
                         ColorUtils.blendARGB(
                             previousOnSurfaceColor,
                             scheme.onSurfaceColor,
@@ -1157,10 +1170,9 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                         // skip cancels the set): its own animator
                         // owns the icon colour now.
                         if (lastAppliedScheme !== scheme) return
-                        val isFavorite = lastIsFavorite ?: return
                         if (context == null) return
-                        playerToolbar?.menu?.setIsFavorite(
-                            isFavorite, false, scheme.onSurfaceColor
+                        retintFavoriteIcon(
+                            favoriteAtStart, scheme.onSurfaceColor
                         )
                     }
                 })
@@ -2168,15 +2180,36 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     protected fun getTintedDrawable(
         drawableRes: Int,
         color: Int = playerViewModel.colorScheme.onSurfaceColor
-    ) = AppCompatResources.getDrawable(requireContext(), drawableRes).also {
-        // Before the first real scheme the tint is transparent,
-        // which would hide the icon; fall back to the theme colour.
-        val tint = if (Color.alpha(color) == 0) {
-            requireContext().onSurfaceColor()
-        } else {
-            color
+    ): android.graphics.drawable.Drawable? {
+        // A late observer can fire after the view is destroyed and
+        // the fragment detached; requireContext() would crash then.
+        val ctx = context ?: return null
+        return AppCompatResources.getDrawable(ctx, drawableRes).also {
+            // Before the first real scheme the tint is transparent,
+            // which would hide the icon; fall back to the theme colour.
+            val tint = if (Color.alpha(color) == 0) {
+                ctx.onSurfaceColor()
+            } else {
+                color
+            }
+            it?.setTint(tint)
         }
-        it?.setTint(tint)
+    }
+
+    // Re-tint the toolbar favourite icon in place. The existing
+    // drawable (possibly a running toggle animation) stays; only
+    // its colour changes. Falls back to setting the icon when the
+    // menu item has none yet.
+    private fun retintFavoriteIcon(isFavorite: Boolean, color: Int) {
+        val item = playerToolbar?.menu?.findItem(R.id.action_favorite)
+            ?: return
+        val existing = item.icon
+        if (existing != null) {
+            existing.setTint(color)
+            displayedFavoriteColor = color
+        } else {
+            playerToolbar?.menu?.setIsFavorite(isFavorite, false, color)
+        }
     }
 
     protected open fun onIsFavoriteChanged(isFavorite: Boolean, withAnimation: Boolean) {
@@ -2245,6 +2278,14 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
 
         findItem(R.id.action_favorite)?.apply {
             setTitle(titleRes)
+            // Record the colour actually applied (theme fallback
+            // before the first real scheme) so a later crossfade
+            // starts from what is on screen.
+            displayedFavoriteColor = if (Color.alpha(tintColor) == 0) {
+                context?.onSurfaceColor() ?: tintColor
+            } else {
+                tintColor
+            }
             icon = getTintedDrawable(iconRes, tintColor).also {
                 if (it is AnimatedVectorDrawable) {
                     it.start()
