@@ -141,6 +141,17 @@ class MarqueeTextView : MaterialTextView {
     /** True when the text is wider than the view. */
     private var needsMarquee: Boolean = false
 
+    /**
+     * True when the text is wider than the view, whether or
+     * not the marquee may scroll. Kept apart from
+     * [needsMarquee], which is false while scrolling is off:
+     * static ellipsized text that overflows must still be
+     * start-aligned, or centered gravity lays the long line
+     * out from the middle and its first letter falls before
+     * the start padding line and is clipped there.
+     */
+    private var textOverflows: Boolean = false
+
     /** Scroll distance of one full loop: text width + ghost gap. */
     private var cycleDistancePx: Float = 0f
 
@@ -272,7 +283,10 @@ class MarqueeTextView : MaterialTextView {
         text = newText
         if (!isSelected) isSelected = true
         updateMetrics()
-        scrollTo(offsetPx.roundToInt(), 0)
+        // While scrolling is off the static ellipsized text
+        // must stay at offset 0; offsetPx still holds the
+        // kept scroll position for when it turns back on.
+        if (marqueeEnabled) scrollTo(offsetPx.roundToInt(), 0)
         updateRunning()
     }
 
@@ -500,6 +514,7 @@ class MarqueeTextView : MaterialTextView {
         val currentText = text?.toString().orEmpty()
         if (availableWidth <= 0 || currentText.isEmpty()) {
             needsMarquee = false
+            textOverflows = false
             cycleDistancePx = 0f
             baseOffsetPx = 0f
             if (currentText.isEmpty()) {
@@ -515,7 +530,13 @@ class MarqueeTextView : MaterialTextView {
             // untouched so turning scrolling back on resumes
             // from the same place. A pending reset (new text
             // set while off) is applied when it turns on.
+            // Overflow is still measured so a long line is
+            // start-aligned instead of centered and clipped
+            // at the start padding line; short text keeps the
+            // layout's centered alignment.
             needsMarquee = false
+            textOverflows = paint.measureText(currentText) >
+                availableWidth + 1f
             cycleDistancePx = 0f
             if (scrollX != 0 || scrollY != 0) scrollTo(0, 0)
             applyAlignmentForMarquee()
@@ -525,6 +546,7 @@ class MarqueeTextView : MaterialTextView {
         val textWidth = paint.measureText(currentText)
         val oldBaseOffsetPx = baseOffsetPx
         needsMarquee = textWidth > availableWidth + 1f
+        textOverflows = needsMarquee
         cycleDistancePx = if (needsMarquee) {
             // Ghost gap of a third of the view width, like the
             // platform marquee, so the copies never overlap.
@@ -621,12 +643,17 @@ class MarqueeTextView : MaterialTextView {
      * off-screen (the main player title/artist disappeared).
      * Long text therefore rests with its beginning at the
      * start line (see [restingOffsetPx]) and scrolls from
-     * there. Short or non-scrolling text keeps the layout's
-     * original alignment, so it stays centered.
+     * there. The same start alignment applies while
+     * scrolling is off: a long static line under centered
+     * gravity starts before the start padding line, so its
+     * first letter is clipped there even though the end
+     * ellipsis lands inside the padding. Only text that
+     * fits keeps the layout's original alignment, so short
+     * title/artist text stays centered.
      */
     private fun applyAlignmentForMarquee() {
         if (!initialized) return
-        val horizontal = if (needsMarquee) {
+        val horizontal = if (textOverflows) {
             Gravity.START
         } else {
             originalHorizontalGravity
@@ -635,7 +662,7 @@ class MarqueeTextView : MaterialTextView {
             (Gravity.HORIZONTAL_GRAVITY_MASK or
                 Gravity.RELATIVE_LAYOUT_DIRECTION).inv()) or horizontal
         if (gravity != targetGravity) gravity = targetGravity
-        val targetAlignment = if (needsMarquee) {
+        val targetAlignment = if (textOverflows) {
             View.TEXT_ALIGNMENT_VIEW_START
         } else {
             originalTextAlignment
