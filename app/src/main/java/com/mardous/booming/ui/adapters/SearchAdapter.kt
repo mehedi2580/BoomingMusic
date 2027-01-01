@@ -210,7 +210,7 @@ class SearchAdapter(
             return
         }
         val record = listOf(
-            "4",
+            "5",
             song.id.toString(),
             searchPersistedField(song.data),
             searchPersistedField(song.volumeName.orEmpty()),
@@ -242,7 +242,7 @@ class SearchAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "4" &&
+            parts.size == 12 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 searchPersistedUnfield(parts[2]) == song.data &&
                 searchPersistedUnfield(parts[3]) ==
@@ -294,7 +294,7 @@ class SearchAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 20 && parts[0] == "4" &&
+            parts.size == 20 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 searchPersistedUnfield(parts[2]) == song.data &&
                 searchPersistedUnfield(parts[3]) ==

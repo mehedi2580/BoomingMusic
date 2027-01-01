@@ -211,7 +211,7 @@ open class SongAdapter(
             return
         }
         val record = listOf(
-            "4",
+            "5",
             song.id.toString(),
             songsPersistedField(song.data),
             songsPersistedField(song.volumeName.orEmpty()),
@@ -243,7 +243,7 @@ open class SongAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "4" &&
+            parts.size == 12 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 songsPersistedUnfield(parts[2]) == song.data &&
                 songsPersistedUnfield(parts[3]) ==
@@ -295,7 +295,7 @@ open class SongAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 20 && parts[0] == "4" &&
+            parts.size == 20 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 songsPersistedUnfield(parts[2]) == song.data &&
                 songsPersistedUnfield(parts[3]) ==

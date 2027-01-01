@@ -215,7 +215,7 @@ class FileAdapter(
             return
         }
         val record = listOf(
-            "4",
+            "5",
             song.id.toString(),
             filesPersistedField(song.data),
             filesPersistedField(song.volumeName.orEmpty()),
@@ -247,7 +247,7 @@ class FileAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "4" &&
+            parts.size == 12 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 filesPersistedUnfield(parts[2]) == song.data &&
                 filesPersistedUnfield(parts[3]) ==
@@ -299,7 +299,7 @@ class FileAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 20 && parts[0] == "4" &&
+            parts.size == 20 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 filesPersistedUnfield(parts[2]) == song.data &&
                 filesPersistedUnfield(parts[3]) ==

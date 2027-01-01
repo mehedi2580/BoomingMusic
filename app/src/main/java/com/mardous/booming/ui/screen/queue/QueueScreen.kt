@@ -2218,7 +2218,7 @@ private fun savePersistedQueueTitleColor(
         return
     }
     val record = listOf(
-        "4",
+        "5",
         song.id.toString(),
         queuePersistedField(song.data),
         queuePersistedField(song.volumeName.orEmpty()),
@@ -2256,7 +2256,7 @@ private fun restorePersistedQueueTitleColor(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 12 && parts[0] == "4" &&
+        parts.size == 12 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             queuePersistedUnfield(parts[2]) == song.data &&
             queuePersistedUnfield(parts[3]) ==
@@ -2315,7 +2315,7 @@ private fun restorePersistedQueueTitleColorFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 20 && parts[0] == "4" &&
+        parts.size == 20 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             queuePersistedUnfield(parts[2]) == song.data &&
             queuePersistedUnfield(parts[3]) ==

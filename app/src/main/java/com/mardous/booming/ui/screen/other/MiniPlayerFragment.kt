@@ -226,7 +226,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             return
         }
         val record = listOf(
-            "4",
+            "5",
             song.id.toString(),
             miniPersistedField(song.data),
             miniPersistedField(song.volumeName.orEmpty()),
@@ -269,7 +269,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 20 && parts[0] == "4" &&
+            parts.size == 20 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 miniPersistedUnfield(parts[2]) == song.data &&
                 miniPersistedUnfield(parts[3]) ==
@@ -1261,6 +1261,16 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         // Mini Player own code: exact scheme colors while
         // readable; large control icons only move lightness
         // below 3:1 (WCAG non-text), track stays faint.
+        val readableRingColor = readableMiniColor(
+            colors.ringColor, background, 3.0
+        )
+        val readableTrackColor = if (preferredMode.isVibrant) {
+            ColorUtils.setAlphaComponent(
+                readableRingColor, (0.6f * 255).toInt()
+            )
+        } else {
+            colors.ringTrackColor
+        }
         return colors.copy(
             skipColor = readableMiniColor(
                 colors.skipColor, background, 3.0
@@ -1268,9 +1278,8 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             playPauseColor = readableMiniColor(
                 colors.playPauseColor, background, 3.0
             ),
-            ringColor = readableMiniColor(
-                colors.ringColor, background, 3.0
-            )
+            ringColor = readableRingColor,
+            ringTrackColor = readableTrackColor
         )
     }
 

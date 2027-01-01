@@ -1362,7 +1362,7 @@ private fun savePersistedHomeTitleColors(
         return
     }
     val record = listOf(
-        "4",
+        "5",
         song.id.toString(),
         homePersistedField(song.data),
         homePersistedField(song.volumeName.orEmpty()),
@@ -1407,7 +1407,7 @@ private fun restorePersistedHomeTitleColors(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 14 && parts[0] == "4" &&
+        parts.size == 14 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1479,7 +1479,7 @@ private fun restorePersistedHomeTitleColorsFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 20 && parts[0] == "4" &&
+        parts.size == 20 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==

@@ -75,10 +75,10 @@ data class PlayerColorScheme(
     @param:ColorInt val secondaryContainerColor: Int,
     @param:ColorInt val onSurfaceColor: Int,
     @param:ColorInt val onSurfaceVariantColor: Int,
-    /** Cover vibrant seed colour for list/Mini title highlights.
-     * Vibrant modes: the Celebi seed, not the player background
-     * (surface) colour, so a dark-green background cover with
-     * blue artwork highlights blue. Main player keeps using
+    /** Colour for list and Mini Player title highlights.
+     * Vibrant modes match the Main Player's foreground title/control
+     * colour (`primaryTextColor`), and Material You modes use the
+     * Material You primary colour. Main player keeps using
      * surface/primary/onSurface unchanged. */
     @param:ColorInt val highlightColor: Int = Color.TRANSPARENT,
     /** Id of the song this scheme was generated for, or -1 when unknown.
@@ -306,7 +306,7 @@ data class PlayerColorScheme(
                 secondaryContainerColor = ColorUtils.blendARGB(color.backgroundColor, color.secondaryTextColor, 0.4f),
                 onSurfaceColor = color.primaryTextColor,
                 onSurfaceVariantColor = color.secondaryTextColor.withAlpha(0.6f),
-                highlightColor = color.primaryColor
+                highlightColor = color.primaryTextColor
             )
         }
 
