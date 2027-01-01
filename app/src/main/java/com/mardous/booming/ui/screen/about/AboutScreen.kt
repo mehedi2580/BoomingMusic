@@ -384,9 +384,13 @@ private fun AuthorSection(
                     fontWeight = FontWeight.Bold
                 )
 
+                Spacer(Modifier.height(4.dp))
+
                 Text(
                     text = stringResource(R.string.contributor_mehedi_description),
-                    style = MaterialTheme.typography.bodyLarge
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
             }
 

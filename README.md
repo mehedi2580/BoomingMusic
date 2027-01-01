@@ -1,65 +1,115 @@
 <div align="center">
 
-<img src="metadata/en-US/images/icon.png" width="160" height="160" alt="Music icon">
+<img src="metadata/en-US/images/icon.png" width="144" height="144" alt="Music icon">
 
 # Music
 
-A fork of [BoomingMusic](https://github.com/mardous/BoomingMusic) by
-[Mehedi Hasan](https://github.com/mehedi2580), with extra options,
-refinements, and fixes on top of the original app.
+**A refined, Material 3 offline music player for Android**  
+*A customized fork of [BoomingMusic](https://github.com/mardous/BoomingMusic) maintained by [Mehedi Hasan](https://github.com/mehedi2580).*
 
-[![Latest Release](https://img.shields.io/github/v/release/mehedi2580/Music?style=for-the-badge&label=Release&logo=github)](https://github.com/mehedi2580/Music/releases/latest)
-[![License: GPL v3](https://img.shields.io/github/license/mehedi2580/Music?style=for-the-badge&color=orange&label=License&logo=gnu)](LICENSE.txt)
+<p>
+  <a href="https://github.com/mehedi2580/Music/releases/latest">
+    <img src="https://img.shields.io/github/v/release/mehedi2580/Music?style=for-the-badge&label=Release&logo=github&color=5B7CFA" alt="Latest Release">
+  </a>
+  <a href="https://github.com/mehedi2580/Music/releases">
+    <img src="https://img.shields.io/github/downloads/mehedi2580/Music/total?style=for-the-badge&label=Downloads&logo=android&color=2EA043" alt="Total Downloads">
+  </a>
+  <a href="LICENSE.txt">
+    <img src="https://img.shields.io/github/license/mehedi2580/Music?style=for-the-badge&color=E67E22&label=License&logo=gnu" alt="License: GPL v3">
+  </a>
+  <a href="https://t.me/Mehedi322">
+    <img src="https://img.shields.io/badge/Telegram-Community-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram">
+  </a>
+</p>
 
-[Download](https://github.com/mehedi2580/Music/releases/latest) ·
-[Wiki](https://github.com/mehedi2580/Music/wiki) ·
-[FAQ](https://github.com/mehedi2580/Music/wiki/FAQ) ·
-[Issues](https://github.com/mehedi2580/Music/issues) ·
-[Telegram](https://t.me/Mehedi322)
+<p>
+  <a href="#highlights">Highlights</a> •
+  <a href="#screenshots">Screenshots</a> •
+  <a href="#download--install">Download</a> •
+  <a href="CHANGELOG.md">Changelog</a> •
+  <a href="#build-locally">Build</a> •
+  <a href="https://github.com/mehedi2580/Music/wiki/FAQ">FAQ</a> •
+  <a href="https://github.com/mehedi2580/Music/issues">Issues</a>
+</p>
 
 </div>
 
-## What's in this fork
+---
 
-- **Instant Mini Player colors** — exact playing-song colors for the Mini
-  Player and song titles, with no white flash.
-- **Enhanced color styles** — Vibrant Color Enhanced and Material You
-  Enhanced, with a smooth circular color reveal on song change.
-- **Progress bar style** — Default, Flat, or Squiggly in
-  Settings → Now Playing.
-- **Playing indicator** — colored playing-song title with animated EQ bars.
-- **Queue track locate** — floating target button with glass blur to jump
-  back to the playing track.
-- **More options and fixes** — hide the Songs shuffle button, plus Mini
-  Player, cover, queue, and notification fixes.
+## Highlights
 
-## Download
+| Area | What's Enhanced |
+| :--- | :--- |
+| **Dynamic & Enhanced Colors** | **Vibrant Color Enhanced** and **Material You Enhanced** modes with smooth circular color reveals, plus readable playing-song highlights across Dark, Pitch Black, and White themes. |
+| **Instant Mini Player** | Exact song colors for title, controls, and progress ring with zero white flash, persisted across restarts, optional Mini Player scrolling text, and smooth swipe-down return. |
+| **Now Playing & Marquee** | Synchronized title, artist, and extra info marquee scrolling across portrait and landscape, crisp first-song icon tinting, and **Default / Flat / Squiggly** progress bar styles. |
+| **Lists & Animations** | Animated EQ playing indicators, smooth list entrance animations across Songs, Search, Playlists, Queue, History, and Rediscover, uppercase fast-scroll popups, and optional Songs shuffle toggle. |
+| **Queue Track Locate** | Floating target button with backdrop glass blur linked to your Blur intensity setting to jump straight back to the currently playing track. |
+| **Refined Settings UI** | Consistent 24dp vector icons across all Settings screens and cleaner About links & credits. |
 
-Download the latest stable release from
-**[GitHub Releases](https://github.com/mehedi2580/Music/releases/latest)**
-— APKs for arm64-v8a, armeabi-v7a, universal, x86 and x86_64, as separate
-downloads. Most phones need **arm64-v8a**.
+---
 
-The fork APK has the same app ID as the official app but a different
-signature, so uninstall the official app before installing it.
+## Screenshots
 
-For the official release, use upstream:
-[Play Store](https://play.google.com/store/apps/details?id=com.mardous.booming) ·
-[F-Droid](https://f-droid.org/packages/com.mardous.booming/) ·
-[GitHub Releases](https://github.com/mardous/BoomingMusic/releases)
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="assets/screenshots/Home.jpg" width="190" alt="Home"><br><sub><b>Home</b></sub></td>
+      <td align="center"><img src="assets/screenshots/Player_Expressive.jpg" width="190" alt="Expressive Player"><br><sub><b>Expressive Player</b></sub></td>
+      <td align="center"><img src="assets/screenshots/Player_Gradient.jpg" width="190" alt="Gradient Player"><br><sub><b>Gradient Player</b></sub></td>
+      <td align="center"><img src="assets/screenshots/Lyrics_Full.jpg" width="190" alt="Synced Lyrics"><br><sub><b>Lyrics</b></sub></td>
+    </tr>
+  </table>
+</div>
 
-## Build locally
+---
+
+## Download & Install
+
+<div align="center">
+  <a href="https://github.com/mehedi2580/Music/releases/latest">
+    <img src="assets/badge-github.png" height="64" alt="Get it on GitHub Releases">
+  </a>
+</div>
+
+Download the latest stable APK from **[GitHub Releases](https://github.com/mehedi2580/Music/releases/latest)**.
+
+| Architecture | Recommended For |
+| :--- | :--- |
+| **`arm64-v8a`** | Most modern 64-bit Android phones *(recommended)* |
+| **`universal`** | Any device if you're unsure about your CPU architecture |
+| **`armeabi-v7a`** | Older 32-bit ARM devices |
+| **`x86_64` / `x86`** | Emulators and x86 tablets / Chromebooks |
+
+> [!NOTE]
+> This fork uses the same application ID as upstream Booming Music with a different signature. Please uninstall the official upstream app before installing this APK.
+
+<details>
+<summary>Looking for the official upstream release?</summary>
+<br>
+
+- [Play Store](https://play.google.com/store/apps/details?id=com.mardous.booming)
+- [F-Droid](https://f-droid.org/packages/com.mardous.booming/)
+- [Upstream GitHub Releases](https://github.com/mardous/BoomingMusic/releases)
+
+</details>
+
+---
+
+## Build Locally
+
+Requires **JDK 21** and Android SDK.
 
 ```bash
+git clone https://github.com/mehedi2580/Music.git
+cd Music
 ./gradlew assembleGithubRelease
 ```
 
-## Credits
+---
 
-Original app by [Christians Martínez A. (mardous)](https://github.com/mardous)
-and contributors.
-Fork maintained by [Mehedi Hasan](https://github.com/mehedi2580).
+## Credits & License
 
-## License
-
-GPLv3. See [LICENSE.txt](LICENSE.txt).
+- **Original App:** [Christians Martínez A. (mardous)](https://github.com/mardous) and all upstream contributors.
+- **Fork Maintainer:** [Mehedi Hasan](https://github.com/mehedi2580)
+- **License:** Licensed under **GNU GPL v3.0** — see [LICENSE.txt](LICENSE.txt) for details.
