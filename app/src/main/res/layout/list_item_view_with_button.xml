@@ -85,6 +85,7 @@
         android:ellipsize="marquee"
         android:textAlignment="viewStart"
         android:text="@string/configure_action"
+        app:icon="@drawable/ic_configure"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="@+id/titleContainer"
         app:layout_constraintBottom_toBottomOf="parent" />

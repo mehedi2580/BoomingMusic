@@ -64,6 +64,7 @@ import coil3.size.Scale
 import com.commit451.coiltransformations.BlurTransformation
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
 import com.mardous.booming.MainActivity
 import com.mardous.booming.R
 import com.mardous.booming.core.MediaEventBus
@@ -190,7 +191,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // (rapid skip cancels the running set) starts its crossfade from
     // this displayed colour, not from the previous scheme's final
     // colour, so the icon does not jump backwards first.
-    private var displayedFavoriteColor: Int? = null
+    protected var displayedFavoriteColor: Int? = null
     // When the running reveal ends (uptime, the animator clock) and how long it
     // runs in total, so a duplicate scheme emission mid-reveal can
     // report how much of it has already elapsed and the system-bar
@@ -692,6 +693,10 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     internal fun isTintAnimationRunningFor(view: View): Boolean =
         view in activeTintViews
 
+    /** True once [scheme] has been accepted and applied here. */
+    internal fun hasAppliedScheme(scheme: PlayerColorScheme): Boolean =
+        lastAppliedScheme === scheme
+
     protected abstract fun getTintTargets(scheme: PlayerColorScheme): List<PlayerTintTarget>
 
     private fun applyColorScheme(
@@ -1046,6 +1051,11 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
             ?: lastAppliedScheme?.onSurfaceColor
             ?: view?.context?.onSurfaceColor()
             ?: scheme.onSurfaceColor
+        // The icon is showing this colour until the animator below
+        // moves it, even if the favourite state is not known yet:
+        // a favourite check landing mid-reveal must tint with it,
+        // not with the incoming scheme colour.
+        displayedFavoriteColor = previousOnSurfaceColor
         hasAppliedRealScheme = true
         lastAppliedScheme = scheme
         lastRevealNonce = scheme.revealNonce
@@ -1130,7 +1140,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         // delayed until the circle reaches it, and the love icon
         // must not jump to the final colour ahead of it.
         val favoriteAtStart = lastIsFavorite
-        if (favoriteAtStart != null) {
+        run {
             val favoriteAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = scheme.mode.preferredAnimDuration
                 if (revealActive) {
@@ -1155,8 +1165,14 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                     // favourite state here would fight a toggle made
                     // mid-crossfade. The toggle path owns the icon
                     // and title; this animator owns only its colour.
+                    // State may only arrive mid-reveal (favourite
+                    // check slower than the scheme): pick it up
+                    // here so the icon still crossfades with the
+                    // reveal instead of snapping when it lands.
+                    val favoriteNow = lastIsFavorite ?: favoriteAtStart
+                        ?: return@addUpdateListener
                     retintFavoriteIcon(
-                        favoriteAtStart,
+                        favoriteNow,
                         ColorUtils.blendARGB(
                             previousOnSurfaceColor,
                             scheme.onSurfaceColor,
@@ -1165,15 +1181,31 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                     )
                 }
                 addListener(object : AnimatorListenerAdapter() {
+                    private var cancelled = false
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+
                     override fun onAnimationEnd(animation: Animator) {
                         // A newer scheme superseded this one (rapid
                         // skip cancels the set): its own animator
-                        // owns the icon colour now.
-                        if (lastAppliedScheme !== scheme) return
+                        // owns the icon colour now, so preserve the
+                        // displayed mid-crossfade colour instead of
+                        // snapping to this cancelled scheme's final.
+                        if (cancelled || lastAppliedScheme !== scheme) return
                         if (context == null) return
-                        retintFavoriteIcon(
-                            favoriteAtStart, scheme.onSurfaceColor
-                        )
+                        val favoriteNow = lastIsFavorite ?: favoriteAtStart
+                        if (favoriteNow != null) {
+                            retintFavoriteIcon(
+                                favoriteNow, scheme.onSurfaceColor
+                            )
+                        } else {
+                            // No state yet: record the settled
+                            // colour so a late favourite check
+                            // tints with it, not a stale colour.
+                            displayedFavoriteColor = scheme.onSurfaceColor
+                        }
                     }
                 })
             }
@@ -1350,6 +1382,54 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
         return when {
             displayed != null && Color.alpha(displayed) != 0 -> displayed
             Color.alpha(target.oldColor) != 0 -> target.oldColor
+            // A toolbar's icon color lives in drawable color
+            // filters, so there is no readable tint and the
+            // provider's old color starts at 0. Falling back to
+            // the new scheme color here made the first scheme
+            // look already applied, so the bottom bar icons
+            // (volume, lyrics, overflow) stayed on the theme
+            // color until the next song. They are actually
+            // showing the theme on-surface color, so animate
+            // from that to the exact scheme color.
+            view is Toolbar -> MaterialColors.getColor(
+                view,
+                com.google.android.material.R.attr.colorOnSurface
+            )
+            // Same first-song trap for the love, repeat and
+            // shuffle buttons: before the first real scheme they
+            // show the theme colour (or a transparent paint from
+            // a state collector that ran with the Unspecified
+            // scheme), so animate from the theme colour their
+            // state would show to the exact scheme colour,
+            // instead of treating the scheme as already applied.
+            view is MaterialButton &&
+                (view.id == R.id.shuffleButton ||
+                    view.id == R.id.repeatButton ||
+                    view.id == R.id.favorite ||
+                    view.id == R.id.favoriteButton) -> {
+                val enabled = when (view.id) {
+                    R.id.shuffleButton ->
+                        playerViewModel.shuffleModeEnabled
+                    R.id.repeatButton ->
+                        playerViewModel.repeatMode != Player.REPEAT_MODE_OFF
+                    else -> true
+                }
+                MaterialColors.getColor(
+                    view,
+                    when {
+                        target.isIcon && enabled ->
+                            com.google.android.material.R.attr.colorOnSurface
+                        target.isIcon ->
+                            com.google.android.material.R.attr
+                                .colorOnSurfaceVariant
+                        enabled && view.id != R.id.favoriteButton ->
+                            androidx.appcompat.R.attr.colorPrimary
+                        else ->
+                            com.google.android.material.R.attr
+                                .colorSecondaryContainer
+                    }
+                )
+            }
             else -> lastAppliedScheme?.onSurfaceColor ?: target.newColor
         }
     }
@@ -2200,7 +2280,7 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     // drawable (possibly a running toggle animation) stays; only
     // its colour changes. Falls back to setting the icon when the
     // menu item has none yet.
-    private fun retintFavoriteIcon(isFavorite: Boolean, color: Int) {
+    protected open fun retintFavoriteIcon(isFavorite: Boolean, color: Int) {
         val item = playerToolbar?.menu?.findItem(R.id.action_favorite)
             ?: return
         val existing = item.icon
@@ -2267,7 +2347,15 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
     protected fun Menu.setIsFavorite(
         isFavorite: Boolean,
         withAnimation: Boolean,
-        tintColor: Int = playerViewModel.colorScheme.onSurfaceColor
+        // Default to the colour the icon is actually showing, not
+        // the view model's scheme: on a song change the scheme may
+        // already hold the next song's colour while its reveal is
+        // still running, and tinting with it here snapped the love
+        // icon to the next colour ahead of the animation. The
+        // scheme animator crossfades it from the displayed colour
+        // with the toolbar's timing, like volume/lyrics/overflow.
+        tintColor: Int = displayedFavoriteColor
+            ?: playerViewModel.colorScheme.onSurfaceColor
     ) {
         val iconRes = if (withAnimation) {
             if (isFavorite) R.drawable.avd_favorite else R.drawable.avd_unfavorite

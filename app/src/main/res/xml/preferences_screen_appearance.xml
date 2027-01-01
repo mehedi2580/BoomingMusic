@@ -12,7 +12,7 @@
         app:key="general_theme"/>
 
     <SwitchPreferenceCompat
-        app:iconSpaceReserved="true"
+        app:icon="@drawable/ic_material_you"
         app:title="@string/material_you_title"
         app:defaultValue="@bool/md3_supported"
         app:layout="@layout/list_item_view"
@@ -20,7 +20,7 @@
         app:key="material_you"/>
 
     <SwitchPreferenceCompat
-        app:iconSpaceReserved="true"
+        app:icon="@drawable/ic_pure_black"
         app:title="@string/pure_black_theme_title"
         app:defaultValue="false"
         app:layout="@layout/list_item_view"
@@ -36,7 +36,7 @@
         app:key="use_custom_font"/>
 
     <ListPreference
-        app:iconSpaceReserved="true"
+        app:icon="@drawable/ic_header_style"
         app:title="@string/appbar_mode_title"
         app:entries="@array/pref_appbar_mode_entries"
         app:entryValues="@array/pref_appbar_mode_values"
@@ -58,7 +58,7 @@
             app:key="library_categories"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_remember_last_page"
             app:title="@string/remember_last_page_title"
             app:summary="@string/remember_last_page_summary"
             app:defaultValue="true"
@@ -67,7 +67,7 @@
             app:key="remember_last_page"/>
 
         <ListPreference
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_tab_titles_mode"
             app:title="@string/tab_mode_title"
             app:entries="@array/pref_tab_titles_mode_entries"
             app:entryValues="@array/pref_tab_titles_mode_values"
@@ -77,7 +77,7 @@
             app:key="tab_titles_mode"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_hold_tab_search"
             app:title="@string/hold_tab_to_search_title"
             app:summary="@string/hold_tab_to_search_summary"
             app:defaultValue="true"
@@ -110,7 +110,7 @@
             app:key="show_shuffle_button"/>
 
         <SwitchPreferenceCompat
-            app:iconSpaceReserved="true"
+            app:icon="@drawable/ic_song_list_animation"
             app:title="@string/list_animation_title"
             app:summary="@string/list_animation_summary"
             app:defaultValue="true"

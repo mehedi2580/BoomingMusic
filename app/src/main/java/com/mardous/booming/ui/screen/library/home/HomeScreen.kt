@@ -79,6 +79,7 @@ import com.mardous.booming.data.model.Suggestion
 import com.mardous.booming.extensions.isNightMode
 import com.mardous.booming.extensions.systemContrast
 import com.mardous.booming.extensions.observeKeyAsState
+import com.mardous.booming.extensions.resources.toReadableHighlightColor
 import com.mardous.booming.ui.component.compose.BoomingMusicTopAppBar
 import com.mardous.booming.ui.component.compose.EmptyView
 import com.mardous.booming.ui.component.compose.menu.MenuDefaults
@@ -153,7 +154,7 @@ fun HomeScreen(
     // purpose, so a change here cannot break their indicator
     // and vice versa). Same rule as the lists: Material You
     // (and Enhanced) uses the Material You primary color,
-    // Vibrant (and Enhanced) uses the player title color,
+    // Vibrant (and Enhanced) uses the cover's vibrant seed colour,
     // every other mode uses blue. It paints the current
     // song's title in the Home song rows (Rediscover, and
     // For you in landscape) and the current album's name in
@@ -192,7 +193,7 @@ fun HomeScreen(
     }
     // Backgrounds kept in cache keys so colors are not
     // reused across surface/theme changes. Title colors
-    // themselves stay exact, with no contrast adjustment.
+    // themselves stay exact while readable (4.5:1).
     val cardBackground = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
     val albumBackground = 0xFF666666.toInt()
     // Retained outside the composition (see the store at
@@ -1307,7 +1308,7 @@ private fun storeHomeHighlightColor(
 /**
  * Highlight color follows the player color mode: Material
  * You (and Enhanced) uses the Material You primary color,
- * Vibrant (and Enhanced) uses the player title color, every
+ * Vibrant (and Enhanced) uses the cover's vibrant seed colour, every
  * other mode uses blue. Null means this song's scheme is
  * not ready yet: the caller shows the cached color or
  * the default color until it arrives, never the previous song's
@@ -1362,7 +1363,7 @@ private fun savePersistedHomeTitleColors(
         return
     }
     val record = listOf(
-        "2",
+        "5",
         song.id.toString(),
         homePersistedField(song.data),
         homePersistedField(song.volumeName.orEmpty()),
@@ -1407,7 +1408,7 @@ private fun restorePersistedHomeTitleColors(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 14 && parts[0] == "2" &&
+        parts.size == 14 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1479,7 +1480,7 @@ private fun restorePersistedHomeTitleColorsFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 19 && parts[0] == "2" &&
+        parts.size == 20 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             homePersistedUnfield(parts[2]) == song.data &&
             homePersistedUnfield(parts[3]) ==
@@ -1501,12 +1502,12 @@ private fun restorePersistedHomeTitleColorsFromMini(
                 parts[16].toInt()
             PlayerColorScheme.Mode.VibrantColor,
             PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                parts[17].toInt()
+                parts[19].toInt()
             else -> return
         }
         if (raw == 0 || Color.alpha(raw) == 0) return
-        val songColor = exactHomeHighlightColor(raw)
-        val albumColor = exactHomeHighlightColor(raw)
+        val songColor = exactHomeHighlightColor(raw, cardBackground)
+        val albumColor = exactHomeHighlightColor(raw, albumBackground)
         val protectedKeys = setOf(songCacheKey, albumCacheKey)
         storeHomeHighlightColor(
             cache, songCacheKey, songColor, protectedKeys
@@ -1555,7 +1556,7 @@ private fun resolveHomeHighlightColor(
         PlayerColorScheme.Mode.MaterialYou,
         PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
         PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
         else -> return HOME_FALLBACK_BLUE
     }
     if (scheme.mode != preferredMode ||
@@ -1567,14 +1568,11 @@ private fun resolveHomeHighlightColor(
     // Exact fallback blue, matching the other blue paths;
     // real scheme colors stay exact.
     if (!usable) return HOME_FALLBACK_BLUE
-    return exactHomeHighlightColor(raw)
+    return exactHomeHighlightColor(raw, background)
 }
 
-private fun exactHomeHighlightColor(raw: Int): Int {
-    // Home own code: exact scheme color,
-    // no contrast adjustment.
-    return raw
-}
+private fun exactHomeHighlightColor(raw: Int, background: Int): Int =
+    raw.toReadableHighlightColor(background)
 
 /**
  * The same title color [resolveHomeHighlightColor] derives

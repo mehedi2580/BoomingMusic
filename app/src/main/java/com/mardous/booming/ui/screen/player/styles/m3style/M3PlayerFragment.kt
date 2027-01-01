@@ -138,6 +138,23 @@ class M3PlayerFragment : AbsPlayerFragment(R.layout.fragment_m3_player) {
         popupMenu?.menu?.setIsFavorite(isFavorite, false)
     }
 
+    // The M3 love icon lives in the popup menu, not the toolbar,
+    // so the scheme re-tint must reach it too: a favourite check
+    // that ran before the first real scheme left it on the theme
+    // colour while every other icon took the scheme colour.
+    override fun retintFavoriteIcon(isFavorite: Boolean, color: Int) {
+        super.retintFavoriteIcon(isFavorite, color)
+        val item = popupMenu?.menu?.findItem(R.id.action_favorite)
+            ?: return
+        val existing = item.icon
+        if (existing != null) {
+            existing.setTint(color)
+            displayedFavoriteColor = color
+        } else {
+            popupMenu?.menu?.setIsFavorite(isFavorite, false, color)
+        }
+    }
+
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null

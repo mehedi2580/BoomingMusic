@@ -52,6 +52,7 @@ import com.mardous.booming.extensions.media.asReadableTrackNumber
 import com.mardous.booming.extensions.media.songInfo
 import com.mardous.booming.extensions.plurals
 import com.mardous.booming.extensions.resolveColor
+import com.mardous.booming.extensions.resources.toReadableHighlightColor
 import com.mardous.booming.extensions.resources.useAsIcon
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.ui.IFileCallback
@@ -215,7 +216,7 @@ class FileAdapter(
             return
         }
         val record = listOf(
-            "2",
+            "5",
             song.id.toString(),
             filesPersistedField(song.data),
             filesPersistedField(song.volumeName.orEmpty()),
@@ -247,7 +248,7 @@ class FileAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "2" &&
+            parts.size == 12 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 filesPersistedUnfield(parts[2]) == song.data &&
                 filesPersistedUnfield(parts[3]) ==
@@ -299,7 +300,7 @@ class FileAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "2" &&
+            parts.size == 20 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 filesPersistedUnfield(parts[2]) == song.data &&
                 filesPersistedUnfield(parts[3]) ==
@@ -323,7 +324,7 @@ class FileAdapter(
                     parts[16].toInt()
                 PlayerColorScheme.Mode.VibrantColor,
                 PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                    parts[17].toInt()
+                    parts[19].toInt()
                 else -> return
             }
             if (raw == 0 ||
@@ -331,7 +332,7 @@ class FileAdapter(
             ) {
                 return
             }
-            val color = exactFilesHighlightColor(raw)
+            val color = exactFilesHighlightColor(raw, cacheKey.background)
             storeFilesHighlightColor(
                 cacheKey, color, filesIdentityOf(song)
             )
@@ -1257,7 +1258,7 @@ class FileAdapter(
     /**
      * Highlight color follows the player color mode: Material
      * You (and Enhanced) uses the Material You primary color,
-     * Vibrant (and Enhanced) uses the player title color, every
+     * Vibrant (and Enhanced) uses the cover's vibrant seed colour, every
      * other mode uses blue. Null means this song's scheme is
      * not ready yet; never returns the previous song's color.
      */
@@ -1271,7 +1272,7 @@ class FileAdapter(
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
-            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
             else -> return FALLBACK_BLUE
         }
         if (scheme.mode != preferredMode ||
@@ -1281,7 +1282,7 @@ class FileAdapter(
         ) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
-        return exactFilesHighlightColor(raw)
+        return exactFilesHighlightColor(raw, background)
     }
 
     /**
@@ -1626,11 +1627,8 @@ class FileAdapter(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun exactFilesHighlightColor(raw: Int): Int {
-        // Files own code: exact scheme color,
-        // no contrast adjustment.
-        return raw
-    }
+    private fun exactFilesHighlightColor(raw: Int, background: Int): Int =
+        raw.toReadableHighlightColor(background)
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
         val isCurrentSong = filesIdentityMatches(filesPlayingIdentity, song)

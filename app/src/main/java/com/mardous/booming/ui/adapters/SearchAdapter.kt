@@ -54,6 +54,7 @@ import com.mardous.booming.extensions.media.displayArtistName
 import com.mardous.booming.extensions.media.displayName
 import com.mardous.booming.extensions.media.songInfo
 import com.mardous.booming.extensions.resolveColor
+import com.mardous.booming.extensions.resources.toReadableHighlightColor
 import com.mardous.booming.ui.ISearchCallback
 import com.mardous.booming.ui.component.base.AbsMultiSelectAdapter
 import com.mardous.booming.ui.component.base.AbsSlidingMusicPanelActivity
@@ -210,7 +211,7 @@ class SearchAdapter(
             return
         }
         val record = listOf(
-            "2",
+            "5",
             song.id.toString(),
             searchPersistedField(song.data),
             searchPersistedField(song.volumeName.orEmpty()),
@@ -242,7 +243,7 @@ class SearchAdapter(
         }
         val parts = record.split("|")
         val valid = try {
-            parts.size == 12 && parts[0] == "2" &&
+            parts.size == 12 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 searchPersistedUnfield(parts[2]) == song.data &&
                 searchPersistedUnfield(parts[3]) ==
@@ -294,7 +295,7 @@ class SearchAdapter(
         ) ?: return
         val parts = record.split("|")
         val valid = try {
-            parts.size == 19 && parts[0] == "2" &&
+            parts.size == 20 && parts[0] == "5" &&
                 parts[1].toLong() == song.id &&
                 searchPersistedUnfield(parts[2]) == song.data &&
                 searchPersistedUnfield(parts[3]) ==
@@ -318,7 +319,7 @@ class SearchAdapter(
                     parts[16].toInt()
                 PlayerColorScheme.Mode.VibrantColor,
                 PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                    parts[17].toInt()
+                    parts[19].toInt()
                 else -> return
             }
             if (raw == 0 ||
@@ -326,7 +327,7 @@ class SearchAdapter(
             ) {
                 return
             }
-            val color = exactSearchHighlightColor(raw)
+            val color = exactSearchHighlightColor(raw, cacheKey.background)
             storeSearchHighlightColor(
                 cacheKey, color, searchIdentityOf(song)
             )
@@ -1252,7 +1253,7 @@ class SearchAdapter(
     /**
      * Highlight color follows the player color mode: Material
      * You (and Enhanced) uses the Material You primary color,
-     * Vibrant (and Enhanced) uses the player title color, every
+     * Vibrant (and Enhanced) uses the cover's vibrant seed colour, every
      * other mode uses blue. Null means this song's scheme is
      * not ready yet; never returns the previous song's color.
      */
@@ -1266,7 +1267,7 @@ class SearchAdapter(
             PlayerColorScheme.Mode.MaterialYou,
             PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
             PlayerColorScheme.Mode.VibrantColor,
-            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+            PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
             else -> return FALLBACK_BLUE
         }
         if (scheme.mode != preferredMode ||
@@ -1276,7 +1277,7 @@ class SearchAdapter(
         ) return null
         val usable = raw != 0 && android.graphics.Color.alpha(raw) != 0
         if (!usable) return FALLBACK_BLUE
-        return exactSearchHighlightColor(raw)
+        return exactSearchHighlightColor(raw, background)
     }
 
     /**
@@ -1621,11 +1622,8 @@ class SearchAdapter(
         com.google.android.material.R.attr.colorSurfaceContainerLow
     )
 
-    private fun exactSearchHighlightColor(raw: Int): Int {
-        // Search own code: exact scheme color,
-        // no contrast adjustment.
-        return raw
-    }
+    private fun exactSearchHighlightColor(raw: Int, background: Int): Int =
+        raw.toReadableHighlightColor(background)
 
     private fun bindPlayingIndicator(holder: ViewHolder, song: Song, isChecked: Boolean) {
         val isCurrentSong = searchIdentityMatches(searchPlayingIdentity, song)

@@ -126,6 +126,7 @@ import com.mardous.booming.extensions.media.songCountStr
 import com.mardous.booming.extensions.media.songInfo
 import com.mardous.booming.extensions.media.songsDurationStr
 import com.mardous.booming.extensions.observeKeyAsState
+import com.mardous.booming.extensions.resources.toReadableHighlightColor
 import com.mardous.booming.extensions.showToast
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.playback.QUEUE_DEBOUNCE
@@ -1894,7 +1895,7 @@ private data class QueuePrecomputeTarget(
 /**
  * Highlight color follows the player color mode: Material
  * You (and Enhanced) uses the Material You primary color,
- * Vibrant (and Enhanced) uses the player title color, every
+ * Vibrant (and Enhanced) uses the cover's vibrant seed colour, every
  * other mode uses exact blue. Null means this song's scheme
  * is not ready yet: the caller shows the cached color or
  * the default content color until it arrives, never the
@@ -1937,8 +1938,7 @@ private fun storeQueueHighlightColor(
 /**
  * Queue's own track locate icon color: exact playing-song
  * color in Material You / Vibrant Color and their Enhanced
- * variants (Material You primary / Vibrant title color, as in
- * the main player), white in every other mode. Null while
+ * variants (Material You primary / Vibrant cover dominant colour), white in every other mode. Null while
  * the new song's scheme is still pending, so the caller can
  * freeze the last real color instead of flashing white.
  */
@@ -1951,7 +1951,7 @@ private fun queueTrackLocateIconColor(
         PlayerColorScheme.Mode.MaterialYou,
         PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
         PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
         else -> return android.graphics.Color.WHITE
     }
     val schemeMatchesSong = scheme.mode == preferredMode &&
@@ -1977,7 +1977,7 @@ private fun resolveQueueHighlightColor(
         PlayerColorScheme.Mode.MaterialYou,
         PlayerColorScheme.Mode.MaterialYouEnhanced -> scheme.primaryColor
         PlayerColorScheme.Mode.VibrantColor,
-        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.onSurfaceColor
+        PlayerColorScheme.Mode.VibrantColorEnhanced -> scheme.highlightColor
         else -> return QUEUE_FALLBACK_BLUE
     }
     if (scheme.mode != preferredMode ||
@@ -1989,14 +1989,11 @@ private fun resolveQueueHighlightColor(
     // Exact blue, matching the other blue paths; only real
     // scheme colors stay exact.
     if (!usable) return QUEUE_FALLBACK_BLUE
-    return exactQueueHighlightColor(raw)
+    return exactQueueHighlightColor(raw, background)
 }
 
-private fun exactQueueHighlightColor(raw: Int): Int {
-    // Queue own code: exact scheme color,
-    // no contrast adjustment.
-    return raw
-}
+private fun exactQueueHighlightColor(raw: Int, background: Int): Int =
+    raw.toReadableHighlightColor(background)
 
 /**
  * Queue's own EQ bars (#31), kept in this screen instead of
@@ -2149,7 +2146,7 @@ private fun savePersistedQueueTitleColor(
         return
     }
     val record = listOf(
-        "2",
+        "5",
         song.id.toString(),
         queuePersistedField(song.data),
         queuePersistedField(song.volumeName.orEmpty()),
@@ -2187,7 +2184,7 @@ private fun restorePersistedQueueTitleColor(
     }
     val parts = record.split("|")
     val valid = try {
-        parts.size == 12 && parts[0] == "2" &&
+        parts.size == 12 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             queuePersistedUnfield(parts[2]) == song.data &&
             queuePersistedUnfield(parts[3]) ==
@@ -2246,7 +2243,7 @@ private fun restorePersistedQueueTitleColorFromMini(
     ) ?: return
     val parts = record.split("|")
     val valid = try {
-        parts.size == 19 && parts[0] == "2" &&
+        parts.size == 20 && parts[0] == "5" &&
             parts[1].toLong() == song.id &&
             queuePersistedUnfield(parts[2]) == song.data &&
             queuePersistedUnfield(parts[3]) ==
@@ -2268,7 +2265,7 @@ private fun restorePersistedQueueTitleColorFromMini(
                 parts[16].toInt()
             PlayerColorScheme.Mode.VibrantColor,
             PlayerColorScheme.Mode.VibrantColorEnhanced ->
-                parts[17].toInt()
+                parts[19].toInt()
             else -> return
         }
         if (raw == 0 ||
@@ -2276,7 +2273,7 @@ private fun restorePersistedQueueTitleColorFromMini(
         ) {
             return
         }
-        val color = exactQueueHighlightColor(raw)
+        val color = exactQueueHighlightColor(raw, background)
         storeQueueHighlightColor(cache, cacheKey, color, song.id)
         savePersistedQueueTitleColor(
             context, song, mode, background, color
