@@ -1484,75 +1484,7 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
         raw: Int,
         background: Int,
         minContrast: Double
-    ): Int {
-        val opaqueRaw =
-            ColorUtils.setAlphaComponent(raw, 255)
-        val opaqueBackground =
-            ColorUtils.setAlphaComponent(background, 255)
-        val lighten = ColorUtils.calculateContrast(
-            Color.WHITE, opaqueBackground
-        ) >= ColorUtils.calculateContrast(
-            Color.BLACK, opaqueBackground
-        )
-        if (!lighten) {
-            // White/light background: the scheme colour is
-            // often far darker than readability needs, so
-            // it looks muted brown/olive/grey and the cover
-            // colour is hard to recognise. Boost saturation
-            // and use the brightest lightness that still
-            // keeps the given contrast (4.5:1 title, 3:1
-            // large controls), hue stays. Near-grey colours
-            // keep the exact treatment below.
-            val strongHsl = FloatArray(3)
-            ColorUtils.colorToHSL(opaqueRaw, strongHsl)
-            if (strongHsl[1] >= 0.12f) {
-                strongHsl[1] =
-                    (strongHsl[1] * 1.6f + 0.15f).coerceAtMost(0.92f)
-                var lightness = 0.75f
-                while (lightness >= 0f) {
-                    strongHsl[2] = lightness
-                    val candidate = ColorUtils.HSLToColor(strongHsl)
-                    if (ColorUtils.calculateContrast(
-                            candidate, opaqueBackground
-                        ) >= minContrast
-                    ) {
-                        return ColorUtils.setAlphaComponent(
-                            candidate, Color.alpha(raw)
-                        )
-                    }
-                    lightness -= 0.01f
-                }
-            }
-        }
-        if (ColorUtils.calculateContrast(
-            opaqueRaw, opaqueBackground
-        ) >= minContrast
-        ) {
-            return raw
-        }
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(opaqueRaw, hsl)
-        repeat(40) {
-            hsl[2] = if (lighten) {
-                (hsl[2] + 0.025f).coerceAtMost(0.92f)
-            } else {
-                (hsl[2] - 0.025f).coerceAtLeast(0f)
-            }
-            val candidate = ColorUtils.HSLToColor(hsl)
-            if (ColorUtils.calculateContrast(
-                    candidate, opaqueBackground
-                ) >= minContrast
-            ) {
-                return ColorUtils.setAlphaComponent(
-                    candidate, Color.alpha(raw)
-                )
-            }
-        }
-        return ColorUtils.setAlphaComponent(
-            if (lighten) Color.WHITE else Color.BLACK,
-            Color.alpha(raw)
-        )
-    }
+    ): Int = raw.toReadableHighlightColor(background, minContrast)
 
     // Background kept in the cache key so colors are
     // not reused across surface/theme changes.

@@ -126,6 +126,7 @@ import com.mardous.booming.extensions.media.songCountStr
 import com.mardous.booming.extensions.media.songInfo
 import com.mardous.booming.extensions.media.songsDurationStr
 import com.mardous.booming.extensions.observeKeyAsState
+import com.mardous.booming.extensions.resources.toReadableHighlightColor
 import com.mardous.booming.extensions.showToast
 import com.mardous.booming.extensions.utilities.buildInfoString
 import com.mardous.booming.playback.QUEUE_DEBOUNCE
@@ -1991,81 +1992,8 @@ private fun resolveQueueHighlightColor(
     return exactQueueHighlightColor(raw, background)
 }
 
-private fun exactQueueHighlightColor(raw: Int, background: Int): Int {
-    // Queue own code: exact scheme color while it stays
-    // readable on this background. Below 4.5:1 (WCAG AA
-    // for normal-size title text) only lightness moves,
-    // hue and saturation stay, so the song colour is
-    // still recognisable in Dark/White/Pitch Black.
-    val opaqueRaw =
-        androidx.core.graphics.ColorUtils.setAlphaComponent(raw, 255)
-    val opaqueBackground =
-        androidx.core.graphics.ColorUtils.setAlphaComponent(background, 255)
-    val lighten = androidx.core.graphics.ColorUtils.calculateContrast(
-        android.graphics.Color.WHITE, opaqueBackground
-    ) >= androidx.core.graphics.ColorUtils.calculateContrast(
-        android.graphics.Color.BLACK, opaqueBackground
-    )
-    if (!lighten) {
-        // White/light background: the scheme colour is
-        // often far darker than readability needs, so
-        // it looks muted brown/olive/grey and the cover
-        // colour is hard to recognise. Boost saturation
-        // and use the brightest lightness that still
-        // keeps 4.5:1, hue stays. Near-grey colours
-        // keep the exact treatment below.
-        val strongHsl = FloatArray(3)
-        androidx.core.graphics.ColorUtils.colorToHSL(opaqueRaw, strongHsl)
-        if (strongHsl[1] >= 0.12f) {
-            strongHsl[1] =
-                (strongHsl[1] * 1.6f + 0.15f).coerceAtMost(0.92f)
-            var lightness = 0.75f
-            while (lightness >= 0f) {
-                strongHsl[2] = lightness
-                val candidate = androidx.core.graphics.ColorUtils.HSLToColor(strongHsl)
-                if (androidx.core.graphics.ColorUtils.calculateContrast(
-                        candidate, opaqueBackground
-                    ) >= 4.5
-                ) {
-                    return androidx.core.graphics.ColorUtils.setAlphaComponent(
-                        candidate,
-                        android.graphics.Color.alpha(raw)
-                    )
-                }
-                lightness -= 0.01f
-            }
-        }
-    }
-    if (androidx.core.graphics.ColorUtils.calculateContrast(
-        opaqueRaw, opaqueBackground
-    ) >= 4.5
-    ) {
-        return raw
-    }
-    val hsl = FloatArray(3)
-    androidx.core.graphics.ColorUtils.colorToHSL(opaqueRaw, hsl)
-    repeat(40) {
-        hsl[2] = if (lighten) {
-            (hsl[2] + 0.025f).coerceAtMost(0.92f)
-        } else {
-            (hsl[2] - 0.025f).coerceAtLeast(0f)
-        }
-        val candidate =
-            androidx.core.graphics.ColorUtils.HSLToColor(hsl)
-        if (androidx.core.graphics.ColorUtils.calculateContrast(
-                candidate, opaqueBackground
-            ) >= 4.5
-        ) {
-            return androidx.core.graphics.ColorUtils
-                .setAlphaComponent(candidate, android.graphics.Color.alpha(raw))
-        }
-    }
-    return androidx.core.graphics.ColorUtils.setAlphaComponent(
-        if (lighten) android.graphics.Color.WHITE
-        else android.graphics.Color.BLACK,
-        android.graphics.Color.alpha(raw)
-    )
-}
+private fun exactQueueHighlightColor(raw: Int, background: Int): Int =
+    raw.toReadableHighlightColor(background)
 
 /**
  * Queue's own EQ bars (#31), kept in this screen instead of

@@ -67,6 +67,60 @@ fun Int.ensureContrastAgainst(@ColorInt background: Int, minContrastRatio: Doubl
 }
 
 /**
+ * Keeps the exact scheme highlight colour while it stays readable on [background].
+ * On light backgrounds, non-grey colours boost saturation and pick the brightest
+ * lightness that meets [minContrast] so the cover hue stays recognisable instead
+ * of looking muddy. Below [minContrast] (4.5:1 for title text, 3.0:1 for large
+ * controls), only lightness moves while hue and saturation stay intact.
+ */
+@ColorInt
+fun Int.toReadableHighlightColor(
+    @ColorInt background: Int,
+    minContrast: Double = 4.5
+): Int {
+    val opaqueRaw = ColorUtils.setAlphaComponent(this, 255)
+    val opaqueBackground = ColorUtils.setAlphaComponent(background, 255)
+    val lighten = ColorUtils.calculateContrast(Color.WHITE, opaqueBackground) >=
+        ColorUtils.calculateContrast(Color.BLACK, opaqueBackground)
+    if (!lighten) {
+        val strongHsl = FloatArray(3)
+        ColorUtils.colorToHSL(opaqueRaw, strongHsl)
+        if (strongHsl[1] >= 0.12f) {
+            strongHsl[1] = (strongHsl[1] * 1.6f + 0.15f).coerceAtMost(0.92f)
+            var lightness = 0.75f
+            while (lightness >= 0f) {
+                strongHsl[2] = lightness
+                val candidate = ColorUtils.HSLToColor(strongHsl)
+                if (ColorUtils.calculateContrast(candidate, opaqueBackground) >= minContrast) {
+                    return ColorUtils.setAlphaComponent(candidate, Color.alpha(this))
+                }
+                lightness -= 0.01f
+            }
+        }
+    }
+    if (ColorUtils.calculateContrast(opaqueRaw, opaqueBackground) >= minContrast) {
+        return this
+    }
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(opaqueRaw, hsl)
+    repeat(40) {
+        hsl[2] = if (lighten) {
+            (hsl[2] + 0.025f).coerceAtMost(0.92f)
+        } else {
+            (hsl[2] - 0.025f).coerceAtLeast(0f)
+        }
+        val candidate = ColorUtils.HSLToColor(hsl)
+        if (ColorUtils.calculateContrast(candidate, opaqueBackground) >= minContrast) {
+            return ColorUtils.setAlphaComponent(candidate, Color.alpha(this))
+        }
+    }
+    return ColorUtils.setAlphaComponent(
+        if (lighten) Color.WHITE else Color.BLACK,
+        Color.alpha(this)
+    )
+}
+
+/**
  * Desaturates the color if it's too dark compared to the reference background.
  */
 @ColorInt
