@@ -270,7 +270,7 @@ class FileAdapter(
             return
         }
         try {
-            val color = exactFilesHighlightColor(parts[11].toInt(), cacheKey.background)
+            val color = parts[11].toInt()
             if (color == 0 ||
                 android.graphics.Color.alpha(color) == 0
             ) {

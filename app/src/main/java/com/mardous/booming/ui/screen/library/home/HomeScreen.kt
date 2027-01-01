@@ -1434,8 +1434,8 @@ private fun restorePersistedHomeTitleColors(
         return
     }
     try {
-        val songColor = exactHomeHighlightColor(parts[12].toInt(), cardBackground)
-        val albumColor = exactHomeHighlightColor(parts[13].toInt(), albumBackground)
+        val songColor = parts[12].toInt()
+        val albumColor = parts[13].toInt()
         if (songColor == 0 || albumColor == 0 ||
             Color.alpha(songColor) == 0 ||
             Color.alpha(albumColor) == 0

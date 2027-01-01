@@ -293,20 +293,10 @@ class MiniPlayerFragment : Fragment(R.layout.fragment_mini_player),
             return
         }
         try {
-            val titleColor = readableMiniColor(
-                parts[11].toInt(), cacheKey.background, 4.5
-            )
+            val titleColor = parts[11].toInt()
             val controlColors = MiniControlColors(
-                readableMiniColor(
-                    parts[12].toInt(), cacheKey.background, 3.0
-                ),
-                readableMiniColor(
-                    parts[13].toInt(), cacheKey.background, 3.0
-                ),
-                readableMiniColor(
-                    parts[14].toInt(), cacheKey.background, 3.0
-                ),
-                parts[15].toInt()
+                parts[12].toInt(), parts[13].toInt(),
+                parts[14].toInt(), parts[15].toInt()
             )
             val schemeColors = MiniSchemeColors(
                 parts[16].toInt(), parts[17].toInt(),

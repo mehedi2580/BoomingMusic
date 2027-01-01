@@ -2281,7 +2281,7 @@ private fun restorePersistedQueueTitleColor(
         return
     }
     try {
-        val color = exactQueueHighlightColor(parts[11].toInt(), background)
+        val color = parts[11].toInt()
         if (color == 0 ||
             android.graphics.Color.alpha(color) == 0
         ) {

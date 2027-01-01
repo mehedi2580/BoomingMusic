@@ -266,7 +266,7 @@ open class SongAdapter(
             return
         }
         try {
-            val color = exactSongsHighlightColor(parts[11].toInt(), cacheKey.background)
+            val color = parts[11].toInt()
             if (color == 0 ||
                 android.graphics.Color.alpha(color) == 0
             ) {
