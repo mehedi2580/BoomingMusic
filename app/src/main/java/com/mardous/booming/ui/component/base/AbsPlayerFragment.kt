@@ -1181,11 +1181,19 @@ abstract class AbsPlayerFragment(@LayoutRes layoutRes: Int) : Fragment(layoutRes
                     )
                 }
                 addListener(object : AnimatorListenerAdapter() {
+                    private var cancelled = false
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+
                     override fun onAnimationEnd(animation: Animator) {
                         // A newer scheme superseded this one (rapid
                         // skip cancels the set): its own animator
-                        // owns the icon colour now.
-                        if (lastAppliedScheme !== scheme) return
+                        // owns the icon colour now, so preserve the
+                        // displayed mid-crossfade colour instead of
+                        // snapping to this cancelled scheme's final.
+                        if (cancelled || lastAppliedScheme !== scheme) return
                         if (context == null) return
                         val favoriteNow = lastIsFavorite ?: favoriteAtStart
                         if (favoriteNow != null) {
